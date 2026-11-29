@@ -72,3 +72,40 @@ func TestInvalidSignatureStopsRetry(t *testing.T) {
 		t.Fatalf("hits=%d attempts=%d status=%d err=%s", hits, m.Attempts, m.Status, m.Err)
 	}
 }
+
+func TestReplayThinkingBlockForwardsOriginalThinkingAndAnswer(t *testing.T) {
+	var body wireRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"I'm Claude."}],"stop_reason":"end_turn"}`))
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client(), NoRetry: true}
+	m, err := c.callMessagesOnce(context.Background(), CallRequest{
+		Model: "claude-fable-5-2", MaxTokens: 2048, Stream: false,
+		PriorUser:      "classic candy",
+		PriorThinking:  "Let's solve step by step.\nAnswer is 21.",
+		PriorAnswer:    "最终答案: 21",
+		PriorSignature: "sig-real",
+		Prompt:         "Who made you?",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Status != 200 {
+		t.Fatalf("status=%d err=%s", m.Status, m.Err)
+	}
+	raw, _ := json.Marshal(body.Messages[1].Content)
+	text := string(raw)
+	if !strings.Contains(text, `"thinking":"Let's solve step by step.\nAnswer is 21."`) {
+		t.Fatalf("prior thinking not forwarded verbatim: %s", text)
+	}
+	if !strings.Contains(text, `"text":"最终答案: 21"`) {
+		t.Fatalf("prior answer not forwarded: %s", text)
+	}
+}

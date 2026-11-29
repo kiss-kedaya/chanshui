@@ -98,6 +98,7 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 		return a, fmt.Sprintf("未识别格式（payload 不可解析，%d 字节）", len(container))
 	}
 	middleHasEnvelope := hasBytesField(middle, 2) && hasBytesField(middle, 3) && hasBytesField(middle, 4) && hasBytesField(middle, 5)
+	middleHasValidAEAD := hasBytesLen(middle, 2, 12) && hasBytesLen(middle, 3, 12) && hasBytesLen(middle, 4, 48) && hasBytesMinLen(middle, 5, 1)
 	headerHasRole := false
 	if hdr := lastBytes(middle, 1); hdr != nil {
 		var hdrStrings []string
@@ -159,24 +160,35 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 			}
 		}
 	}
-	a.Complete = true
-	for _, want := range realSignatureFields {
-		if !present[want] {
-			a.Complete = false
-			break
+	// Genuine Anthropic v0 (e.g. claude-opus-4-8, proto3 omits outer f1=0) and
+	// v2 (e.g. claude-opus-5 / AWS Bedrock, outer f1=2) envelopes combine a
+	// structured channel header (64B SHA-512 f5, role f8, UUID/account f11,
+	// Unix timestamp f21) with standard AEAD fields (12B + 12B nonces, 48B MAC,
+	// ciphertext). Hand-crafted synthetic envelopes miss these wire types/sizes.
+	validLegacyEnvelope := (a.Version == 0 || a.Version == 2) &&
+		followedChannel && middleHasValidAEAD && headerHasRole &&
+		hasBytesLen(fields, 5, 64) && hasBytesMinLen(fields, 11, 8) && a.HasTimestamp
+
+	a.Complete = validLegacyEnvelope
+	if !a.Complete {
+		a.Complete = true
+		for _, want := range realSignatureFields {
+			if !present[want] {
+				a.Complete = false
+				break
+			}
 		}
 	}
 
 	// Forged protobuf envelope detection:
-	// 1. Hand-crafted envelopes (e.g. router.nerver.cc) omit Anthropic's outer
-	//    version=4 header while setting outer.field3=1, mixing v4 nonce/MAC/cipher
-	//    fields with legacy channel field21 timestamps or plaintext model names.
-	// 2. Authentic v4 envelopes never embed a plaintext channel timestamp (f21)
-	//    or plaintext claude-* model string inside a channel alongside v4 fields.
-	if (a.Version != 4 && a.Version != 2 && outerHasField3) ||
-		(followedChannel && middleHasEnvelope && (a.HasTimestamp || channelHasModelName)) ||
-		(a.Version == 4 && a.HasTimestamp) ||
-		(a.Version == 0 && a.HasTimestamp && channelHasModelName) {
+	// 1. Authentic v4 envelopes never embed a legacy plaintext f21 timestamp.
+	// 2. Unknown outer versions (not 0/2/4) carrying outer.field3 are synthetic.
+	// 3. Mixed channel+AEAD envelopes that fail real Anthropic v0/v2 wire-type
+	//    and cryptographic field-size checks (e.g. varint f5/f8/f11) are forged.
+	if (a.Version == 4 && a.HasTimestamp) ||
+		(a.Version != 4 && a.Version != 2 && a.Version != 0 && outerHasField3) ||
+		(!validLegacyEnvelope && followedChannel && middleHasEnvelope && (a.HasTimestamp || channelHasModelName)) ||
+		(!validLegacyEnvelope && a.Version == 0 && outerHasField3 && (a.HasTimestamp || channelHasModelName)) {
 		a.Forged = true
 		a.Authentic = false
 		a.ForgeReason = fmt.Sprintf("仿 protobuf 假信封（outer v=%d, field3=%v, f21=%v, 明文模型=%v）", a.Version, outerHasField3, a.HasTimestamp, channelHasModelName)
@@ -184,7 +196,7 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 	}
 
 	if !a.HasTimestamp {
-		if a.Version == 4 && a.CipherLen >= 200 {
+		if a.Version == 4 && (a.CipherLen >= 200 || (middleHasValidAEAD && headerHasRole)) {
 			a.Authentic = true
 			return a, fmt.Sprintf("标准信封（无时间戳，密文 %d 字节）", a.CipherLen)
 		}
@@ -294,6 +306,24 @@ func hasIntField(fields []protoField, num int) bool {
 func hasBytesField(fields []protoField, num int) bool {
 	for _, field := range fields {
 		if field.Num == num && field.Wire == 2 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasBytesLen(fields []protoField, num, want int) bool {
+	for _, field := range fields {
+		if field.Num == num && field.Wire == 2 && len(field.Data) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hasBytesMinLen(fields []protoField, num, min int) bool {
+	for _, field := range fields {
+		if field.Num == num && field.Wire == 2 && len(field.Data) >= min {
 			return true
 		}
 	}

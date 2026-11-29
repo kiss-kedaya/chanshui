@@ -64,6 +64,8 @@ type CallRequest struct {
 	Thinking               *ThinkingConfig
 	Temperature            *float64
 	PriorUser              string
+	PriorThinking          string
+	PriorAnswer            string
 	PriorSignature         string
 	StopOnInvalidSignature bool
 	Stream                 bool
@@ -245,11 +247,15 @@ func (c *Client) callMessagesOnce(ctx context.Context, req CallRequest) (Metrics
 		wire.Messages = append(wire.Messages, wireMessage{Role: message.Role, Content: messageContent(message.Content, message.CacheControl)})
 	}
 	if req.PriorSignature != "" {
+		priorText := strings.TrimSpace(req.PriorAnswer)
+		if priorText == "" {
+			priorText = "Done."
+		}
 		wire.Messages = append(wire.Messages,
 			wireMessage{Role: "user", Content: req.PriorUser},
 			wireMessage{Role: "assistant", Content: []any{
-				map[string]any{"type": "thinking", "thinking": "", "signature": req.PriorSignature},
-				map[string]any{"type": "text", "text": "Done."},
+				map[string]any{"type": "thinking", "thinking": req.PriorThinking, "signature": req.PriorSignature},
+				map[string]any{"type": "text", "text": priorText},
 			}},
 		)
 	}

@@ -403,3 +403,144 @@ func TestAuthenticNarrationV4SignatureAccepted(t *testing.T) {
 		t.Fatalf("genuine narration v4 signature must pass 12/12: %+v", v)
 	}
 }
+
+func validLegacyAnthropicSignature(version int, model string, ts int64) string {
+	ch := []byte{}
+	ch = append(ch, pbInt(1, 20)...)
+	ch = append(ch, pbInt(3, 2)...)
+	ch = append(ch, pbBytes(5, make([]byte, 64))...)
+	ch = append(ch, pbBytes(6, []byte(model))...)
+	ch = append(ch, pbInt(7, 0)...)
+	ch = append(ch, pbBytes(8, []byte("thinking"))...)
+	ch = append(ch, pbBytes(11, []byte("578149b1-16ec-49f1-821c-3f02a3b4c5d6"))...)
+	ch = append(ch, pbBytes(14, make([]byte, 16))...)
+	ch = append(ch, pbInt(17, 1)...)
+	ch = append(ch, pbBytes(19, make([]byte, 17))...)
+	ch = append(ch, pbInt(21, uint64(ts))...)
+	ch = append(ch, pbInt(22, 2)...)
+	container := pbBytes(1, ch)
+	container = append(container, pbBytes(2, make([]byte, 12))...)
+	container = append(container, pbBytes(3, make([]byte, 12))...)
+	container = append(container, pbBytes(4, make([]byte, 48))...)
+	container = append(container, pbBytes(5, make([]byte, 240))...)
+	var outer []byte
+	if version > 0 {
+		outer = append(outer, pbInt(1, uint64(version))...)
+	}
+	outer = append(outer, pbBytes(2, container)...)
+	outer = append(outer, pbInt(3, 1)...)
+	return base64.StdEncoding.EncodeToString(outer)
+}
+
+func TestAuthenticLegacyV0Opus48SignatureAccepted(t *testing.T) {
+	sig := validLegacyAnthropicSignature(0, "claude-opus-4-8", time.Now().Unix()-5)
+	fc := &fakeCaller{
+		first: Metrics{Status: 200, ThinkLen: 420, SigLen: len(sig), ThinkingText: "step by step", Answer: "21", Signature: sig},
+		replay: func(req CallRequest) (Metrics, error) {
+			if req.Replay != nil && req.Replay.Signature == sig && req.Replay.ThinkingText == "step by step" {
+				return Metrics{Status: 200, Answer: "I'm Claude, made by Anthropic."}, nil
+			}
+			return Metrics{Status: 400, Err: "messages.1.content.0: Invalid `signature` in `thinking` block"}, nil
+		},
+	}
+	v, err := Check(context.Background(), fc, "claude-opus-4-8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.SigForged || !v.Pass || v.Score != 10 || v.MaxScore != 10 {
+		t.Fatalf("genuine v0 opus-4-8 signature must pass 10/10 without false forgery: %+v", v)
+	}
+	if v.SigClass != "真签(现生成)" {
+		t.Fatalf("SigClass = %q, want 真签(现生成)", v.SigClass)
+	}
+	if v.SignedModel != "claude-opus-4-8" || v.SignedModelMatch == nil || !*v.SignedModelMatch {
+		t.Fatalf("SignedModel = %q match=%v", v.SignedModel, v.SignedModelMatch)
+	}
+}
+
+func TestAuthenticV2BedrockSignatureAccepted(t *testing.T) {
+	freshSig := validLegacyAnthropicSignature(2, "claude-opus-5-5", time.Now().Unix()-8)
+	fc := &fakeCaller{
+		first: Metrics{Status: 200, ThinkLen: 400, SigLen: len(freshSig), ThinkingText: "bedrock trace", Answer: "21", Signature: freshSig},
+		replay: func(req CallRequest) (Metrics, error) {
+			if req.Temperature != nil {
+				return Metrics{Status: 400, Err: "`temperature` is deprecated for this model."}, nil
+			}
+			if req.Replay != nil && req.Replay.Signature == freshSig {
+				return Metrics{Status: 200, Answer: "I'm Claude."}, nil
+			}
+			return Metrics{Status: 400, Err: "messages.1.content.0: Invalid `signature` in `thinking` block"}, nil
+		},
+	}
+	v, err := Check(context.Background(), fc, "claude-opus-5-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.SigForged || !v.Pass || v.Score != 12 || v.SigClass != "真签(现生成)" {
+		t.Fatalf("fresh v2 Bedrock signature must pass 12/12: %+v", v)
+	}
+
+	staleSig := validLegacyAnthropicSignature(2, "claude-opus-5", time.Now().Unix()-3600)
+	fcStale := &fakeCaller{
+		first: Metrics{Status: 200, ThinkLen: 400, SigLen: len(staleSig), ThinkingText: "old trace", Signature: staleSig},
+		replay: func(req CallRequest) (Metrics, error) {
+			return Metrics{Status: 400, Err: "Invalid signature"}, nil
+		},
+	}
+	vStale, err := Check(context.Background(), fcStale, "claude-opus-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vStale.SigForged || !strings.HasPrefix(vStale.SigClass, "历史/缓存签") || vStale.SignatureScore != 0 {
+		t.Fatalf("stale v2 signature should classify as cached, not forged: %+v", vStale)
+	}
+}
+
+func TestReplayCarriesOriginalThinkingTextAndAnswer(t *testing.T) {
+	fc := &fakeCaller{
+		first: Metrics{Status: 200, ThinkLen: 15, SigLen: len(testValidSig), ThinkingText: "step 1: 7*3=21", Answer: "最终答案: 21", Signature: testValidSig},
+		replay: func(req CallRequest) (Metrics, error) {
+			if req.Replay == nil {
+				return Metrics{}, nil
+			}
+			if req.Replay.ThinkingText != "step 1: 7*3=21" || req.Replay.PriorAnswer != "最终答案: 21" {
+				t.Fatalf("replay missing original thinking/answer: %+v", req.Replay)
+			}
+			if req.Replay.Signature == testValidSig {
+				return Metrics{Status: 200, Answer: "I'm Claude."}, nil
+			}
+			return Metrics{Status: 400, Err: "Invalid signature"}, nil
+		},
+	}
+	v, err := Check(context.Background(), fc, "claude-sonnet-4-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Pass || v.Score != 10 {
+		t.Fatalf("verdict = %+v", v)
+	}
+}
+
+func TestCheckWithSeedHandlesStrippedThinkingWithoutError(t *testing.T) {
+	fc := &fakeCaller{}
+	v, err := CheckWithSeed(context.Background(), fc, "claude-sonnet-4-5", Seed{
+		ID:     "Q6",
+		Prompt: "candy question",
+		Metrics: Metrics{
+			Status: 200,
+			Answer: "21",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CheckWithSeed error: %v", err)
+	}
+	if v.Source != "Q6" || v.Score != 0 || v.MaxScore != 10 || v.Pass {
+		t.Fatalf("verdict = %+v", v)
+	}
+	if !strings.Contains(v.Reason, "没有思维摘要，也没有签名") {
+		t.Fatalf("Reason = %q", v.Reason)
+	}
+	if len(fc.calls) != 0 {
+		t.Fatalf("stripped seed should not fire extra thinking prompt, got %d calls", len(fc.calls))
+	}
+}

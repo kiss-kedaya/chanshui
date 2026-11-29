@@ -94,12 +94,16 @@ func Check(ctx context.Context, c Caller, model string) (Verdict, error) {
 	return audit(ctx, c, model, "", probePrompt, m)
 }
 
-// CheckWithSeed audits a signature that a question already returned.
+// CheckWithSeed audits a thinking response that an IQ question already returned.
+// Even when the question returned no signature (for example, a relay stripped
+// thinking or signatures across the whole paper), audit still scores any
+// thinking summary, runs opus-5-5 temperature checks and protocol strictness
+// without firing an extra standalone thinking prompt.
 func CheckWithSeed(ctx context.Context, c Caller, model string, seed Seed) (Verdict, error) {
 	if c == nil {
 		return Verdict{}, ErrNoCaller
 	}
-	if strings.TrimSpace(seed.Metrics.Signature) == "" {
+	if seed.ID == "" && strings.TrimSpace(seed.Metrics.Signature) == "" && strings.TrimSpace(seed.Metrics.ThinkingText) == "" {
 		return Verdict{}, fmt.Errorf("thinking: seed has no signature")
 	}
 	return audit(ctx, c, model, seed.ID, seed.Prompt, seed.Metrics)
@@ -146,7 +150,7 @@ func audit(ctx context.Context, c Caller, model, source, priorUser string, m Met
 		}
 		original, origErr := c.CallMessages(ctx, CallRequest{
 			Model: model, MaxTokens: 2048,
-			Replay:                 &Replay{PriorUser: priorUser, Signature: m.Signature, FollowUp: identityPrompt},
+			Replay:                 &Replay{PriorUser: priorUser, ThinkingText: m.ThinkingText, PriorAnswer: m.Answer, Signature: m.Signature, FollowUp: identityPrompt},
 			StopOnInvalidSignature: true,
 		})
 		if origErr == nil && original.Status == 200 && original.Err == "" {
@@ -164,7 +168,7 @@ func audit(ctx context.Context, c Caller, model, source, priorUser string, m Met
 		}
 		tampered, tamperErr := c.CallMessages(ctx, CallRequest{
 			Model: model, MaxTokens: 2048,
-			Replay:                 &Replay{PriorUser: priorUser, Signature: tamperSignature(m.Signature), FollowUp: identityPrompt},
+			Replay:                 &Replay{PriorUser: priorUser, ThinkingText: m.ThinkingText, PriorAnswer: m.Answer, Signature: tamperSignature(m.Signature), FollowUp: identityPrompt},
 			StopOnInvalidSignature: true,
 		})
 		v.TamperStatus = tampered.Status

@@ -90,6 +90,8 @@ func (a thinkAdapter) CallMessages(ctx context.Context, q thinking.CallRequest) 
 	}
 	if q.Replay != nil {
 		req.PriorUser = q.Replay.PriorUser
+		req.PriorThinking = q.Replay.ThinkingText
+		req.PriorAnswer = q.Replay.PriorAnswer
 		req.PriorSignature = q.Replay.Signature
 		req.Prompt = q.Replay.FollowUp
 		// Without an active thinking block the upstream can skip signature
@@ -417,23 +419,41 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		}
 		return v, nil
 	})
-	if gateway.IsClaude(q.Model) {
-		job("thinking", func() (any, error) {
-			adapter := thinkAdapter{g, q.Timeout}
-			v, e := thinking.Check(ctx, adapter, q.Model)
-			if e != nil {
-				return map[string]string{"error": e.Error(), "reason": "请求失败，不能据此判定思考被清空"}, e
+	var iqWG sync.WaitGroup
+	hasIQ := false
+	freshAnswers := map[string]QuestionResult{}
+	preferredReady := make(chan struct{}, 1)
+	recordIQAnswer := func(id string, v QuestionResult) {
+		t.mu.Lock()
+		t.answers[id] = v
+		freshAnswers[id] = v
+		t.mu.Unlock()
+		if isPreferredThinkingSeed(id, v) {
+			select {
+			case preferredReady <- struct{}{}:
+			default:
 			}
-			return v, nil
-		})
+		}
 	}
 	if q.Conversation && t.Source != "api" && clientErr == nil {
 		// One thread, one upstream account: every turn waits for the previous
 		// answer, which is why this mode is opt-in.
+		for _, question := range t.questions {
+			if question.ID != "vision" {
+				hasIQ = true
+				break
+			}
+		}
+		if hasIQ {
+			iqWG.Add(1)
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.converse(ctx, t, q, g)
+			if hasIQ {
+				defer iqWG.Done()
+			}
+			s.converse(ctx, t, q, g, recordIQAnswer)
 		}()
 	} else {
 		for _, question := range t.questions {
@@ -441,14 +461,53 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 				continue
 			}
 			item := iq.WithChartImage(question)
+			tracked := clientErr == nil && (selected == nil || selected[item.ID])
+			if tracked {
+				hasIQ = true
+				iqWG.Add(1)
+			}
 			job(item.ID, func() (any, error) {
+				if tracked {
+					defer iqWG.Done()
+				}
 				v, e := s.askQuestion(ctx, g, q, item)
-				t.mu.Lock()
-				t.answers[item.ID] = v
-				t.mu.Unlock()
+				recordIQAnswer(item.ID, v)
 				return v, e
 			})
 		}
+	}
+	iqDone := make(chan struct{})
+	go func() {
+		iqWG.Wait()
+		close(iqDone)
+	}()
+	if gateway.IsClaude(q.Model) {
+		job("thinking", func() (any, error) {
+			adapter := thinkAdapter{g, q.Timeout}
+			if hasIQ {
+				select {
+				case <-preferredReady:
+				case <-iqDone:
+				case <-ctx.Done():
+					return map[string]string{"error": ctx.Err().Error(), "reason": "请求失败，不能据此判定思考被清空"}, ctx.Err()
+				}
+				t.mu.Lock()
+				seed, ok := bestQuestionSeed(t.questions, freshAnswers)
+				t.mu.Unlock()
+				if ok {
+					v, e := thinking.CheckWithSeed(ctx, adapter, q.Model, seed)
+					if e != nil {
+						return map[string]string{"error": e.Error(), "reason": "请求失败，不能据此判定思考被清空"}, e
+					}
+					return v, nil
+				}
+			}
+			v, e := thinking.Check(ctx, adapter, q.Model)
+			if e != nil {
+				return map[string]string{"error": e.Error(), "reason": "请求失败，不能据此判定思考被清空"}, e
+			}
+			return v, nil
+		})
 	}
 	if item, ok := visionQuestion(t.questions); ok {
 		job("vision", func() (any, error) {
@@ -460,26 +519,6 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		})
 	}
 	wg.Wait()
-	if selected == nil || selected["thinking"] {
-		t.mu.Lock()
-		// Ask the model to think again only when the probe left us without a
-		// usable summary or signature. A probe that returned a signature but no
-		// summary is still upgraded by replaying the question that produced the
-		// longest real reasoning text.
-		reuse := !thinkingHasSignature(t.Verdict.Thinking) || !thinkingHasText(t.Verdict.Thinking)
-		var seed thinking.Seed
-		if reuse {
-			seed, _ = bestQuestionSeed(t.questions, t.answers)
-		}
-		t.mu.Unlock()
-		if seed.ID != "" {
-			if v, e := thinking.CheckWithSeed(ctx, thinkAdapter{g, q.Timeout}, q.Model, seed); e == nil {
-				t.mu.Lock()
-				t.Verdict.Thinking = sanitize(v, q.Key)
-				t.mu.Unlock()
-			}
-		}
-	}
 	if q.ClaudeDeep && gateway.IsClaude(q.Model) {
 		sig, prior := "", ""
 		t.mu.Lock()
@@ -770,57 +809,82 @@ func (s *Server) abortTask(t *Task, msg string) {
 	s.persist(t)
 }
 
-// bestQuestionSeed picks the question whose response best represents the
-// channel's reasoning. A summary is worth more than a huge signature: relays
-// can return 40 KB signatures with empty thinking text, and reusing those loses
-// the summary entirely.
+func isPreferredThinkingSeed(id string, v QuestionResult) bool {
+	return (id == "Q6" || id == "Q7") &&
+		v.Error == "" && !v.Skipped &&
+		strings.TrimSpace(v.ThinkingText) != "" &&
+		strings.TrimSpace(v.Signature) != ""
+}
+
+// bestQuestionSeed picks the IQ question whose response best represents the
+// channel's reasoning so thinking auditing reuses Q6/Q7 directly without
+// firing an extra standalone prompt.
 func bestQuestionSeed(questions []iq.Question, answers map[string]QuestionResult) (thinking.Seed, bool) {
-	bestRank := -1
-	bestSig := -1
+	bestTier := -1
+	bestPrimary := -1
+	bestSecondary := -1
 	var seed thinking.Seed
 	found := false
 	for _, item := range questions {
-		v := answers[item.ID]
-		if strings.TrimSpace(v.Signature) == "" {
+		if item.ID == "vision" {
 			continue
 		}
-		rank := len(v.Signature)
-		if len(v.ThinkingText) > 0 {
-			rank = 1000000 + len(v.ThinkingText)
-		}
-		if rank < bestRank || (rank == bestRank && len(v.Signature) <= bestSig) {
+		v, ok := answers[item.ID]
+		if !ok {
 			continue
 		}
-		bestRank, bestSig = rank, len(v.Signature)
+		hasText := strings.TrimSpace(v.ThinkingText) != ""
+		hasSig := strings.TrimSpace(v.Signature) != ""
+		preferred := item.ID == "Q6" || item.ID == "Q7"
+		clean := v.Error == "" && !v.Skipped
+		prefBonus := 0
+		if preferred {
+			prefBonus = 1
+		}
+		tier, primary, secondary := -1, 0, 0
+		switch {
+		case preferred && clean && hasText && hasSig:
+			tier, primary, secondary = 4, len(v.ThinkingText), len(v.Signature)
+		case hasText && hasSig:
+			tier, primary, secondary = 3, len(v.ThinkingText), len(v.Signature)
+		case hasSig:
+			tier, primary, secondary = 2, len(v.Signature), prefBonus
+		case hasText:
+			tier, primary, secondary = 1, len(v.ThinkingText), prefBonus
+		case clean:
+			tier, primary, secondary = 0, prefBonus, len(v.Answer)
+		default:
+			continue
+		}
+		if tier < bestTier ||
+			(tier == bestTier && primary < bestPrimary) ||
+			(tier == bestTier && primary == bestPrimary && secondary <= bestSecondary) {
+			continue
+		}
+		bestTier, bestPrimary, bestSecondary = tier, primary, secondary
 		found = true
+		id := v.ID
+		if id == "" {
+			id = item.ID
+		}
+		prompt := v.Prompt
+		if prompt == "" {
+			prompt = item.Prompt
+		}
+		thinkLen := v.Metrics.ThinkLen
+		if thinkLen == 0 {
+			thinkLen = utf8.RuneCountInString(v.ThinkingText)
+		}
 		seed = thinking.Seed{
-			ID: v.ID, Prompt: v.Prompt,
+			ID: id, Prompt: prompt,
 			Metrics: thinking.Metrics{
 				Status: 200, Answer: v.Answer, ThinkingText: v.ThinkingText, Signature: v.Signature,
-				ThinkLen: len(v.ThinkingText), SigLen: len(v.Signature), Ms: v.Ms,
+				ThinkLen: thinkLen, SigLen: len(v.Signature), Ms: v.Ms,
 				ThinkingTokens: v.Metrics.ThinkingTokens,
 			},
 		}
 	}
 	return seed, found
-}
-
-func thinkingHasSignature(v any) bool {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return false
-	}
-	s, _ := m["signature"].(string)
-	return strings.TrimSpace(s) != ""
-}
-
-func thinkingHasText(v any) bool {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return false
-	}
-	s, _ := m["thinking_text"].(string)
-	return strings.TrimSpace(s) != ""
 }
 
 // convTurn is one request inside the serial conversation. Read and Write come
@@ -907,7 +971,7 @@ func convEcho(text string) string {
 // converse runs the reasoning paper as one serial chat thread: opener, nine
 // questions, small talk in between. Serial on purpose: it is the only way to
 // see whether the gateway keeps the same upstream account for the session.
-func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Client) {
+func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Client, onAnswer ...func(string, QuestionResult)) {
 	system := []gateway.SystemBlock{{Text: convSystem + "\n\n" + convWarmup(q.Model)}}
 	protocol := g.ProtocolFor(q.Model)
 	var history []gateway.ConversationMessage
@@ -1027,6 +1091,11 @@ func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Cli
 		}
 		elapsed := time.Since(start).Milliseconds()
 		errText := redact(v.Error, q.Key)
+		for _, hook := range onAnswer {
+			if hook != nil {
+				hook(item.ID, v)
+			}
+		}
 		t.mu.Lock()
 		t.answers[item.ID] = v
 		for j := range t.Probes {

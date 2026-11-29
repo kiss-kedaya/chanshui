@@ -36,9 +36,11 @@ type CallRequest struct {
 
 // Replay is one assistant thinking block followed by a short user turn.
 type Replay struct {
-	PriorUser string `json:"prior_user"`
-	Signature string `json:"signature"`
-	FollowUp  string `json:"follow_up"`
+	PriorUser    string `json:"prior_user"`
+	ThinkingText string `json:"thinking_text,omitempty"`
+	PriorAnswer  string `json:"prior_answer,omitempty"`
+	Signature    string `json:"signature"`
+	FollowUp     string `json:"follow_up"`
 }
 
 // Metrics mirrors gateway.Metrics (subset of fields needed for the
