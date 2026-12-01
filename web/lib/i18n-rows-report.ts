@@ -2159,4 +2159,12 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "알 수 없는 검사 항목: {name}",
     "Неизвестный раздел проверки: {name}",
   ],
+  [
+    "本次仅检测识图与推理，未发现异常。这不是型号证明。",
+    "Only vision and reasoning were tested in this run; no issues were found. This does not certify the model ID.",
+    "本次僅檢測識圖與推理，未發現異常。這不是型號證明。",
+    "今回は視覚と推論のみを検査し、異常はありませんでした。型番の証明ではありません。",
+    "이번에는 시각과 추론만 검사했으며 이상이 없었습니다. 모델 ID 증명은 아닙니다.",
+    "В этот раз проверялись только зрение и логика, проблем не выявлено. Это не подтверждает ID модели.",
+  ],
 ];

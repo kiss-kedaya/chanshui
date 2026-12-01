@@ -39,6 +39,7 @@ export default function DetectPage() {
   const [conversationOn, setConversationOn] = useState(false);
   const [claudeDeep, setClaudeDeep] = useState(false);
   const [forceCache, setForceCache] = useState(false);
+  const [iqVisionOnly, setIqVisionOnly] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [mode, setMode] = useState("summary");
   const [budget, setBudget] = useState(2048);
@@ -77,6 +78,13 @@ export default function DetectPage() {
         setConversationOn(p.conversation);
         if (p.conversation) setCacheOn(false);
       }
+      if (p.iq_vision_only === true) {
+        setIqVisionOnly(true);
+        setCacheOn(false);
+        setConversationOn(false);
+        setClaudeDeep(false);
+        setForceCache(false);
+      }
       if (cleanedBaseUrl !== storedBaseUrl) {
         localStorage.setItem(
           "chanshui-settings",
@@ -102,10 +110,11 @@ export default function DetectPage() {
     protocol,
     concurrency,
     timeout,
-    cache: conversationOn ? false : cacheOn,
-    conversation: conversationOn,
-    claude_deep: modelFamily(model) === "claude" ? claudeDeep : undefined,
-    force_cache: modelFamily(model) === "claude" ? forceCache : undefined,
+    cache: iqVisionOnly || conversationOn ? false : cacheOn,
+    conversation: iqVisionOnly ? false : conversationOn,
+    claude_deep: !iqVisionOnly && modelFamily(model) === "claude" ? claudeDeep : undefined,
+    force_cache: !iqVisionOnly && modelFamily(model) === "claude" ? forceCache : undefined,
+    iq_vision_only: iqVisionOnly || undefined,
   });
   // 首页只负责“新建检测”：提交成功后直接跳到报告页，结果、重跑都在 /history 处理。
   const run = async () => {
@@ -115,7 +124,16 @@ export default function DetectPage() {
       try {
         localStorage.setItem(
           "chanshui-settings",
-          JSON.stringify({ base_url: baseUrl.trim(), model, protocol, cache: conversationOn ? false : cacheOn, conversation: conversationOn, claude_deep: claudeDeep, force_cache: forceCache }),
+          JSON.stringify({
+            base_url: baseUrl.trim(),
+            model,
+            protocol,
+            cache: iqVisionOnly || conversationOn ? false : cacheOn,
+            conversation: iqVisionOnly ? false : conversationOn,
+            claude_deep: iqVisionOnly ? false : claudeDeep,
+            force_cache: iqVisionOnly ? false : forceCache,
+            iq_vision_only: iqVisionOnly,
+          }),
         );
       } catch {}
       // Key 单独加固落盘（IndexedDB 里不可提取的 AES 密钥加密），方便回报告页重试。
@@ -194,7 +212,10 @@ export default function DetectPage() {
   const canRun = !!(baseUrl.trim() && key.trim() && model.trim() && !busy);
   // The two Claude-only extras each read about 50k input tokens; say so up
   // front, because a tooltip is invisible on touch screens.
-  const extraTokens = modelFamily(model) === "claude" ? (claudeDeep ? 5 : 0) + (forceCache ? 5 : 0) : 0;
+  const extraTokens =
+    !iqVisionOnly && modelFamily(model) === "claude"
+      ? (claudeDeep ? 5 : 0) + (forceCache ? 5 : 0)
+      : 0;
 
   return (
     <div className="page-shell">
@@ -373,6 +394,34 @@ export default function DetectPage() {
             <div className="detect-extras">
               <span className="detect-extras-label">{tr("可选检测")}</span>
               <div
+                className={"opt-chip is-pill" + (iqVisionOnly ? " is-on" : "")}
+                title={tr("可选。只测 9 道推理题与 1 道识图题，跳过指纹、注入、工具、联网与思维链等探针。")}
+              >
+                <label className="opt-chip-toggle">
+                  <input
+                    type="checkbox"
+                    checked={iqVisionOnly}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setIqVisionOnly(next);
+                      if (next) {
+                        setCacheOn(false);
+                        setConversationOn(false);
+                        setClaudeDeep(false);
+                        setForceCache(false);
+                      }
+                    }}
+                  />
+                  <span>{tr("仅测识图与推理")}</span>
+                </label>
+                <Hint
+                  label={tr("仅测识图与推理说明")}
+                  text={tr("默认关闭。打开后只运行 9 道推理题与 1 道识图题，跳过指纹、注入、工具、联网、知识截止和思维链探针，总分按推理与识图重算为 100 分。")}
+                />
+                <small className="opt-cost">{tr("10 题")}</small>
+              </div>
+              <div
                 className={
                   "opt-chip is-pill" +
                   (conversationOn ? " is-locked" : cacheOn ? " is-on" : "")
@@ -388,7 +437,11 @@ export default function DetectPage() {
                     type="checkbox"
                     checked={conversationOn ? false : cacheOn}
                     disabled={busy || conversationOn}
-                    onChange={(e) => setCacheOn(e.target.checked)}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setCacheOn(next);
+                      if (next) setIqVisionOnly(false);
+                    }}
                   />
                   <span>{tr("缓存读写")}</span>
                 </label>
@@ -410,7 +463,11 @@ export default function DetectPage() {
                       type="checkbox"
                       checked={claudeDeep}
                       disabled={busy}
-                      onChange={(e) => setClaudeDeep(e.target.checked)}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setClaudeDeep(next);
+                        if (next) setIqVisionOnly(false);
+                      }}
                     />
                     <span>{tr("Claude 深度体检")}</span>
                     <small className="opt-cost">{tr("≈5 万 token")}</small>
@@ -427,7 +484,11 @@ export default function DetectPage() {
                       type="checkbox"
                       checked={forceCache}
                       disabled={busy}
-                      onChange={(e) => setForceCache(e.target.checked)}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setForceCache(next);
+                        if (next) setIqVisionOnly(false);
+                      }}
                     />
                     <span>{tr("强制缓存检测")}</span>
                     <small className="opt-cost">{tr("≈5 万 token")}</small>
@@ -444,8 +505,12 @@ export default function DetectPage() {
                     checked={conversationOn}
                     disabled={busy}
                     onChange={(e) => {
-                      setConversationOn(e.target.checked);
-                      if (e.target.checked) setCacheOn(false);
+                      const next = e.target.checked;
+                      setConversationOn(next);
+                      if (next) {
+                        setCacheOn(false);
+                        setIqVisionOnly(false);
+                      }
                     }}
                   />
                   <span>{tr("多轮对话")}</span>
@@ -460,7 +525,11 @@ export default function DetectPage() {
             <div className="form-bottom-row">
               <p>
                 <span className="usage-note">{tr("会产生接口用量")}</span>
-                {extraTokens > 0 && <span className="usage-extra">{tr("可选项额外约 {n} 万 token", { n: extraTokens })}</span>}
+                {iqVisionOnly ? (
+                  <span className="usage-extra">{tr("仅测识图与推理（10 题）")}</span>
+                ) : (
+                  extraTokens > 0 && <span className="usage-extra">{tr("可选项额外约 {n} 万 token", { n: extraTokens })}</span>
+                )}
                 <Hint
                   label={tr("检测用量说明")}
                   text={tr("注入大小使用两个独立小请求。勾选多轮对话时直接复用对话缓存，不再跑 6 轮缓存探针。每个失败请求独立最多重试 3 次。报告全站可见，有效期 24 小时。")}

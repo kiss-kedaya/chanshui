@@ -292,9 +292,9 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	}
 
 	g, clientErr := s.client(q)
-	if clientErr == nil && selected == nil {
-		// Full runs only: retries must not spend an extra request or re-check
-		// auth, and a retry already knows which probes still need work.
+	if clientErr == nil && (selected == nil || (t.Source != "api" && runs == 0 && len(t.Verdict.Sections) > 0)) {
+		// Full fresh runs and scoped web runs (e.g. iq_vision_only) run one tiny
+		// preflight check; retries and public API section calls skip it.
 		if msg := s.preflight(ctx, g, q); msg != "" {
 			s.abortTask(t, msg)
 			return
@@ -435,7 +435,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			}
 		}
 	}
-	if q.Conversation && t.Source != "api" && clientErr == nil {
+	if q.Conversation && t.Source != "api" && clientErr == nil && len(t.Verdict.Sections) == 0 {
 		// One thread, one upstream account: every turn waits for the previous
 		// answer, which is why this mode is opt-in.
 		for _, question := range t.questions {
@@ -519,7 +519,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		})
 	}
 	wg.Wait()
-	if q.ClaudeDeep && gateway.IsClaude(q.Model) {
+	if q.ClaudeDeep && gateway.IsClaude(q.Model) && len(t.Verdict.Sections) == 0 {
 		sig, prior := "", ""
 		t.mu.Lock()
 		if m, ok := t.Verdict.Thinking.(map[string]any); ok {
@@ -557,7 +557,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		}
 		t.mu.Unlock()
 	}
-	if q.ForceCache && gateway.IsClaude(q.Model) {
+	if q.ForceCache && gateway.IsClaude(q.Model) && len(t.Verdict.Sections) == 0 {
 		for i := range t.Probes {
 			if t.Probes[i].ID == "cache_force" {
 				t.mu.Lock()
@@ -585,10 +585,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	}
 	t.mu.Lock()
 	lines := t.buildIQVerdict(true)
-	sections := selected
-	if t.Source != "api" {
-		sections = nil
-	}
+	sections := taskSections(t, selected)
 	if ac := evaluateAntiCheat(t.Verdict, q.Model); ac != nil && ac.Detected {
 		t.Verdict.AntiCheat = sanitize(ac, q.Key)
 	}
@@ -687,11 +684,22 @@ func (t *Task) buildIQVerdict(final bool) []QuestionResult {
 // shortCircuitBlocked immediately scores a confirmed anti-detection domain
 // (and its subdomains) as 0 across all applicable sections without sending
 // a single upstream HTTP request.
-func (s *Server) shortCircuitBlocked(t *Task, q Request, selected map[string]bool, entry blacklist.Entry, started time.Time, previousMs int64) {
-	sections := selected
-	if t.Source != "api" {
-		sections = nil
+func taskSections(t *Task, selected map[string]bool) map[string]bool {
+	if len(t.Verdict.Sections) > 0 {
+		out := make(map[string]bool, len(t.Verdict.Sections))
+		for _, id := range t.Verdict.Sections {
+			out[id] = true
+		}
+		return out
 	}
+	if t.Source == "api" {
+		return selected
+	}
+	return nil
+}
+
+func (s *Server) shortCircuitBlocked(t *Task, q Request, selected map[string]bool, entry blacklist.Entry, started time.Time, previousMs int64) {
+	sections := taskSections(t, selected)
 	want := func(id string) bool { return sections == nil || sections[id] }
 	note := fmt.Sprintf("目标域名命中已确认针对本站作假规则（%s），未发起上游请求，直接按 0 分处置。", entry.Domain)
 	ac := &AntiCheatVerdict{

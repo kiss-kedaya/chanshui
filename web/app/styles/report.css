@@ -791,6 +791,25 @@ html[data-mode="dark"] .results-loading .skeleton-line::after {
   50% { opacity: 1; transform: scale(1.1); }
 }
 
+/* ---- Balanced Two-Card Grid for Scoped Reports (e.g. IQ + Vision) ---- */
+.group-cards:has(> .result-card:nth-child(2):last-child) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 14px;
+  columns: auto;
+}
+.group-cards:has(> .result-card:nth-child(2):last-child) > .result-card {
+  display: block;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .group-cards:has(> .result-card:nth-child(2):last-child) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+
 /* ---- Continuous-Curvature Squircle & Round Exclusions ---- */
 @supports (corner-shape: squircle) {
   .report-index-empty,

@@ -13,6 +13,7 @@ export interface DetectRequest {
   conversation?: boolean;
   claude_deep?: boolean;
   force_cache?: boolean;
+  iq_vision_only?: boolean;
 }
 export interface Metrics {
   Status: number;
@@ -189,6 +190,7 @@ export interface AntiCheatVerdict {
 export interface DetectVerdict {
   timing?: { started_at: string; finished_at?: string; total_ms: number; last_run_ms: number; runs: number };
   protocol?: string;
+  sections?: string[];
   tools?: CapabilityResult | null;
   web?: CapabilityResult | null;
   knowledge?: KnowledgeVerdict | null;

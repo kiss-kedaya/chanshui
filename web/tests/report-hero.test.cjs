@@ -224,3 +224,49 @@ test("blocked-domain zero-request verdict renders cleanly without throwing", () 
   assert.match(html, /已知针对性作假站点（直接判 0 分）/);
   assert.ok(!html.includes("/blacklist"));
 });
+
+test("iq_vision_only scoped report hides unselected cards and Claude channel bar", () => {
+  const scoped = {
+    sections: ["iq", "vision"],
+    total: {
+      score: 92,
+      max: 100,
+      reason: "",
+      parts: [
+        part("fingerprint", 0, 0, { applicable: false, known: false }),
+        part("iq", 54, 62),
+        part("vision", 38, 38),
+        part("injection", 0, 0, { applicable: false, known: false }),
+        part("tools", 0, 0, { applicable: false, known: false }),
+        part("thinking", 0, 0, { applicable: false, known: false }),
+      ],
+    },
+    iq: { score: 87, max: 100, paper_max: 100, complete: true, per_question: [], note: "" },
+    vision: {
+      score: 100,
+      max: 100,
+      recognized: true,
+      recognized_score: 50,
+      recognized_max: 50,
+      answer_score: 50,
+      answer_max: 50,
+      correct: true,
+    },
+    fingerprint: null,
+    injection: null,
+    hidden: null,
+    thinking: null,
+  };
+  const html = render(scoped, "claude-opus-5-5");
+  assert.match(html, /本次仅检测识图与推理，未发现异常。这不是型号证明。/);
+  assert.match(html, /推理表现/);
+  assert.match(html, /识图能力/);
+  assert.ok(!html.includes("group-identity"));
+  assert.ok(!html.includes("模型指纹归因"));
+  assert.ok(!html.includes("注入大小"));
+  assert.ok(!html.includes("思维链回传"));
+  assert.ok(!html.includes("工具调用检测"));
+  assert.ok(!html.includes("联网检测"));
+  assert.ok(!html.includes("知识截止日期"));
+  assert.ok(!html.includes("sh-channel"));
+});

@@ -128,8 +128,13 @@ test("DetectPage wraps 高级设置, decouples Hint from label, and keeps 缓存
 
   const html = renderToStaticMarkup(React.createElement(DetectPage));
   assert.match(html, /高级设置/);
+  assert.match(html, /仅测识图与推理/);
   assert.match(html, /缓存读写/);
   assert.match(html, /多轮对话/);
+  assert.match(
+    html,
+    /<label class="opt-chip-toggle">[\s\S]*?仅测识图与推理<\/span><\/label><span class="hint"/,
+  );
   assert.match(
     html,
     /<label class="opt-chip-toggle">[\s\S]*?缓存读写<\/span><\/label><span class="hint"/,

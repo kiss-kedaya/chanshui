@@ -392,6 +392,21 @@ export default function ResultCards({
       }
     : v;
   const anticheat = v.anticheat;
+  const sectionSet = v.sections && v.sections.length > 0 ? new Set(v.sections) : null;
+  const wantSection = (id: string) => !sectionSet || sectionSet.has(id);
+  const showFingerprint = wantSection("fingerprint") || Boolean(f);
+  const showInjection = wantSection("injection") || Boolean(a);
+  const showThinking = claude && (wantSection("thinking") || Boolean(t));
+  const showStrictness = claude && strictChecks.length > 0;
+  const showClaudeDeep = claude && Boolean(v.claude_deep);
+  const showIntegrity = !v.total && Boolean(integrity) && !sectionSet;
+  const showIdentityGroup =
+    showFingerprint || showInjection || showIntegrity || showThinking || showStrictness || showClaudeDeep;
+  const showIQ = wantSection("iq") || Boolean(q);
+  const showVision = Boolean(vision) || (wantSection("vision") && loading);
+  const showTools = wantSection("tools") || Boolean(v.tools);
+  const showWeb = wantSection("web") || Boolean(v.web);
+  const showKnowledge = wantSection("knowledge") || Boolean(knowledge);
   return (
     <div
       className={"results " + (loading ? "results-loading" : "results-settled")}
@@ -419,7 +434,9 @@ export default function ResultCards({
           </ul>
         </section>
       )}
+      {showIdentityGroup && (
       <Group id="group-identity" title="身份与渠道">
+      {showFingerprint && (
       <section className={"result-card" + (diluted ? " fingerprint-bad" : "")}>
         <div className="rc-head">
           <CardTitle title="模型指纹归因" label="指纹归因说明" text={trNote(f?.note, tr)} />
@@ -543,6 +560,8 @@ export default function ResultCards({
           </>
         )}
       </section>
+      )}
+      {showInjection && (
       <section className="result-card">
         <div className="rc-head">
           <CardTitle title="注入大小" label="注入估计说明" text={trNote(a?.note, tr)} />
@@ -660,7 +679,8 @@ export default function ResultCards({
           </>
         )}
       </section>
-      {!v.total && integrity && (
+      )}
+      {showIntegrity && integrity && (
         <section className="result-card integrity-card">
           <div className="rc-head">
             <CardTitle title="接口完整性" label="接口完整性说明" text="只评价协议和证据链，不代表模型智力。未支持或缺字段会降低覆盖率，不会伪判为失败。" />
@@ -685,7 +705,7 @@ export default function ResultCards({
           </div>
         </section>
       )}
-      {claude && (
+      {showThinking && (
         <section className="result-card">
           <div className="rc-head">
             <h3>{tr("思维链回传")}</h3>
@@ -826,7 +846,9 @@ export default function ResultCards({
         </section>
       )}
       </Group>
+      )}
       <Group id="group-ability" title="能力表现">
+      {showIQ && (
       <section className={"result-card" + (v.conversation ? " conversation-wide" : "")}>
         <div className="rc-head">
           <CardTitle title="推理表现" label="评分说明" text={trNote(q?.note, tr)} />
@@ -960,7 +982,8 @@ export default function ResultCards({
           })()
         )}
       </section>
-      {(vision || loading) && (
+      )}
+      {showVision && (
         <section className="result-card vision-card">
           <div className="rc-head">
             <CardTitle
@@ -1034,11 +1057,11 @@ export default function ResultCards({
       )}
       {(
         [
-          [tr("工具调用检测"), v.tools],
-          [tr("联网检测"), v.web],
-        ] as const
-      ).map(([title, result]) => (
-        <section className="result-card" key={title}>
+          ...(showTools ? [[tr("工具调用检测"), v.tools, "tools"] as const] : []),
+          ...(showWeb ? [[tr("联网检测"), v.web, "web"] as const] : []),
+        ]
+      ).map(([title, result, partKey]) => (
+        <section className="result-card" key={partKey}>
           <div className="rc-head">
             <h3>{title}</h3>
             <span className="rc-score">
@@ -1047,7 +1070,7 @@ export default function ResultCards({
               )}
               <ScoreShare
                 verdict={scored}
-                part={title === tr("工具调用检测") ? "tools" : "web"}
+                part={partKey}
               />
             </span>
           </div>
@@ -1074,6 +1097,7 @@ export default function ResultCards({
           )}
         </section>
       ))}
+      {showKnowledge && (
       <section className="result-card knowledge-card">
         <div className="rc-head">
           <h3>{tr("知识截止日期")}</h3>
@@ -1107,6 +1131,7 @@ export default function ResultCards({
           </>
         )}
       </section>
+      )}
       </Group>
       {(showCache || cache || (claude && v.force_cache)) && (
         <Group id="group-cache" title="缓存">

@@ -77,6 +77,10 @@ type Request struct {
 	// ForceCache measures whether the upstream writes cache without
 	// cache_control. Costs about 48k input tokens.
 	ForceCache bool `json:"force_cache,omitempty"`
+	// IQVisionOnly runs only the reasoning paper (Q1–Q9) and vision chart check,
+	// skipping fingerprint, injection, tools, web, knowledge, thinking, cache,
+	// and Claude deep/force-cache checks.
+	IQVisionOnly bool `json:"iq_vision_only,omitempty"`
 }
 type Probe struct {
 	ID     string `json:"id"`
@@ -86,9 +90,10 @@ type Probe struct {
 	Error  string `json:"error,omitempty"`
 }
 type Verdict struct {
-	Timing         *Timing `json:"timing,omitempty"`
-	Protocol       string  `json:"protocol,omitempty"`
-	Tools          any     `json:"tools"`
+	Timing         *Timing  `json:"timing,omitempty"`
+	Protocol       string   `json:"protocol,omitempty"`
+	Sections       []string `json:"sections,omitempty"`
+	Tools          any      `json:"tools"`
 	Web            any     `json:"web"`
 	ScoringVersion string  `json:"scoring_version"`
 	Injection      any     `json:"injection"`
@@ -369,24 +374,42 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	t.questions = append(iq.GenerateBattery(rng), iq.GenChart(rng))
 	t.Verdict.Protocol = q.Protocol
 	t.Verdict.ScoringVersion = "2026-11-28-v10-encoded-iq"
-	t.Probes = []Probe{{ID: "fingerprint", Name: "模型指纹归因", Status: "queued"}, {ID: "injection", Name: "注入大小", Status: "queued"}, {ID: "tools", Name: "工具调用检测", Status: "queued"}, {ID: "web", Name: "联网检测", Status: "queued"}, {ID: "knowledge", Name: "知识截止日期", Status: "queued"}, {ID: "vision", Name: "识图能力", Status: "queued"}}
-	if q.Cache && !q.Conversation {
-		t.Probes = append(t.Probes[:2], append([]Probe{{ID: "cache", Name: "缓存读写验证", Status: "queued"}}, t.Probes[2:]...)...)
-	}
-	if gateway.IsClaude(q.Model) {
-		t.Probes = append(t.Probes, Probe{ID: "thinking", Name: "思维链回传", Status: "queued"})
-		if q.ClaudeDeep {
-			t.Probes = append(t.Probes, Probe{ID: "claude_deep", Name: "Claude 深度体检", Status: "queued"})
+	var selected map[string]bool
+	if q.IQVisionOnly {
+		q.Cache = false
+		q.Conversation = false
+		q.ClaudeDeep = false
+		q.ForceCache = false
+		t.Verdict.Sections = []string{"iq", "vision"}
+		selected = map[string]bool{"iq": true, "vision": true}
+		t.Probes = []Probe{{ID: "vision", Name: "识图能力", Status: "queued"}}
+		for _, item := range t.questions {
+			if item.ID == "vision" {
+				continue
+			}
+			t.Probes = append(t.Probes, Probe{ID: item.ID, Name: item.Title, Status: "queued"})
+			selected[item.ID] = true
 		}
-		if q.ForceCache {
-			t.Probes = append(t.Probes, Probe{ID: "cache_force", Name: "强制缓存检测", Status: "queued"})
+	} else {
+		t.Probes = []Probe{{ID: "fingerprint", Name: "模型指纹归因", Status: "queued"}, {ID: "injection", Name: "注入大小", Status: "queued"}, {ID: "tools", Name: "工具调用检测", Status: "queued"}, {ID: "web", Name: "联网检测", Status: "queued"}, {ID: "knowledge", Name: "知识截止日期", Status: "queued"}, {ID: "vision", Name: "识图能力", Status: "queued"}}
+		if q.Cache && !q.Conversation {
+			t.Probes = append(t.Probes[:2], append([]Probe{{ID: "cache", Name: "缓存读写验证", Status: "queued"}}, t.Probes[2:]...)...)
 		}
-	}
-	for _, item := range t.questions {
-		if item.ID == "vision" {
-			continue
+		if gateway.IsClaude(q.Model) {
+			t.Probes = append(t.Probes, Probe{ID: "thinking", Name: "思维链回传", Status: "queued"})
+			if q.ClaudeDeep {
+				t.Probes = append(t.Probes, Probe{ID: "claude_deep", Name: "Claude 深度体检", Status: "queued"})
+			}
+			if q.ForceCache {
+				t.Probes = append(t.Probes, Probe{ID: "cache_force", Name: "强制缓存检测", Status: "queued"})
+			}
 		}
-		t.Probes = append(t.Probes, Probe{ID: item.ID, Name: item.Title, Status: "queued"})
+		for _, item := range t.questions {
+			if item.ID == "vision" {
+				continue
+			}
+			t.Probes = append(t.Probes, Probe{ID: item.ID, Name: item.Title, Status: "queued"})
+		}
 	}
 	ctx, cancel := s.executionContext(q, t.ExpiresAt)
 	t.cancel = cancel
@@ -415,7 +438,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	}
 	t.HistoryID = historyID
 	s.tasks[id] = t
-	s.queue <- queuedJob{t, q, nil, ctx}
+	s.queue <- queuedJob{t, q, selected, ctx}
 	reply(w, 202, map[string]any{"task_id": id, "job_id": id, "report_id": id, "control_token": token, "expires_at": t.ExpiresAt})
 }
 func (s *Server) find(id string) *Task { s.mu.Lock(); defer s.mu.Unlock(); return s.tasks[id] }

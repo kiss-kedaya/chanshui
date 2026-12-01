@@ -124,14 +124,26 @@ export default function ScoreHero({
   const shown = result.findings.slice(0, SHOWN);
   const more = result.findings.length - shown.length;
   const parts = (total.parts ?? []).filter((item) => item.applicable);
-  const chips = claude ? channelChips(verdict) : [];
+  const sectionSet = verdict.sections && verdict.sections.length > 0 ? new Set(verdict.sections) : null;
+  const scopedAbilityOnly = Boolean(
+    sectionSet &&
+      !sectionSet.has("fingerprint") &&
+      !sectionSet.has("injection") &&
+      !sectionSet.has("tools") &&
+      !sectionSet.has("thinking"),
+  );
+  const showClaudeChannel =
+    claude && (!sectionSet || sectionSet.has("thinking") || Boolean(verdict.thinking || verdict.claude_deep || verdict.force_cache));
+  const chips = showClaudeChannel ? channelChips(verdict) : [];
   const cheated = Boolean(verdict.anticheat?.detected || verdict.thinking?.sig_forged || verdict.thinking?.replay_confessed);
   const headlineText = cheated
     ? tr("检测到针对性作假")
     : tr(HEADLINE[result.level], { n: Math.max(1, real) });
   const ledeText = cheated
     ? tr("探针原始证据命中回放、伪造签名或查表特征，对应作假板块已按 0 分计入。")
-    : tr(LEDE[result.level]);
+    : result.level === "ok" && scopedAbilityOnly
+      ? tr("本次仅检测识图与推理，未发现异常。这不是型号证明。")
+      : tr(LEDE[result.level]);
   const scoreMax = total.max || 100;
   const scoreRatio = Math.min(1, Math.max(0, total.score / scoreMax));
   const gaugeR = 58;
@@ -229,7 +241,7 @@ export default function ScoreHero({
           })}
         </ul>
       )}
-      {claude && (
+      {showClaudeChannel && (
         <div className="sh-channel">
           <span className="sh-channel-label">{tr("Claude 渠道")}</span>
           {chips.map((chip) => (
