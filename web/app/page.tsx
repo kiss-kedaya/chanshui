@@ -456,7 +456,7 @@ export default function DetectPage() {
               {modelFamily(model) === "claude" && (
                 <div
                   className={"opt-chip is-pill" + (claudeDeep ? " is-on" : "")}
-                  title={tr("可选。跑 beta 专项：thinking block 绑定与上下文压缩，大约多花 5 万输入 token。")}
+                  title={tr("可选。跑渠道指纹 + 高级能力与 beta 专项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩），大约多花 5 万输入 token。")}
                 >
                   <label className="opt-chip-toggle">
                     <input

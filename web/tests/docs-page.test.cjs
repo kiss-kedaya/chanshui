@@ -23,7 +23,7 @@ function loadComponent(relPath, mocks = {}) {
   return mod.exports;
 }
 
-const ASCII_ALLOWLIST = new Set(["OpenAPI", "OpenAPI 3.1", "Body", "Path"]);
+const ASCII_ALLOWLIST = new Set(["OpenAPI", "OpenAPI 3.1", "Body", "Path", "cURL", "JSON", "Python", "Node.js"]);
 
 test("DocsPage SSR renders loading skeleton with aria-busy and complete tablist/table ARIA", () => {
   const mod = loadComponent("app/docs/page.tsx");
@@ -43,6 +43,15 @@ test("DocsPage SSR renders loading skeleton with aria-busy and complete tablist/
   assert.match(html, /role="tabpanel"/);
   assert.match(html, /aria-labelledby="status-tab-create-202"/);
   assert.match(html, /aria-controls="status-panel-create"/);
+  // New DX upgrades: 3-step flow, Base URL meta chip, presets, multi-language snippet tabs
+  assert.match(html, /class="api-flow-steps"/);
+  assert.match(html, /class="api-doc-meta"/);
+  assert.match(html, /class="api-preset-bar"/);
+  assert.match(html, /仅 Token 膨胀/);
+  assert.match(html, />cURL</);
+  assert.match(html, />Python</);
+  assert.match(html, />Node\.js</);
+  assert.match(html, /token_inflation/);
 });
 
 test("DocsPage translates line 117 vision + DeepSeek note across all non-zh locales", () => {
@@ -80,7 +89,7 @@ test("DocsPage 6-locale i18n coverage is complete with zero missing keys", () =>
   const keys = new Set();
 
   for (const m of src.matchAll(/\bt\(\s*"([^"]+)"/g)) keys.add(m[1]);
-  for (const m of src.matchAll(/\b(?:summary|paramsLabel|note|title):\s*"([^"]+)"/g)) {
+  for (const m of src.matchAll(/\b(?:summary|paramsLabel|note|title|desc|label):\s*"([^"]+)"/g)) {
     if (m[1]) keys.add(m[1]);
   }
   for (const m of src.matchAll(/^\s{4}name:\s*"([^"]+)"/gm)) {
@@ -88,6 +97,7 @@ test("DocsPage 6-locale i18n coverage is complete with zero missing keys", () =>
   }
   const sectionsBlock = src.match(/const sections = useMemo\(\s*\(\)\s*=>\s*\[([\s\S]*?)\],\s*\[\],\s*\)/);
   assert.ok(sectionsBlock, "sections useMemo block should exist");
+  assert.match(sectionsBlock[1], /"token_inflation"/);
   for (const m of sectionsBlock[1].matchAll(/\[\s*"[^"]+"\s*,\s*"([^"]+)"\s*\]/g)) {
     keys.add(m[1]);
   }

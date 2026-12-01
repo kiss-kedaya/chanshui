@@ -18,6 +18,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/iq"
 	"github.com/kiss-kedaya/chanshui/internal/knowledge"
 	"github.com/kiss-kedaya/chanshui/internal/thinking"
+	"github.com/kiss-kedaya/chanshui/internal/tokeninflation"
 	"math"
 	"math/rand"
 	"strings"
@@ -71,7 +72,21 @@ func (a deepAdapter) PostMessagesRaw(ctx context.Context, body map[string]any, b
 	if e != nil {
 		return claudecheck.Result{}, e
 	}
-	return claudecheck.Result{Status: raw.Status, Err: raw.Err, Answer: raw.Answer, StopReason: raw.StopReason, Transforms: raw.Transforms, HasInputTransformations: raw.HasInputTransformations, InputTokens: raw.InputTokens, OutputTokens: raw.OutputTokens, Signature: raw.Signature}, nil
+	return claudecheck.Result{
+		Status:                  raw.Status,
+		Err:                     raw.Err,
+		Answer:                  raw.Answer,
+		StopReason:              raw.StopReason,
+		Transforms:              raw.Transforms,
+		HasInputTransformations: raw.HasInputTransformations,
+		InputTokens:             raw.InputTokens,
+		OutputTokens:            raw.OutputTokens,
+		ThinkingTokens:          raw.ThinkingTokens,
+		Signature:               raw.Signature,
+		HasCompaction:           raw.HasCompaction,
+		AppliedEdits:            raw.AppliedEdits,
+		ClearedInputTokens:      raw.ClearedInputTokens,
+	}, nil
 }
 
 func (a thinkAdapter) ProbeStrictness(ctx context.Context, model string) []thinking.StrictnessCheck {
@@ -346,6 +361,8 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 				t.Verdict.Web = result
 			case "knowledge":
 				t.Verdict.Knowledge = result
+			case "token_inflation":
+				t.Verdict.TokenInflation = result
 			case "cache":
 				t.Verdict.Cache = result
 			case "injection":
@@ -414,6 +431,13 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	})
 	job("knowledge", func() (any, error) {
 		v, e := knowledge.Check(ctx, g, q.Model, q.Timeout)
+		if e != nil {
+			return v, e
+		}
+		return v, nil
+	})
+	job("token_inflation", func() (any, error) {
+		v, e := tokeninflation.Run(ctx, g, q.Model, q.Timeout)
 		if e != nil {
 			return v, e
 		}
@@ -520,10 +544,11 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	}
 	wg.Wait()
 	if q.ClaudeDeep && gateway.IsClaude(q.Model) && len(t.Verdict.Sections) == 0 {
-		sig, prior := "", ""
+		sig, thinkingText, prior := "", "", ""
 		t.mu.Lock()
 		if m, ok := t.Verdict.Thinking.(map[string]any); ok {
 			sig, _ = m["signature"].(string)
+			thinkingText, _ = m["thinking_text"].(string)
 			if src, _ := m["source"].(string); src != "" {
 				if answer, ok := t.answers[src]; ok {
 					prior = answer.Prompt
@@ -540,7 +565,11 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			prior = thinking.ProbePrompt()
 		}
 		deepStart := time.Now()
-		v, e := claudecheck.Run(ctx, deepAdapter{g, q.Timeout}, q.Model, sig, prior, q.Timeout)
+		v, e := claudecheck.RunWithOptions(ctx, deepAdapter{g, q.Timeout}, q.Model, claudecheck.Options{
+			Signature:    sig,
+			ThinkingText: thinkingText,
+			PriorUser:    prior,
+		}, q.Timeout)
 		t.mu.Lock()
 		t.Verdict.ClaudeDeep = sanitize(v, q.Key)
 		for i := range t.Probes {
@@ -754,6 +783,9 @@ func (s *Server) shortCircuitBlocked(t *Task, q Request, selected map[string]boo
 	}
 	if want("web") {
 		t.Verdict.Web = map[string]any{"status": "blocked", "pass": false, "reason": note, "protocol": q.Protocol}
+	}
+	if want("token_inflation") {
+		t.Verdict.TokenInflation = map[string]any{"status": "blocked", "reason": note, "method": tokeninflation.MethodName, "formula": tokeninflation.FormulaDoc, "rounds": []any{}, "note": note}
 	}
 	if (sections == nil && q.Cache && !q.Conversation) || (sections != nil && sections["cache"]) {
 		t.Verdict.Cache = map[string]any{"status": "blocked", "pass": false, "reason": note, "protocol": q.Protocol}

@@ -145,7 +145,14 @@ export interface ReportVerdict {
 
 const clip = (text: string, n: number) => (text.length > n ? text.slice(0, n) + "…" : text);
 const SIGNATURE_ODD = ["伪造", "空信封", "半成品", "未识别", "历史"];
-const SOFT_DEEP_CHECKS = ["thinking_binding", "context_compact"]; // beta features: unsupported is not dilution
+const SOFT_DEEP_CHECKS = [
+  "thinking_binding",
+  "context_compact",
+  "context_management",
+  "structured_output",
+  "effort_scaling",
+  "pdf_billing",
+]; // beta/advanced capabilities: unsupported is note rather than dilution
 
 export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVerdict | null {
   const total = v.total;
@@ -191,6 +198,15 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
       if (odd && !(odd === "伪造" && cheated)) add(odd === "伪造" ? "bad" : "warn", "签名结构异常：{cls}", { cls: odd });
     }
     const checks = (t.strictness ?? []).filter((c) => !c.skipped);
+    const badImage = checks.find((c) => c.name === "bad_image");
+    if (badImage && !badImage.pass && badImage.status === 200) {
+      add("warn", "坏图校验被放行（HTTP 200），渠道未校验图片结构");
+    }
+    const randomSig = checks.find((c) => c.name === "random_thinking_sig");
+    const alreadyFlaggedTamper = Boolean(t.signature_present && t.original_replay !== false && !t.tamper_rejected && t.tamper_status === 200);
+    if (randomSig && !randomSig.pass && randomSig.status === 200 && !alreadyFlaggedTamper) {
+      add("warn", "随机乱码签名被接受（HTTP 200），渠道未校验 thinking 签名");
+    }
     const missed = checks.filter((c) => !c.pass).length;
     if (checks.length > 0 && missed >= Math.ceil(checks.length / 2)) {
       add("note", "协议校验 {a}/{b}：渠道对非法请求偏宽松", { a: checks.length - missed, b: checks.length });
@@ -208,6 +224,15 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
 
   if (v.tools && !v.tools.error && v.tools.pass === false) add("warn", "工具调用没通过");
   if (v.cache && !v.cache.error && v.cache.pass === false) add("warn", "缓存读写没有衔接");
+  const ti = v.token_inflation;
+  if (ti && !ti.error && ti.status === "inflated") {
+    const fmt = (n: number | null | undefined) =>
+      typeof n === "number" && Number.isFinite(n) ? `${n >= 0 ? "+" : ""}${n.toFixed(1)}%` : "—";
+    add("note", "Token 计量明显膨胀（输入 {inPct} / 输出 {outPct}，暂不计分）", {
+      inPct: fmt(ti.input_inflation_pct),
+      outPct: fmt(ti.output_inflation_pct),
+    });
+  }
   // A probe that errored is scored 0 by the backend, which reads as "bad" when
   // it only means "no answer". Count them so the score is not over-trusted.
   const iq = v.iq;

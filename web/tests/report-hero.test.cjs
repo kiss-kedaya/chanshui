@@ -270,3 +270,122 @@ test("iq_vision_only scoped report hides unselected cards and Claude channel bar
   assert.ok(!html.includes("知识截止日期"));
   assert.ok(!html.includes("sh-channel"));
 });
+
+test("token_inflation card renders 3-tier table as non-scoring without altering verdict level", () => {
+  const withInflation = verdict({
+    token_inflation: {
+      status: "inflated",
+      reason: "总输入 +50.1%，总输出 +50.0%；存在明显 token 膨胀（暂不计分）。",
+      method: "deepseek_heuristic_v1",
+      formula: "英文字符 ≈ 0.3 token，中文字符 ≈ 0.6 token",
+      total_estimated_input: 3115,
+      total_reported_input: 4674,
+      input_inflation_pct: 50.0,
+      delta_input_inflation_pct: 50.1,
+      total_estimated_output: 1952,
+      total_reported_output: 2928,
+      output_inflation_pct: 50.0,
+      rounds: [
+        {
+          index: 1,
+          range: "10-100",
+          target_input: 45,
+          target_output: 55,
+          input_chars: 130,
+          estimated_input: 39,
+          reported_input: 59,
+          input_reported: true,
+          input_ratio: 1.5128,
+          input_inflation_pct: 51.3,
+          output_chars: 240,
+          estimated_output: 72,
+          reported_output: 108,
+          output_reported: true,
+          output_ratio: 1.5,
+          output_inflation_pct: 50.0,
+          ms: 1200,
+        },
+        {
+          index: 2,
+          range: "100-1000",
+          target_input: 450,
+          target_output: 360,
+          input_chars: 1493,
+          estimated_input: 448,
+          reported_input: 672,
+          input_reported: true,
+          input_ratio: 1.5,
+          input_inflation_pct: 50.0,
+          delta_estimated_input: 409,
+          delta_reported_input: 613,
+          delta_input_inflation_pct: 49.9,
+          output_chars: 1317,
+          estimated_output: 395,
+          reported_output: 593,
+          output_reported: true,
+          output_ratio: 1.5013,
+          output_inflation_pct: 50.1,
+          ms: 2100,
+        },
+        {
+          index: 3,
+          range: "1000-10000",
+          target_input: 2600,
+          target_output: 1480,
+          input_chars: 8760,
+          estimated_input: 2628,
+          reported_input: 3943,
+          input_reported: true,
+          input_ratio: 1.5004,
+          input_inflation_pct: 50.0,
+          delta_estimated_input: 2180,
+          delta_reported_input: 3271,
+          delta_input_inflation_pct: 50.0,
+          output_chars: 4950,
+          estimated_output: 1485,
+          reported_output: 2227,
+          output_reported: true,
+          output_ratio: 1.4997,
+          output_inflation_pct: 50.0,
+          ms: 4800,
+        },
+      ],
+    },
+  });
+  const html = render(withInflation);
+  assert.match(html, /class="result-card inflation-card"/);
+  assert.match(html, /Token 膨胀检测/);
+  assert.match(html, /暂不计分/);
+  assert.match(html, /明显膨胀/);
+  assert.match(html, /10-100/);
+  assert.match(html, /100-1000/);
+  assert.match(html, /1000-10000/);
+  assert.match(html, /\+50\.0%/);
+  assert.match(html, /data-level="ok"/);
+  assert.match(html, /data-tone="note">Token 计量明显膨胀/);
+  // Old reports without token_inflation never render an empty card.
+  assert.ok(!render(verdict()).includes("inflation-card"));
+});
+
+test("positive strictness probes show 通过/未通过 and detail folds expose evidence", () => {
+  const strictness = [
+    { name: "bad_image", title: "图片结构校验", status: 200, pass: false, detail: "坏图返回 HTTP 200，未校验图片结构" },
+    { name: "count_tokens", title: "count_tokens 端点", status: 200, pass: true, detail: "input_tokens=14" },
+    { name: "error_language", title: "报错无中文改写", status: 400, pass: false, detail: "报错含中文，疑似网关改写：参数错误" },
+  ];
+  const deepChecks = [
+    { name: "effort_scaling", title: "effort 实效校验", pass: true, detail: "low=84 high=244 tokens，effort 档位生效" },
+    { name: "pdf_billing", title: "PDF 按页计费", pass: false, detail: "input_tokens=48 远低于单页基线，疑似 PDF 被抽成纯文本" },
+  ];
+  const html = render(verdict({
+    thinking: { ...verdict().thinking, strictness },
+    claude_deep: { note: "深度体检跑渠道指纹（hi 用量、行为注入、现签/复签、system 透传）加高级能力与 beta 项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩）。签名解码和协议严格性在常规检测里。", checks: deepChecks },
+  }));
+  assert.match(html, /<i>图片结构校验<\/i><b class="no">未拒绝 200<\/b>/);
+  assert.match(html, /<i>count_tokens 端点<\/i><b class="ok">通过<\/b>/);
+  assert.match(html, /<i>报错无中文改写<\/i><b class="no">未通过 400<\/b>/);
+  assert.match(html, /查看逐项依据/);
+  assert.match(html, /查看体检明细/);
+  assert.match(html, /low=84 high=244 tokens/);
+  assert.match(html, /data-level="caution"/);
+});

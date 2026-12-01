@@ -175,4 +175,12 @@ export const homeRows: [string, string, string, string, string, string][] = [
     "시각·추론만 측정(10문항)",
     "Только зрение и логика (10 задач)",
   ],
+  [
+    "可选。跑渠道指纹 + 高级能力与 beta 专项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩），大约多花 5 万输入 token。",
+    "Optional. Runs channel fingerprints plus advanced/beta checks (structured output, effort scaling, context management, PDF page billing, thinking binding, compaction); costs ~50k input tokens.",
+    "可選。跑渠道指紋 + 高級能力與 beta 專項（結構化輸出、effort 實效、上下文清理、PDF 按頁計費、thinking 綁定、上下文壓縮），大約多花 5 萬輸入 token。",
+    "任意。チャネル指紋に加え高度機能・beta 検証（構造化出力、effort 実効、コンテキスト整理、PDF ページ課金、thinking 束縛、圧縮）を実行。約 5 万入力 token を消費します。",
+    "선택. 채널 지문과 고급/beta 항목(구조화 출력, effort 실효성, 컨텍스트 정리, PDF 페이지 과금, thinking 바인딩, 압축)을 점검합니다. 약 5만 입력 토큰이 추가됩니다.",
+    "Опционально. Запускает отпечаток канала и beta-проверки (структурированный вывод, эффект effort, очистка контекста, постраничный биллинг PDF, привязка thinking, сжатие); ~50k входных токенов.",
+  ],
 ];

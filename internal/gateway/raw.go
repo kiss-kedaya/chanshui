@@ -24,10 +24,14 @@ type RawResult struct {
 	Fields                  []string
 	InputTokens             int
 	OutputTokens            int
+	ThinkingTokens          int
 	Signature               string
 	CacheCreation5m         int
 	CacheCreation1h         int
 	CacheRead               int
+	HasCompaction           bool
+	AppliedEdits            int
+	ClearedInputTokens      int
 }
 
 // PostMessagesRaw POSTs an arbitrary Messages body. The deep checks need
@@ -80,6 +84,9 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 				Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
 				Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
 			} `json:"cache_creation"`
+			OutputTokensDetails struct {
+				ThinkingTokens int `json:"thinking_tokens"`
+			} `json:"output_tokens_details"`
 		} `json:"usage"`
 		Error struct {
 			Message string `json:"message"`
@@ -89,12 +96,20 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 			Text      string `json:"text"`
 			Signature string `json:"signature"`
 		} `json:"content"`
+		ContextManagement struct {
+			AppliedEdits []struct {
+				Type               string `json:"type"`
+				ClearedToolUses    int    `json:"cleared_tool_uses"`
+				ClearedInputTokens int    `json:"cleared_input_tokens"`
+			} `json:"applied_edits"`
+		} `json:"context_management"`
 		InputTransformations json.RawMessage `json:"input_transformations"`
 	}
 	if err := json.Unmarshal(payload, &parsed); err == nil {
 		out.StopReason = parsed.StopReason
 		out.InputTokens = parsed.Usage.InputTokens
 		out.OutputTokens = parsed.Usage.OutputTokens
+		out.ThinkingTokens = parsed.Usage.OutputTokensDetails.ThinkingTokens
 		out.CacheRead = parsed.Usage.CacheReadInput
 		out.CacheCreation5m = parsed.Usage.CacheCreation.Ephemeral5m
 		out.CacheCreation1h = parsed.Usage.CacheCreation.Ephemeral1h
@@ -107,7 +122,13 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 				if block.Signature != "" {
 					out.Signature = block.Signature
 				}
+			case "compaction":
+				out.HasCompaction = true
 			}
+		}
+		out.AppliedEdits = len(parsed.ContextManagement.AppliedEdits)
+		for _, ed := range parsed.ContextManagement.AppliedEdits {
+			out.ClearedInputTokens += ed.ClearedInputTokens
 		}
 		if len(parsed.InputTransformations) > 0 && string(parsed.InputTransformations) != "null" {
 			out.HasInputTransformations = true
@@ -185,6 +206,9 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 			Message struct {
 				Usage rawUsage `json:"usage"`
 			} `json:"message"`
+			ContentBlock struct {
+				Type string `json:"type"`
+			} `json:"content_block"`
 			Delta struct {
 				Type       string `json:"type"`
 				Text       string `json:"text"`
@@ -192,6 +216,12 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 				Signature  string `json:"signature"`
 				StopReason string `json:"stop_reason"`
 			} `json:"delta"`
+			ContextManagement struct {
+				AppliedEdits []struct {
+					Type               string `json:"type"`
+					ClearedInputTokens int    `json:"cleared_input_tokens"`
+				} `json:"applied_edits"`
+			} `json:"context_management"`
 			Usage rawUsage `json:"usage"`
 			Error struct {
 				Message string `json:"message"`
@@ -203,6 +233,10 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 		switch event.Type {
 		case "message_start":
 			apply(event.Message.Usage)
+		case "content_block_start":
+			if event.ContentBlock.Type == "compaction" {
+				out.HasCompaction = true
+			}
 		case "content_block_delta":
 			switch event.Delta.Type {
 			case "text_delta":
@@ -218,6 +252,14 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 			apply(event.Usage)
 			if event.Delta.StopReason != "" {
 				out.StopReason = event.Delta.StopReason
+			}
+			if len(event.ContextManagement.AppliedEdits) > 0 {
+				out.AppliedEdits = len(event.ContextManagement.AppliedEdits)
+				cleared := 0
+				for _, ed := range event.ContextManagement.AppliedEdits {
+					cleared += ed.ClearedInputTokens
+				}
+				out.ClearedInputTokens = cleared
 			}
 		case "error":
 			out.Err = strings.TrimSpace(event.Error.Message)

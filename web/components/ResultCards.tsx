@@ -7,7 +7,7 @@ import ErrorFold from "@/components/ErrorFold";
 import Hint from "@/components/Hint";
 import ScoreHero from "@/components/ScoreHero";
 import { fingerprintState, presentedTotal, probabilityVisible } from "@/lib/report-view";
-import { DetectVerdict, Probe } from "@/lib/api";
+import { DetectVerdict, Probe, TokenInflationVerdict } from "@/lib/api";
 import { translateError } from "@/lib/error-i18n";
 import { useI18n } from "@/lib/i18n";
 
@@ -201,6 +201,53 @@ function trCapabilityReason(reason: string, tr: Translator): string {
   if (ok) return tr("DeepSeek Search API 返回 {n} 条有效结果，含标题、摘要和来源链接。", { n: ok[1] });
   return tr(reason);
 }
+function fmtSignedPct(value?: number | null): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return (value >= 0 ? "+" : "") + value.toFixed(1) + "%";
+}
+
+function inflationTone(value?: number | null): "good" | "warn" | "bad" | "muted" {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "muted";
+  if (value >= 35) return "bad";
+  if (value >= 20) return "warn";
+  return "good";
+}
+
+function trInflationStatus(status: string | undefined, tr: Translator): { text: string; cls: string } {
+  switch (status) {
+    case "normal":
+      return { text: tr("正常"), cls: "good" };
+    case "elevated":
+      return { text: tr("偏高"), cls: "warn" };
+    case "inflated":
+      return { text: tr("明显膨胀"), cls: "bad" };
+    case "blocked":
+      return { text: tr("已拦截"), cls: "bad" };
+    default:
+      return { text: tr("无法判断"), cls: "muted" };
+  }
+}
+
+function trInflationReason(ti: TokenInflationVerdict, tr: Translator): string {
+  const reason = ti.reason || "";
+  if (!reason) return "";
+  if (reason.startsWith("目标域名命中已确认针对本站作假规则")) {
+    return trAntiCheatSummary(reason, tr);
+  }
+  const inPct = fmtSignedPct(ti.input_inflation_pct);
+  const outPct = fmtSignedPct(ti.output_inflation_pct);
+  if (ti.status === "inflated") {
+    return tr("总输入 {inPct}，总输出 {outPct}；存在明显 token 膨胀（暂不计分）。", { inPct, outPct });
+  }
+  if (ti.status === "elevated") {
+    return tr("总输入 {inPct}，总输出 {outPct}；部分区间高于估算参考（暂不计分）。", { inPct, outPct });
+  }
+  if (ti.status === "normal") {
+    return tr("总输入 {inPct}，总输出 {outPct}；三档区间均在正常分词误差范围内（暂不计分）。", { inPct, outPct });
+  }
+  return tr(reason);
+}
+
 // One heading per kind of evidence, so a long report reads as chapters
 // instead of a flat pile of cards.
 function Group({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -258,6 +305,24 @@ function sigShort(cls: string): string {
   if (cls.startsWith("未识别")) return "未识别";
   if (cls.startsWith("无签")) return "无签";
   return cls;
+}
+
+const STRICT_POSITIVE_CHECKS = new Set([
+  "response_fields",
+  "context_injection",
+  "count_tokens",
+  "error_language",
+]);
+
+function strictStatusLabel(
+  c: { name: string; status: number; pass: boolean; skipped?: boolean },
+  tr: Translator,
+): string {
+  if (c.skipped) return tr("跳过");
+  if (STRICT_POSITIVE_CHECKS.has(c.name)) {
+    return c.pass ? tr("通过") : tr("未通过") + (c.status ? " " + c.status : "");
+  }
+  return c.pass ? tr("已拒绝") : tr("未拒绝") + " " + c.status;
 }
 
 const ANTICHEAT_SECTION_LABEL: Record<string, string> = {
@@ -332,6 +397,7 @@ export default function ResultCards({
   // v0.1.27/28 落库的报告里 signals/asks 可能是 null（后端 nil 切片），
   // 旧报告不会被重写，所以前端必须兜底。
   const knowledge = v.knowledge;
+  const inflation = v.token_inflation;
   const vision = v.vision;
   const integrity = v.integrity;
   const claude = (model || "").toLowerCase().startsWith("claude-");
@@ -399,14 +465,26 @@ export default function ResultCards({
   const showThinking = claude && (wantSection("thinking") || Boolean(t));
   const showStrictness = claude && strictChecks.length > 0;
   const showClaudeDeep = claude && Boolean(v.claude_deep);
+  const hasInflationProbe = Boolean(probes?.some((p) => p.id === "token_inflation"));
+  const showTokenInflation =
+    Boolean(inflation) ||
+    (hasInflationProbe && loading) ||
+    (Boolean(sectionSet?.has("token_inflation")) && loading);
   const showIntegrity = !v.total && Boolean(integrity) && !sectionSet;
   const showIdentityGroup =
-    showFingerprint || showInjection || showIntegrity || showThinking || showStrictness || showClaudeDeep;
+    showFingerprint ||
+    showInjection ||
+    showIntegrity ||
+    showThinking ||
+    showStrictness ||
+    showClaudeDeep ||
+    showTokenInflation;
   const showIQ = wantSection("iq") || Boolean(q);
   const showVision = Boolean(vision) || (wantSection("vision") && loading);
   const showTools = wantSection("tools") || Boolean(v.tools);
   const showWeb = wantSection("web") || Boolean(v.web);
   const showKnowledge = wantSection("knowledge") || Boolean(knowledge);
+  const showAbilityGroup = showIQ || showVision || showTools || showWeb || showKnowledge;
   return (
     <div
       className={"results " + (loading ? "results-loading" : "results-settled")}
@@ -800,7 +878,7 @@ export default function ResultCards({
             <CardTitle
               title="协议校验"
               label="协议校验说明"
-              text="向渠道发 10 个官方 API 必定拒绝的请求：缺 max_tokens、未知字段、system role 等。被拒绝才算通过；上游不可用、限流或超时算不定，不计分。"
+              text="向渠道发 17 项官方 Messages 协议校验：非法参数、坏图、缓存断点超 4、temperature 越界、乱码签名与新模型 assistant 预填应被 400 拒绝，同时核查 count_tokens、响应形态与英文报错；上游不可用、限流或超时算不定，不计分。"
             />
             <span className="rc-score">
               <ScoreShare verdict={scored} part="strictness" />
@@ -816,11 +894,20 @@ export default function ResultCards({
               <span key={c.name} className="check-row" title={c.detail ? translateError(c.detail, tr) : ""}>
                 <i>{tr(c.title || c.name)}</i>
                 <b className={c.skipped ? "skip" : c.pass ? "ok" : "no"}>
-                  {c.skipped ? tr("跳过") : c.pass ? tr("已拒绝") : tr("未拒绝") + " " + c.status}
+                  {strictStatusLabel(c, tr)}
                 </b>
               </span>
             ))}
           </div>
+          {strictChecks.some((c) => Boolean(c.detail)) && (
+            <Details
+              label={tr("查看逐项依据")}
+              value={strictChecks
+                .filter((c) => Boolean(c.detail))
+                .map((c) => `${tr(c.title || c.name)} [${strictStatusLabel(c, tr)}]: ${translateError(c.detail || "", tr)}`)
+                .join("\n")}
+            />
+          )}
         </section>
       )}
       {claude && v.claude_deep && (
@@ -842,11 +929,195 @@ export default function ResultCards({
             ))}
           </div>
           {v.claude_deep.note ? <p className="muted">{tr(v.claude_deep.note)}</p> : null}
+          {v.claude_deep.checks.some((c) => Boolean(c.detail)) && (
+            <Details
+              label={tr("查看体检明细")}
+              value={v.claude_deep.checks
+                .filter((c) => Boolean(c.detail))
+                .map((c) => `${tr(c.title || c.name)} [${c.skipped ? tr("跳过") : c.pass ? tr("通过") : tr("未通过")}]: ${translateError(c.detail || "", tr)}`)
+                .join("\n")}
+            />
+          )}
           {v.claude_deep.error ? <ErrorFold text={v.claude_deep.error} /> : null}
+        </section>
+      )}
+      {showTokenInflation && (
+        <section className="result-card inflation-card">
+          <div className="rc-head">
+            <CardTitle
+              title="Token 膨胀检测"
+              label="Token 膨胀估算说明"
+              text="按 DeepSeek 官方换算（英文字符 ≈ 0.3 token、中文字符 ≈ 0.6 token）估算连续 3 轮多轮对话（10–100 / 100–1000 / 1000–10000 区间）的输入输出 token，与上游实际返回的 usage 对比。不同分词器存在约 ±15% 正常误差，本板块暂不计分。"
+            />
+            <span className="rc-score">
+              <span className="basis-chip">{tr("暂不计分")}</span>
+            </span>
+          </div>
+          {!inflation ? (
+            <ResultSkeleton label={loading ? tr("Token 膨胀检测中…") : tr("暂无结果")} />
+          ) : inflation.error && !(inflation.rounds?.length) ? (
+            <ErrorFold text={inflation.error} />
+          ) : (
+            (() => {
+              const st = trInflationStatus(inflation.status, tr);
+              const rounds = inflation.rounds ?? [];
+              const hasHidden = rounds.some((row) => row.hidden_reasoning);
+              return (
+                <>
+                  <div className="metric-line">
+                    <strong className={st.cls}>{st.text}</strong>
+                    <span>{tr("连续 3 轮多轮对话")}</span>
+                  </div>
+                  {rounds.length > 0 && (
+                    <div className="inflation-kpis">
+                      <div>
+                        <span>{tr("总输入膨胀")}</span>
+                        <strong className={inflationTone(inflation.input_inflation_pct)}>
+                          {fmtSignedPct(inflation.input_inflation_pct)}
+                        </strong>
+                        <small className="inflation-kpi-sub">
+                          {tr("实报 {rep} / 估算 {est}", {
+                            rep: inflation.total_reported_input.toLocaleString(),
+                            est: inflation.total_estimated_input.toLocaleString(),
+                          })}
+                        </small>
+                      </div>
+                      <div>
+                        <span>{tr("总输出膨胀")}</span>
+                        <strong className={inflationTone(inflation.output_inflation_pct)}>
+                          {fmtSignedPct(inflation.output_inflation_pct)}
+                        </strong>
+                        <small className="inflation-kpi-sub">
+                          {tr("实报 {rep} / 估算 {est}", {
+                            rep: inflation.total_reported_output.toLocaleString(),
+                            est: inflation.total_estimated_output.toLocaleString(),
+                          })}
+                        </small>
+                      </div>
+                      {inflation.delta_input_inflation_pct != null && (
+                        <div>
+                          <span>{tr("增量输入膨胀")}</span>
+                          <strong className={inflationTone(inflation.delta_input_inflation_pct)}>
+                            {fmtSignedPct(inflation.delta_input_inflation_pct)}
+                          </strong>
+                          <small className="inflation-kpi-sub">{tr("剔除固定系统提示偏移")}</small>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {inflation.reason ? <p className="muted">{trInflationReason(inflation, tr)}</p> : null}
+                  {inflation.error ? <ErrorFold text={inflation.error} compact /> : null}
+                  {rounds.length > 0 && (
+                    <>
+                      <p className="inflation-scroll-hint">{tr("左右滑动查看完整表格")}</p>
+                      <div className="table-wrap inflation-table-wrap">
+                        <table className="cache-table inflation-table">
+                          <thead>
+                            <tr>
+                              <th title={tr("连续 3 轮多轮对话，每轮在对应 token 区间内随机采样")}>{tr("Token 区间")}</th>
+                              <th title={tr("按 DeepSeek 换算规则估算的累计发送 token")}>{tr("输入估算")}</th>
+                              <th title={tr("上游返回的输入 token（含缓存读写）")}>{tr("上游输入")}</th>
+                              <th title={tr("(上游输入 - 输入估算) ÷ 输入估算")}>{tr("输入膨胀")}</th>
+                              <th title={tr("按 DeepSeek 换算规则估算的回复文本 token")}>{tr("输出估算")}</th>
+                              <th title={tr("上游返回的输出 token")}>{tr("上游输出")}</th>
+                              <th title={tr("(上游输出 - 输出估算) ÷ 输出估算")}>{tr("输出膨胀")}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rounds.map((row) => (
+                              <tr key={row.index}>
+                                <td>
+                                  <span className="inflation-range-tag">
+                                    <i>#{row.index}</i>
+                                    {row.range}
+                                  </span>
+                                </td>
+                                <td>{row.estimated_input.toLocaleString()}</td>
+                                {row.error ? (
+                                  <td colSpan={5} className="inflation-row-err">
+                                    <span className="bad">{tr("请求失败")}</span>
+                                    <span>{translateError(row.error, tr)}</span>
+                                  </td>
+                                ) : (
+                                  <>
+                                    <td
+                                      title={
+                                        row.cache_read || row.cache_write
+                                          ? `cache_read=${row.cache_read ?? 0}, cache_write=${row.cache_write ?? 0}`
+                                          : undefined
+                                      }
+                                    >
+                                      {row.input_reported ? row.reported_input.toLocaleString() : "—"}
+                                    </td>
+                                    <td>
+                                      <span
+                                        className={
+                                          "inflation-pct is-pill is-" + inflationTone(row.input_inflation_pct)
+                                        }
+                                        title={
+                                          row.delta_input_inflation_pct != null
+                                            ? `Δ ${fmtSignedPct(row.delta_input_inflation_pct)}`
+                                            : undefined
+                                        }
+                                      >
+                                        {fmtSignedPct(row.input_inflation_pct)}
+                                      </span>
+                                    </td>
+                                    <td>{row.estimated_output.toLocaleString()}</td>
+                                    <td
+                                      title={
+                                        row.hidden_reasoning && row.thinking_tokens
+                                          ? `thinking_tokens=${row.thinking_tokens}`
+                                          : undefined
+                                      }
+                                    >
+                                      {row.output_reported ? row.reported_output.toLocaleString() : "—"}
+                                    </td>
+                                    <td>
+                                      <span
+                                        className={
+                                          "inflation-pct is-pill is-" + inflationTone(row.output_inflation_pct)
+                                        }
+                                      >
+                                        {fmtSignedPct(row.output_inflation_pct)}
+                                      </span>
+                                    </td>
+                                  </>
+                                )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {hasHidden && (
+                        <p className="muted">
+                          {tr("部分轮次上游计入了未展示的隐藏思考 token，已在状态判定中剔除以免误报。")}
+                        </p>
+                      )}
+                    </>
+                  )}
+                  <p className="muted inflation-formula">
+                    {tr("估算口径：英文字符 ≈ 0.3 token、中文字符 ≈ 0.6 token（参考")}
+                    {" "}
+                    <a
+                      href="https://api-docs.deepseek.com/zh-cn/quick_start/token_usage/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {tr("DeepSeek 官方换算")}
+                    </a>
+                    {tr("，不同分词器约有 ±15% 误差）。")}
+                  </p>
+                  <Details label={tr("查看轮次原始计量")} value={inflation} />
+                </>
+              );
+            })()
+          )}
         </section>
       )}
       </Group>
       )}
+      {showAbilityGroup && (
       <Group id="group-ability" title="能力表现">
       {showIQ && (
       <section className={"result-card" + (v.conversation ? " conversation-wide" : "")}>
@@ -1133,6 +1404,7 @@ export default function ResultCards({
       </section>
       )}
       </Group>
+      )}
       {(showCache || cache || (claude && v.force_cache)) && (
         <Group id="group-cache" title="缓存">
       {(showCache || cache) && <section className="result-card cache-card">

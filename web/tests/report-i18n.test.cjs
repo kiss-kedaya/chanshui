@@ -154,6 +154,20 @@ test("backend static and template report strings translate across all non-zh loc
     "注入采样不足：1/2 有效；上游响应超时；已尝试 3 次",
     "第2次缓存请求：上游缺少有效 token 用量",
     "上游不可用/限流（HTTP 429），按不定处理",
+    "坏图返回 HTTP 200，未校验图片结构",
+    "5 个 cache_control 返回 HTTP 200（官方上限 4）",
+    "temperature=2.5 返回 HTTP 200（官方上限 1.0）",
+    "assistant 预填返回 HTTP 200，未按新模型规范拦截",
+    "随机乱码签名返回 HTTP 200，未校验 thinking 签名",
+    "非法 beta 被静默放行（HTTP 200），未校验 anthropic-beta",
+    "id=msg_01abc，字段符合官方形态",
+    "message id 非 msg_ 形态：chatcmpl-123；usage 缺官方字段：output_tokens",
+    "返回 compaction 块（输入 445 tokens）",
+    "low=84 high=244 tokens，effort 档位生效",
+    "applied_edits=1，清理 2478 tokens（输入 3233）",
+    "HTTP 200 但 applied_edits=0（输入 5711 tokens），疑似静默失效",
+    "input_tokens=1351（按页计费，符合官方基线）",
+    "input_tokens=48 远低于单页基线，疑似 PDF 被抽成纯文本",
   ];
   for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
     const tr = (src, vars) => translate(lang, src, vars);

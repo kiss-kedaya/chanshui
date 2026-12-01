@@ -16,7 +16,7 @@ import (
 
 const publicRate = time.Minute
 
-var publicSectionOrder = []string{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "thinking", "iq", "vision"}
+var publicSectionOrder = []string{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "iq", "vision"}
 
 func clientHost(r *http.Request) string {
 	if ip := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); ip != nil {
@@ -218,7 +218,7 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 	t.Verdict.ScoringVersion = "2026-11-28-v10-encoded-iq"
 	names := map[string]string{
 		"fingerprint": "模型指纹归因", "injection": "注入大小", "cache": "缓存读写验证",
-		"tools": "工具调用检测", "web": "联网检测", "knowledge": "知识截止日期", "thinking": "思维链回传",
+		"tools": "工具调用检测", "web": "联网检测", "knowledge": "知识截止日期", "token_inflation": "Token 膨胀检测", "thinking": "思维链回传",
 		"vision": "识图能力",
 	}
 	for _, section := range orderedSections(selected) {
@@ -298,13 +298,13 @@ func (s *Server) publicGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func publicOpenAPI() map[string]any {
-	sectionEnum := []any{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "thinking", "iq", "vision"}
+	sectionEnum := []any{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "iq", "vision"}
 	return map[string]any{
 		"openapi": "3.1.0",
 		"info": map[string]any{
 			"title":       "掺水？公共检测 API",
 			"version":     "v1",
-			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果只留在内存 24 小时，不写入全站检测历史。省略 sections 或传 all 时跑全部板块，包含缓存和识图。非 claude- 模型会跳过 thinking。只传 thinking 且模型不是 claude- 前缀时返回 400。总分只按本次选中的板块重算到 100。知识截止日期不进总分。",
+			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果只留在内存 24 小时，不写入全站检测历史。省略 sections 或传 all 时跑全部板块，包含缓存和识图。非 claude- 模型会跳过 thinking。只传 thinking 且模型不是 claude- 前缀时返回 400。总分只按本次选中的板块重算到 100。知识截止日期与 Token 膨胀检测不进总分。",
 		},
 		"servers": []any{map[string]any{"url": "/"}},
 		"paths": map[string]any{
@@ -312,7 +312,29 @@ func publicOpenAPI() map[string]any {
 				"get": map[string]any{
 					"operationId": "getPublicMeta",
 					"summary":     "Rate limit, sections, and donated audit count",
-					"responses":   map[string]any{"200": map[string]any{"description": "Service metadata"}},
+					"responses": map[string]any{
+						"200": map[string]any{
+							"description": "Service metadata",
+							"content": map[string]any{
+								"application/json": map[string]any{
+									"schema": map[string]any{
+										"type": "object",
+										"properties": map[string]any{
+											"name":          map[string]any{"type": "string"},
+											"version":       map[string]any{"type": "string"},
+											"public_audits": map[string]any{"type": "integer"},
+											"rate_limit":    map[string]any{"type": "object"},
+											"sections":      map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": sectionEnum}},
+											"docs":          map[string]any{"type": "string"},
+											"openapi":       map[string]any{"type": "string"},
+											"history":       map[string]any{"type": "boolean"},
+											"retention":     map[string]any{"type": "string"},
+										},
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 			"/api/v1/openapi.json": map[string]any{
@@ -340,7 +362,7 @@ func publicOpenAPI() map[string]any {
 										"protocol": map[string]any{"type": "string", "enum": []string{"auto", "chat", "anthropic", "openai"}, "default": "auto"},
 										"timeout":  map[string]any{"type": "integer", "minimum": 10, "maximum": 600, "default": 360},
 										"sections": map[string]any{
-											"description": "Omit, all, or a list of section ids. all includes cache.",
+											"description": "Omit, all, or a list of section ids. all includes cache, vision, and token_inflation.",
 											"oneOf": []any{
 												map[string]any{"type": "string", "enum": []string{"all"}},
 												map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": sectionEnum}},
@@ -352,7 +374,24 @@ func publicOpenAPI() map[string]any {
 						},
 					},
 					"responses": map[string]any{
-						"202": map[string]any{"description": "Accepted. Poll poll_url. No control token and no site history row."},
+						"202": map[string]any{
+							"description": "Accepted. Poll poll_url. No control token and no site history row.",
+							"content": map[string]any{
+								"application/json": map[string]any{
+									"schema": map[string]any{
+										"type": "object",
+										"properties": map[string]any{
+											"id":         map[string]any{"type": "string"},
+											"status":     map[string]any{"type": "string", "enum": []string{"queued", "running", "done", "partial", "cancelled"}},
+											"sections":   map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": sectionEnum}},
+											"skipped":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+											"poll_url":   map[string]any{"type": "string"},
+											"expires_at": map[string]any{"type": "integer"},
+										},
+									},
+								},
+							},
+						},
 						"400": map[string]any{"description": "Invalid body, model, or sections"},
 						"429": map[string]any{"description": "Rate limit or full queue. Retry-After is seconds."},
 						"503": map[string]any{"description": "Draining or counter unavailable"},
@@ -365,7 +404,54 @@ func publicOpenAPI() map[string]any {
 					"summary":     "Poll one API audit",
 					"parameters":  []any{map[string]any{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
 					"responses": map[string]any{
-						"200": map[string]any{"description": "Current probes and verdict"},
+						"200": map[string]any{
+							"description": "Current probes and verdict",
+							"content": map[string]any{
+								"application/json": map[string]any{
+									"schema": map[string]any{
+										"type": "object",
+										"properties": map[string]any{
+											"id":         map[string]any{"type": "string"},
+											"status":     map[string]any{"type": "string", "enum": []string{"queued", "running", "done", "partial", "cancelled"}},
+											"model":      map[string]any{"type": "string"},
+											"created_at": map[string]any{"type": "string", "format": "date-time"},
+											"expires_at": map[string]any{"type": "integer"},
+											"probes": map[string]any{
+												"type": "array",
+												"items": map[string]any{
+													"type": "object",
+													"properties": map[string]any{
+														"id":     map[string]any{"type": "string"},
+														"name":   map[string]any{"type": "string"},
+														"status": map[string]any{"type": "string"},
+														"ms":     map[string]any{"type": "integer"},
+														"error":  map[string]any{"type": "string"},
+													},
+												},
+											},
+											"verdict": map[string]any{
+												"type": "object",
+												"properties": map[string]any{
+													"total":           map[string]any{"type": "object"},
+													"fingerprint":     map[string]any{"type": "object"},
+													"injection":       map[string]any{"type": "object"},
+													"cache":           map[string]any{"type": "object"},
+													"tools":           map[string]any{"type": "object"},
+													"web":             map[string]any{"type": "object"},
+													"knowledge":       map[string]any{"type": "object"},
+													"token_inflation": map[string]any{"type": "object"},
+													"thinking":        map[string]any{"type": "object"},
+													"iq":              map[string]any{"type": "object"},
+													"vision":          map[string]any{"type": "object"},
+													"anticheat":       map[string]any{"type": "object"},
+													"timing":          map[string]any{"type": "object"},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
 						"404": map[string]any{"description": "Unknown id, website job, or already dropped"},
 						"410": map[string]any{"description": "Older than 24 hours"},
 					},

@@ -2,17 +2,10 @@
 import { KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { formatLocaleNumber, useI18n } from "@/lib/i18n";
 
-const sample = `{
-  "base_url": "https://example.com/v1",
-  "api_key": "sk-replace-me",
-  "model": "claude-sonnet-5",
-  "protocol": "auto",
-  "timeout": 360,
-  "sections": ["fingerprint", "injection"]
-}`;
-
 type Param = { name: string; type: string; required: boolean; note: string };
 type Resp = { code: string; title: string; note: string; example: string; fields: Param[] };
+type SnippetLang = "json" | "curl" | "python" | "node";
+type PresetId = "all" | "identity" | "inflation" | "iq_vision";
 type Item = {
   id: string;
   method?: "GET" | "POST";
@@ -21,7 +14,7 @@ type Item = {
   summary: string;
   paramsLabel?: string;
   params: Param[];
-  example?: string;
+  hasSnippets?: boolean;
   responses: Resp[];
 };
 
@@ -29,6 +22,123 @@ type PublicCountState =
   | { status: "loading" }
   | { status: "ready"; value: number }
   | { status: "error" };
+
+const DEFAULT_ORIGIN = "https://chanshui.dev";
+
+const PRESETS: { id: PresetId; label: string; sections: "all" | string[] }[] = [
+  { id: "all", label: "全量检测", sections: "all" },
+  { id: "identity", label: "指纹 + 注入", sections: ["fingerprint", "injection"] },
+  { id: "inflation", label: "仅 Token 膨胀", sections: ["token_inflation"] },
+  { id: "iq_vision", label: "仅识图与推理", sections: ["iq", "vision"] },
+];
+
+const SECTION_META: Record<string, { badge: "scored" | "unscored" | "claude"; desc: string }> = {
+  fingerprint: { badge: "scored", desc: "数字或行为基线比对，99.9% 以上确认异型才扣分" },
+  injection: { badge: "scored", desc: "估算隐藏系统提示词偏移（Claude 走缓存首写阈值）" },
+  cache: { badge: "scored", desc: "6 轮串行验证前缀缓存命中率与衔接" },
+  tools: { badge: "scored", desc: "校验原生工具调用与结果回传链路" },
+  web: { badge: "scored", desc: "验证原生联网搜索（DeepSeek 直调 /v1/tools/search）" },
+  knowledge: { badge: "unscored", desc: "客观事件阶梯探测知识时间边界，仅展示不计分" },
+  token_inflation: { badge: "unscored", desc: "连续 3 轮（10–100 / 100–1000 / 1000–10000）对比输入输出计量，暂不计分" },
+  thinking: { badge: "claude", desc: "审计思考摘要、签名真伪、篡改拒绝与协议严格性" },
+  iq: { badge: "scored", desc: "9 道随机编码防背题精确求解推理题" },
+  vision: { badge: "scored", desc: "动态 K 线图表识图与收盘个位求和双维度评分" },
+};
+
+const samplePayload = (sections: "all" | string[]) =>
+  JSON.stringify(
+    {
+      base_url: "https://example.com/v1",
+      api_key: "sk-replace-me",
+      model: "claude-sonnet-5",
+      protocol: "auto",
+      timeout: 360,
+      sections,
+    },
+    null,
+    2,
+  );
+
+function buildSnippet(
+  itemId: string,
+  lang: SnippetLang,
+  origin: string,
+  sections: "all" | string[],
+): string {
+  const base = origin || DEFAULT_ORIGIN;
+  if (itemId === "create") {
+    const jsonBody = samplePayload(sections);
+    if (lang === "json") return jsonBody;
+    if (lang === "curl") {
+      return [
+        `curl -sS -X POST "${base}/api/v1/audits" \\`,
+        `  -H "Content-Type: application/json" \\`,
+        `  -d '${jsonBody}'`,
+      ].join("\n");
+    }
+    if (lang === "python") {
+      const pySections = sections === "all" ? '"all"' : JSON.stringify(sections);
+      return [
+        "import time, requests",
+        "",
+        `BASE = "${base}"`,
+        'r = requests.post(f"{BASE}/api/v1/audits", json={',
+        '    "base_url": "https://example.com/v1",',
+        '    "api_key": "sk-replace-me",',
+        '    "model": "claude-sonnet-5",',
+        '    "protocol": "auto",',
+        '    "timeout": 360,',
+        `    "sections": ${pySections},`,
+        "}, timeout=30)",
+        "r.raise_for_status()",
+        'poll_url = BASE + r.json()["poll_url"]',
+        "",
+        "while True:",
+        "    res = requests.get(poll_url, timeout=30).json()",
+        '    if res["status"] not in ("queued", "running"):',
+        "        print(res[\"verdict\"].get(\"total\"), res[\"verdict\"].get(\"token_inflation\"))",
+        "        break",
+        "    time.sleep(3)",
+      ].join("\n");
+    }
+    const jsSections = sections === "all" ? '"all"' : JSON.stringify(sections);
+    return [
+      `const BASE = "${base}";`,
+      'const created = await fetch(`${BASE}/api/v1/audits`, {',
+      '  method: "POST",',
+      '  headers: { "Content-Type": "application/json" },',
+      "  body: JSON.stringify({",
+      '    base_url: "https://example.com/v1",',
+      '    api_key: "sk-replace-me",',
+      '    model: "claude-sonnet-5",',
+      '    protocol: "auto",',
+      "    timeout: 360,",
+      `    sections: ${jsSections},`,
+      "  }),",
+      "}).then((r) => r.json());",
+      "",
+      "for (;;) {",
+      "  const res = await fetch(`${BASE}${created.poll_url}`).then((r) => r.json());",
+      '  if (res.status !== "queued" && res.status !== "running") {',
+      "    console.log(res.verdict.total, res.verdict.token_inflation);",
+      "    break;",
+      "  }",
+      "  await new Promise((r) => setTimeout(r, 3000));",
+      "}",
+    ].join("\n");
+  }
+  const path =
+    itemId === "poll"
+      ? "/api/v1/audits/b6c1d0e29f4a4780a1b2c3d4e5f60718"
+      : itemId === "spec"
+        ? "/api/v1/openapi.json"
+        : "/api/v1";
+  if (lang === "curl") return `curl -sS "${base}${path}"`;
+  if (lang === "python") {
+    return ["import requests", `res = requests.get("${base}${path}", timeout=30).json()`, "print(res)"].join("\n");
+  }
+  return [`const res = await fetch("${base}${path}").then((r) => r.json());`, "console.log(res);"].join("\n");
+}
 
 const items: Item[] = [
   {
@@ -38,10 +148,10 @@ const items: Item[] = [
     params: [
       { name: "api_key", type: "string", required: true, note: "上游密钥放在 JSON 里，不要放进 Authorization 头" },
       { name: "频率", type: "string", required: true, note: "每个 IP 每 60 秒只能创建 1 次。轮询和规范不计数" },
-      { name: "sections", type: "string | array", required: false, note: "不传、all，或板块数组。all 包含缓存" },
+      { name: "sections", type: "string | array", required: false, note: "不传、all，或板块数组。all 包含缓存、识图与 Token 膨胀检测" },
       { name: "thinking", type: "string", required: false, note: "只适用于 claude- 前缀。全量检测会跳过其他模型；只选它会返回 400" },
       { name: "保留", type: "string", required: true, note: "内存保留 24 小时。重启后不能再查，也没有失败重试" },
-      { name: "总分", type: "number", required: true, note: "只按选中板块重算到 100。知识截止日期不进总分" },
+      { name: "总分", type: "number", required: true, note: "只按选中板块重算到 100。知识截止日期与 Token 膨胀检测不进总分" },
     ],
     responses: [],
   },
@@ -53,6 +163,7 @@ const items: Item[] = [
     summary: "看频率、板块和公益检测次数。不消耗创建额度。",
     paramsLabel: "无请求参数",
     params: [],
+    hasSnippets: true,
     responses: [
       {
         code: "200",
@@ -63,7 +174,7 @@ const items: Item[] = [
   "version": "v1",
   "public_audits": 128,
   "rate_limit": {"limit": 1, "window_seconds": 60, "scope": "client_ip", "counts": "POST /api/v1/audits"},
-  "sections": ["fingerprint", "injection", "cache", "tools", "web", "knowledge", "thinking", "iq", "vision"],
+  "sections": ["fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "iq", "vision"],
   "docs": "/docs",
   "openapi": "/api/v1/openapi.json",
   "history": false,
@@ -93,6 +204,7 @@ const items: Item[] = [
     summary: "OpenAPI 3.1。给 Agent 读取，不消耗创建额度。",
     paramsLabel: "无请求参数",
     params: [],
+    hasSnippets: true,
     responses: [
       {
         code: "200",
@@ -119,9 +231,9 @@ const items: Item[] = [
       { name: "model", type: "string", required: true, note: "要检测的模型名" },
       { name: "protocol", type: "string", required: false, note: "auto、chat、anthropic、openai。不传就是 auto" },
       { name: "timeout", type: "integer", required: false, note: "单请求超时，10 到 600 秒。不传是 360" },
-      { name: "sections", type: "string | array", required: false, note: "不传、all，或板块数组。可选 fingerprint、injection、cache、tools、web、knowledge、thinking、iq、vision。DeepSeek 的 web 会直接调用 /v1/tools/search" },
+      { name: "sections", type: "string | array", required: false, note: "不传、all，或板块数组。可选 fingerprint、injection、cache、tools、web、knowledge、token_inflation、thinking、iq、vision。DeepSeek 的 web 会直接调用 /v1/tools/search" },
     ],
-    example: sample,
+    hasSnippets: true,
     responses: [
       {
         code: "202",
@@ -130,14 +242,14 @@ const items: Item[] = [
         example: `{
   "id": "b6c1d0e29f4a4780a1b2c3d4e5f60718",
   "status": "queued",
-  "sections": ["fingerprint", "injection"],
+  "sections": ["fingerprint", "injection", "token_inflation"],
   "skipped": [],
   "poll_url": "/api/v1/audits/b6c1d0e29f4a4780a1b2c3d4e5f60718",
-  "expires_at": 1710000000
+  "expires_at": 1796212800
 }`,
         fields: [
           { name: "id", type: "string", required: true, note: "检测编号" },
-          { name: "status", type: "string", required: true, note: "queued、running 或 done" },
+          { name: "status", type: "string", required: true, note: "queued、running、done、partial 或 cancelled" },
           { name: "sections", type: "string[]", required: true, note: "实际会跑的板块" },
           { name: "skipped", type: "object[]", required: true, note: "被跳过的板块和原因" },
           { name: "poll_url", type: "string", required: true, note: "轮询路径" },
@@ -175,6 +287,7 @@ const items: Item[] = [
     summary: "用创建时返回的 id 取结果。不消耗创建额度。",
     paramsLabel: "Path",
     params: [{ name: "id", type: "string", required: true, note: "创建检测返回的检测编号" }],
+    hasSnippets: true,
     responses: [
       {
         code: "200",
@@ -184,15 +297,31 @@ const items: Item[] = [
   "id": "b6c1d0e29f4a4780a1b2c3d4e5f60718",
   "status": "done",
   "model": "claude-sonnet-5",
-  "created_at": 1710000000,
-  "expires_at": 1710086400,
-  "probes": {},
-  "verdict": {}
+  "created_at": "2026-12-01T12:00:00Z",
+  "expires_at": 1796212800,
+  "probes": [
+    { "id": "fingerprint", "name": "模型指纹归因", "status": "done", "ms": 3120 },
+    { "id": "token_inflation", "name": "Token 膨胀检测", "status": "done", "ms": 14800 }
+  ],
+  "verdict": {
+    "total": { "score": 96, "max": 100, "parts": [] },
+    "fingerprint": { "family": "anthropic", "top_model": "claude-sonnet-5", "top_prob": 0.998 },
+    "token_inflation": {
+      "status": "normal",
+      "input_inflation_pct": 6.4,
+      "output_inflation_pct": 8.1,
+      "rounds": [
+        { "index": 1, "range": "10-100", "estimated_input": 48, "reported_input": 54, "input_inflation_pct": 12.5, "estimated_output": 52, "reported_output": 57, "output_inflation_pct": 9.6 }
+      ]
+    }
+  }
 }`,
         fields: [
-          { name: "status", type: "string", required: true, note: "queued、running 或 done" },
-          { name: "probes", type: "object", required: true, note: "各板块结果" },
-          { name: "verdict", type: "object", required: true, note: "总分和结论" },
+          { name: "status", type: "string", required: true, note: "queued、running、done、partial 或 cancelled" },
+          { name: "created_at", type: "string", required: true, note: "任务创建时间（RFC3339）" },
+          { name: "expires_at", type: "integer", required: true, note: "过期时间，Unix 秒" },
+          { name: "probes", type: "array", required: true, note: "各探针状态、耗时与错误信息列表" },
+          { name: "verdict", type: "object", required: true, note: "总分及各板块详细结论" },
         ],
       },
       {
@@ -279,11 +408,33 @@ export default function DocsPage() {
   const { t, locale } = useI18n();
   const [current, setCurrent] = useState("create");
   const [status, setStatus] = useState("202");
+  const [snippetLang, setSnippetLang] = useState<SnippetLang>("curl");
+  const [preset, setPreset] = useState<PresetId>("identity");
+  const [origin, setOrigin] = useState(DEFAULT_ORIGIN);
   const [countState, setCountState] = useState<PublicCountState>({ status: "loading" });
   const [copied, setCopied] = useState("");
   const flashTimerRef = useRef<number | null>(null);
   const item = items.find((row) => row.id === current) || items[3];
   const resp = item.responses.find((row) => row.code === status) || item.responses[0];
+  const activePreset = PRESETS.find((p) => p.id === preset) || PRESETS[1];
+  const availableLangs: { id: SnippetLang; label: string }[] =
+    item.id === "create"
+      ? [
+          { id: "curl", label: "cURL" },
+          { id: "json", label: "JSON" },
+          { id: "python", label: "Python" },
+          { id: "node", label: "Node.js" },
+        ]
+      : [
+          { id: "curl", label: "cURL" },
+          { id: "python", label: "Python" },
+          { id: "node", label: "Node.js" },
+        ];
+  const activeLang: SnippetLang = availableLangs.some((l) => l.id === snippetLang) ? snippetLang : "curl";
+  const snippetCode = item.hasSnippets
+    ? buildSnippet(item.id, activeLang, origin, activePreset.sections)
+    : "";
+
   const sections = useMemo(
     () => [
       ["fingerprint", "模型指纹归因"],
@@ -292,6 +443,7 @@ export default function DocsPage() {
       ["tools", "工具调用"],
       ["web", "联网检测"],
       ["knowledge", "知识截止日期"],
+      ["token_inflation", "Token 膨胀检测"],
       ["thinking", "思维链回传"],
       ["iq", "推理表现"],
       ["vision", "识图能力"],
@@ -300,6 +452,7 @@ export default function DocsPage() {
   );
 
   useEffect(() => {
+    setOrigin(window.location.origin || DEFAULT_ORIGIN);
     const syncFromHash = () => {
       setCurrent(resolveDocsItemId(window.location.hash));
     };
@@ -373,25 +526,25 @@ export default function DocsPage() {
   }
 
   async function copyAgent() {
-    const origin = window.location.origin;
+    const base = window.location.origin || DEFAULT_ORIGIN;
     const text = [
       t("你正在接入掺水？公共检测 API。按契约调用，不要猜字段，不要做在线调试。"),
       "",
-      "Base: " + origin,
-      "OpenAPI: " + origin + "/api/v1/openapi.json",
-      "Docs: " + origin + "/docs",
+      "Base: " + base,
+      "OpenAPI: " + base + "/api/v1/openapi.json",
+      "Docs: " + base + "/docs",
       "",
       t("鉴权：没有请求头令牌。把上游密钥放进 JSON 的 api_key。不要把密钥写进仓库、日志或回复。"),
       t("频率：每个 IP 每 60 秒只能 POST /api/v1/audits 一次。轮询和 OpenAPI 不计数。429 时读取 Retry-After，单位是秒。"),
       t("创建成功返回 202，然后 GET poll_url。没有操作 key，不能重试失败项，不进全站历史。结果只在内存保留 24 小时，重启后查不到。"),
-      t("sections 可省略、传 all，或传板块数组。可选 fingerprint、injection、cache、tools、web、knowledge、thinking、iq、vision。all 包含缓存和识图。"),
+      t("sections 可省略、传 all，或传板块数组。可选 fingerprint、injection、cache、tools、web、knowledge、token_inflation、thinking、iq、vision。all 包含缓存、识图与 Token 膨胀检测。"),
       t("thinking 只适用于 claude- 前缀。全部检测里遇到其他模型会跳过；只选这一项会返回 400。"),
       t("protocol 取 auto、chat、anthropic、openai，默认 auto。timeout 为 10 到 600 秒，默认 360。"),
-      t("总分只按本次选中板块重算到 100。知识截止日期不进总分。"),
-      t("轮询到结束后，回报检测 id、总分和各板块结论，不要复述 api_key。"),
+      t("总分只按本次选中板块重算到 100。知识截止日期与 Token 膨胀检测不进总分。"),
+      t("轮询直到 status 为 done 或 partial 后，回报检测 id、总分和各板块结论，不要复述 api_key。"),
       "",
       "POST /api/v1/audits",
-      sample,
+      samplePayload(activePreset.sections),
     ].join("\n");
     if (await copyText(text)) flash("agent");
   }
@@ -402,18 +555,42 @@ export default function DocsPage() {
         <div>
           <p className="api-doc-kicker">{t("公共接口")}</p>
           <h1>{t("接口文档")}</h1>
+          <p className="api-doc-subtitle">{t("面向脚本与编程 Agent 的异步检测 API，结果内存留存 24 小时，不入全站历史。")}</p>
         </div>
-        <button type="button" className="agent-onboard is-pill" data-on={copied === "agent" ? "1" : "0"} onClick={copyAgent} aria-describedby="agent-onboard-tip">
-          <span className="agent-onboard-tip" id="agent-onboard-tip" role="tooltip">{t("复制一段给编程 Agent 的接入说明")}</span>
-          <span key={copied === "agent" ? "on" : "off"} className="agent-onboard-label">{copied === "agent" ? t("已复制") : t("让 Agent 接入掺水？")}</span>
-          <span className="agent-onboard-icons" aria-hidden="true">
-            <ClaudeIcon />
-            <CodexIcon />
-            <CursorIcon />
-            <OpenCodeIcon />
+        <div className="api-doc-actions">
+          <button type="button" className="agent-onboard is-pill" data-on={copied === "agent" ? "1" : "0"} onClick={copyAgent} aria-describedby="agent-onboard-tip">
+            <span className="agent-onboard-tip" id="agent-onboard-tip" role="tooltip">{t("复制一段给编程 Agent 的接入说明")}</span>
+            <span key={copied === "agent" ? "on" : "off"} className="agent-onboard-label">{copied === "agent" ? t("已复制") : t("让 Agent 接入掺水？")}</span>
+            <span className="agent-onboard-icons" aria-hidden="true">
+              <ClaudeIcon />
+              <CodexIcon />
+              <CursorIcon />
+              <OpenCodeIcon />
+            </span>
+            <span className="sr-only">{t("适用于 Claude、Codex、Cursor 和 OpenCode")}</span>
+          </button>
+        </div>
+        <div className="api-doc-meta">
+          <button
+            type="button"
+            className="api-meta-chip"
+            data-copied={copied === "base" ? "1" : "0"}
+            onClick={() => copyText(origin).then((ok) => ok && flash("base"))}
+            title={t("点击复制 Base URL")}
+          >
+            <i>Base URL</i>
+            <code>{origin}</code>
+            <span>{copied === "base" ? t("已复制") : t("复制")}</span>
+          </button>
+          <span className="api-meta-chip is-static">
+            <i>{t("频率")}</i>
+            <b>{t("每 IP 60 秒 1 次")}</b>
           </span>
-          <span className="sr-only">{t("适用于 Claude、Codex、Cursor 和 OpenCode")}</span>
-        </button>
+          <a className="api-meta-chip is-link" href="/api/v1/openapi.json" target="_blank" rel="noopener noreferrer">
+            <i>OpenAPI 3.1</i>
+            <code>/api/v1/openapi.json</code>
+          </a>
+        </div>
         <p className="api-doc-count" aria-live="polite" aria-busy={countState.status === "loading"}>
           {countState.status === "loading" ? (
             <>
@@ -427,6 +604,29 @@ export default function DocsPage() {
           )}
         </p>
       </header>
+      <ol className="api-flow-steps" aria-label={t("三步接入流程")}>
+        <li>
+          <span>01</span>
+          <div>
+            <strong>{t("发起检测")}</strong>
+            <p>{t("POST /api/v1/audits，拿到 202 与 poll_url")}</p>
+          </div>
+        </li>
+        <li>
+          <span>02</span>
+          <div>
+            <strong>{t("轮询状态")}</strong>
+            <p>{t("GET poll_url 至 status 为 done 或 partial")}</p>
+          </div>
+        </li>
+        <li>
+          <span>03</span>
+          <div>
+            <strong>{t("读取结论")}</strong>
+            <p>{t("解析 verdict.total 与各板块检测明细")}</p>
+          </div>
+        </li>
+      </ol>
       <div className="api-doc-layout">
         <nav className="api-tree" aria-label={t("接口列表")}>
           <p>{t("接口列表")}</p>
@@ -450,13 +650,26 @@ export default function DocsPage() {
           ) : null}
           <p className="api-summary">{t(item.summary)}</p>
           {item.id === "guide" ? (
-            <ul className="api-sections">
-              {sections.map(([id, label]) => (
-                <li key={id}>
-                  <code>{id}</code>
-                  <span>{t(label)}</span>
-                </li>
-              ))}
+            <ul className="api-sections api-sections-grid">
+              {sections.map(([id, label]) => {
+                const meta = SECTION_META[id];
+                const badgeLabel =
+                  meta?.badge === "unscored"
+                    ? t("暂不计分")
+                    : meta?.badge === "claude"
+                      ? t("仅 Claude")
+                      : t("计分");
+                return (
+                  <li key={id}>
+                    <div className="api-section-head">
+                      <code>{id}</code>
+                      <span>{t(label)}</span>
+                      <em className={"api-section-badge is-pill is-" + (meta?.badge || "scored")}>{badgeLabel}</em>
+                    </div>
+                    {meta?.desc ? <p className="api-section-desc">{t(meta.desc)}</p> : null}
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
           <section>
@@ -491,15 +704,46 @@ export default function DocsPage() {
               <p className="api-empty">{t("这个接口没有参数。")}</p>
             )}
           </section>
-          {item.example ? (
+          {item.hasSnippets ? (
             <section>
-              <div className="api-block-head">
-                <h3>{t("请求示例")}</h3>
-                <button type="button" data-copied={copied === "req" ? "1" : "0"} onClick={() => copyText(item.example || "").then((ok) => ok && flash("req"))}>
-                  {copied === "req" ? t("已复制") : t("复制")}
-                </button>
+              <div className="api-block-head api-snippet-head">
+                <h3>{t("调用示例")}</h3>
+                <div className="api-snippet-controls">
+                  <div className="api-lang-tabs" role="tablist" aria-label={t("示例代码语言")}>
+                    {availableLangs.map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeLang === entry.id}
+                        onClick={() => setSnippetLang(entry.id)}
+                      >
+                        {entry.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button type="button" data-copied={copied === "req" ? "1" : "0"} onClick={() => copyText(snippetCode).then((ok) => ok && flash("req"))}>
+                    {copied === "req" ? t("已复制") : t("复制")}
+                  </button>
+                </div>
               </div>
-              <pre>{item.example}</pre>
+              {item.id === "create" ? (
+                <div className="api-preset-bar" role="group" aria-label={t("快捷场景预设")}>
+                  <span>{t("快捷场景")}</span>
+                  {PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="is-pill"
+                      aria-pressed={preset === p.id}
+                      onClick={() => setPreset(p.id)}
+                    >
+                      {t(p.label)}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <pre>{snippetCode}</pre>
             </section>
           ) : null}
           {item.responses.length ? (

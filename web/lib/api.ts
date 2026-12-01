@@ -187,6 +187,52 @@ export interface AntiCheatVerdict {
   signals: AntiCheatSignal[];
   summary?: string;
 }
+export interface TokenInflationRound {
+  index: number;
+  range: string;
+  target_input: number;
+  target_output: number;
+  input_chars: number;
+  estimated_input: number;
+  reported_input: number;
+  input_reported: boolean;
+  input_ratio: number | null;
+  input_inflation_pct: number | null;
+  delta_estimated_input?: number;
+  delta_reported_input?: number;
+  delta_input_inflation_pct?: number | null;
+  output_chars: number;
+  estimated_output: number;
+  reported_output: number;
+  output_reported: boolean;
+  thinking_tokens?: number;
+  hidden_reasoning?: boolean;
+  output_ratio: number | null;
+  output_inflation_pct: number | null;
+  cache_read?: number;
+  cache_write?: number;
+  ms: number;
+  error?: string;
+}
+export interface TokenInflationVerdict {
+  status: "normal" | "elevated" | "inflated" | "unknown" | "blocked" | string;
+  reason: string;
+  method?: string;
+  formula?: string;
+  protocol?: string;
+  total_estimated_input: number;
+  total_reported_input: number;
+  input_inflation_pct: number | null;
+  delta_input_inflation_pct?: number | null;
+  total_estimated_output: number;
+  total_reported_output: number;
+  output_inflation_pct: number | null;
+  max_input_inflation_pct?: number | null;
+  max_output_inflation_pct?: number | null;
+  rounds: TokenInflationRound[];
+  note?: string;
+  error?: string;
+}
 export interface DetectVerdict {
   timing?: { started_at: string; finished_at?: string; total_ms: number; last_run_ms: number; runs: number };
   protocol?: string;
@@ -194,6 +240,7 @@ export interface DetectVerdict {
   tools?: CapabilityResult | null;
   web?: CapabilityResult | null;
   knowledge?: KnowledgeVerdict | null;
+  token_inflation?: TokenInflationVerdict | null;
   vision?: VisionVerdict | null;
   conversation?: ConversationVerdict | null;
   integrity?: IntegrityVerdict | null;

@@ -277,3 +277,50 @@ test("confirmed anti-cheat elevates verdict to fake and preserves penalized fing
   assert.equal(penalized.score, 55);
   assert.equal(penalized.parts[0].contribution, 0);
 });
+
+test("corrupt image and random signature HTTP 200 strictness failures warn, while new beta deep checks stay soft notes", () => {
+  const badImg = reportVerdict(
+    clean({
+      thinking: {
+        ...clean().thinking,
+        strictness: [
+          { name: "bad_image", status: 200, pass: false },
+          { name: "missing_max_tokens", status: 400, pass: true },
+          { name: "count_tokens", status: 200, pass: true },
+        ],
+      },
+    }),
+    "match",
+  );
+  assert.equal(badImg.level, "caution");
+  assert.ok(texts(badImg).includes("坏图校验被放行（HTTP 200），渠道未校验图片结构"));
+
+  const randSig = reportVerdict(
+    clean({
+      thinking: {
+        ...clean().thinking,
+        strictness: [{ name: "random_thinking_sig", status: 200, pass: false }],
+      },
+    }),
+    "match",
+  );
+  assert.equal(randSig.level, "caution");
+  assert.ok(texts(randSig).includes("随机乱码签名被接受（HTTP 200），渠道未校验 thinking 签名"));
+
+  const softDeep = reportVerdict(
+    clean({
+      claude_deep: {
+        note: "",
+        checks: [
+          { name: "context_management", title: "上下文清理", pass: false, detail: "HTTP 200 但 applied_edits=0（输入 5711 tokens），疑似静默失效" },
+          { name: "structured_output", title: "结构化输出", pass: false, detail: "HTTP 400" },
+          { name: "effort_scaling", title: "effort 实效校验", pass: false, detail: "low=90 high=90 tokens，高档未显著增加思考/输出" },
+          { name: "pdf_billing", title: "PDF 按页计费", pass: false, detail: "input_tokens=48 远低于单页基线，疑似 PDF 被抽成纯文本" },
+        ],
+      },
+    }),
+    "match",
+  );
+  assert.equal(softDeep.level, "ok");
+  assert.deepEqual(softDeep.findings.map((f) => f.tone), ["note", "note", "note", "note"]);
+});

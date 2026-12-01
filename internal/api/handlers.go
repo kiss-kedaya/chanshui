@@ -106,6 +106,7 @@ type Verdict struct {
 	Conversation   any     `json:"conversation,omitempty"`
 	Cache          any     `json:"cache"`
 	Knowledge      any     `json:"knowledge"`
+	TokenInflation any     `json:"token_inflation,omitempty"`
 	Integrity      any     `json:"integrity"`
 	AntiCheat      any     `json:"anticheat,omitempty"`
 	Total          any     `json:"total,omitempty"`
@@ -391,7 +392,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 			selected[item.ID] = true
 		}
 	} else {
-		t.Probes = []Probe{{ID: "fingerprint", Name: "模型指纹归因", Status: "queued"}, {ID: "injection", Name: "注入大小", Status: "queued"}, {ID: "tools", Name: "工具调用检测", Status: "queued"}, {ID: "web", Name: "联网检测", Status: "queued"}, {ID: "knowledge", Name: "知识截止日期", Status: "queued"}, {ID: "vision", Name: "识图能力", Status: "queued"}}
+		t.Probes = []Probe{{ID: "fingerprint", Name: "模型指纹归因", Status: "queued"}, {ID: "injection", Name: "注入大小", Status: "queued"}, {ID: "tools", Name: "工具调用检测", Status: "queued"}, {ID: "web", Name: "联网检测", Status: "queued"}, {ID: "knowledge", Name: "知识截止日期", Status: "queued"}, {ID: "token_inflation", Name: "Token 膨胀检测", Status: "queued"}, {ID: "vision", Name: "识图能力", Status: "queued"}}
 		if q.Cache && !q.Conversation {
 			t.Probes = append(t.Probes[:2], append([]Probe{{ID: "cache", Name: "缓存读写验证", Status: "queued"}}, t.Probes[2:]...)...)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // Result mirrors the fields the deep checks read from a Messages response.
@@ -18,7 +19,11 @@ type Result struct {
 	HasInputTransformations bool
 	InputTokens             int
 	OutputTokens            int
+	ThinkingTokens          int
 	Signature               string
+	HasCompaction           bool
+	AppliedEdits            int
+	ClearedInputTokens      int
 }
 
 // Caller posts one Messages body with an optional beta header.
@@ -43,31 +48,72 @@ type Verdict struct {
 	Error  string  `json:"error,omitempty"`
 }
 
-const bindingBeta = "thinking-binding-controls-2026-08-01"
-const compactEdit = "compact_20260112"
-const compactTriggerTokens = 50000
+// Options carries optional prior thinking turn context into RunWithOptions.
+type Options struct {
+	Signature    string
+	ThinkingText string
+	PriorUser    string
+}
 
-// Run executes the beta/gated Claude checks: thinking block binding and
-// context compaction. Both are expensive or beta-only, so they run only when
-// the caller opts into the deep audit.
+const (
+	bindingBeta       = "thinking-binding-controls-2026-08-01"
+	compactBeta       = "compact-2026-01-12"
+	compactEdit       = "compact_20260112"
+	contextMgmtBeta   = "context-management-2025-06-27"
+	structuredBeta    = "structured-outputs-2025-11-13"
+	effortBeta        = "effort-2025-11-24"
+	compactTriggerTok = 50000
+	deepConcurrency   = 3
+)
+
+// Run executes the channel-fingerprint and beta/capability Claude checks.
+// Kept for backwards compatibility; callers with verbatim ThinkingText can use
+// RunWithOptions.
 func Run(ctx context.Context, c Caller, model, signature, priorUser string, timeoutSeconds int) (Verdict, error) {
-	v := Verdict{Note: "深度体检跑渠道指纹（hi 用量、行为注入、现签/复签、system 透传）加 beta 项（thinking 绑定、上下文压缩）。签名解码和协议严格性在常规检测里。"}
-	v.Checks = append(v.Checks, hiUsage(ctx, c, model, timeoutSeconds))
-	v.Checks = append(v.Checks, behaviorInjection(ctx, c, model, timeoutSeconds))
-	v.Checks = append(v.Checks, signatureFresh(ctx, c, model, timeoutSeconds))
-	v.Checks = append(v.Checks, systemPassthrough(ctx, c, model, timeoutSeconds))
-	v.Checks = append(v.Checks, binding(ctx, c, model, signature, priorUser, timeoutSeconds))
-	v.Checks = append(v.Checks, compact(ctx, c, model, timeoutSeconds))
+	return RunWithOptions(ctx, c, model, Options{Signature: signature, PriorUser: priorUser}, timeoutSeconds)
+}
+
+// RunWithOptions executes all deep Claude checks with bounded concurrency while
+// preserving deterministic check order.
+func RunWithOptions(ctx context.Context, c Caller, model string, opts Options, timeoutSeconds int) (Verdict, error) {
+	v := Verdict{Note: "深度体检跑渠道指纹（hi 用量、行为注入、现签/复签、system 透传）加高级能力与 beta 项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩）。签名解码和协议严格性在常规检测里。"}
+	tasks := []func() Check{
+		func() Check { return hiUsage(ctx, c, model, timeoutSeconds) },
+		func() Check { return behaviorInjection(ctx, c, model, timeoutSeconds) },
+		func() Check { return signatureFresh(ctx, c, model, timeoutSeconds) },
+		func() Check { return systemPassthrough(ctx, c, model, timeoutSeconds) },
+		func() Check { return structuredOutput(ctx, c, model, timeoutSeconds) },
+		func() Check { return effortScaling(ctx, c, model, timeoutSeconds) },
+		func() Check { return contextManagement(ctx, c, model, timeoutSeconds) },
+		func() Check { return pdfBilling(ctx, c, model, timeoutSeconds) },
+		func() Check { return binding(ctx, c, model, opts, timeoutSeconds) },
+		func() Check { return compact(ctx, c, model, timeoutSeconds) },
+	}
+	checks := make([]Check, len(tasks))
+	sem := make(chan struct{}, deepConcurrency)
+	var wg sync.WaitGroup
+	for i, fn := range tasks {
+		wg.Add(1)
+		go func(idx int, run func() Check) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			checks[idx] = run()
+		}(i, fn)
+	}
+	wg.Wait()
+	v.Checks = checks
 	return v, nil
 }
 
-func binding(ctx context.Context, c Caller, model, signature, priorUser string, timeoutSeconds int) Check {
+func binding(ctx context.Context, c Caller, model string, opts Options, timeoutSeconds int) Check {
 	check := Check{Name: "thinking_binding", Title: "thinking block 绑定"}
-	if strings.TrimSpace(signature) == "" {
+	if strings.TrimSpace(opts.Signature) == "" {
 		check.Skipped = true
 		check.Detail = "没有可用签名，跳过绑定校验"
 		return check
 	}
+	priorUser := opts.PriorUser
 	if strings.TrimSpace(priorUser) == "" {
 		priorUser = "请仔细分析后，必须调用 get_weather 查询北京天气。"
 	}
@@ -92,7 +138,7 @@ func binding(ctx context.Context, c Caller, model, signature, priorUser string, 
 		"messages": []any{
 			map[string]any{"role": "user", "content": priorUser},
 			map[string]any{"role": "assistant", "content": []any{
-				map[string]any{"type": "thinking", "thinking": "", "signature": signature},
+				map[string]any{"type": "thinking", "thinking": opts.ThinkingText, "signature": opts.Signature},
 				map[string]any{"type": "tool_use", "id": "toolu_bdrk_01EbDQrcMUtxWVRDawp6yUfx", "name": "get_weather", "input": map[string]string{"city": "北京"}},
 			}},
 			map[string]any{"role": "user", "content": []any{
@@ -102,6 +148,7 @@ func binding(ctx context.Context, c Caller, model, signature, priorUser string, 
 	}
 	res, err := c.PostMessagesRaw(ctx, body, bindingBeta, timeoutSeconds)
 	if err != nil {
+		check.Skipped = true
 		check.Detail = err.Error()
 		return check
 	}
@@ -132,18 +179,19 @@ func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 		"system":     "你是一个智能助理",
 		"messages": []any{map[string]any{
 			"role":    "user",
-			"content": compactCorpus(compactTriggerTokens),
+			"content": compactCorpus(compactTriggerTok),
 		}},
 		"context_management": map[string]any{
 			"edits": []any{map[string]any{
 				"type":                   compactEdit,
-				"trigger":                map[string]any{"type": "input_tokens", "value": compactTriggerTokens},
+				"trigger":                map[string]any{"type": "input_tokens", "value": compactTriggerTok},
 				"pause_after_compaction": true,
 			}},
 		},
 	}
-	res, err := c.PostMessagesRaw(ctx, body, "", timeoutSeconds)
+	res, err := c.PostMessagesRaw(ctx, body, compactBeta, timeoutSeconds)
 	if err != nil {
+		check.Skipped = true
 		check.Detail = err.Error()
 		return check
 	}
@@ -157,6 +205,9 @@ func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 	case strings.EqualFold(res.StopReason, "compaction"):
 		check.Pass = true
 		check.Detail = fmt.Sprintf("stop_reason=compaction（输入 %d tokens）", res.InputTokens)
+	case res.HasCompaction:
+		check.Pass = true
+		check.Detail = fmt.Sprintf("返回 compaction 块（输入 %d tokens）", res.InputTokens)
 	default:
 		check.Detail = "stop_reason=" + res.StopReason
 	}

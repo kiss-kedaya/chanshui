@@ -45,6 +45,15 @@ export function translateError(text: string, tr: Translator): string {
     });
   }
 
+  const inflStep = trimmed.match(/^第 (\d+) 轮（([^）]+)）：([\s\S]+)$/);
+  if (inflStep) {
+    return tr("第 {n} 轮（{range}）：{detail}", {
+      n: inflStep[1],
+      range: inflStep[2],
+      detail: translateError(inflStep[3], tr),
+    });
+  }
+
   // Claude cache first-write threshold error (reported in English UI screenshot)
   const claudePrefix = trimmed.match(/^Claude 缓存首写未建立：前缀已到 (\d+) 字符$/);
   if (claudePrefix) {
@@ -100,6 +109,66 @@ export function translateError(text: string, tr: Translator): string {
   const compact = trimmed.match(/^stop_reason=compaction（输入 (\d+) tokens）$/);
   if (compact) return tr("stop_reason=compaction（输入 {n} tokens）", { n: compact[1] });
 
+  const compactBlock = trimmed.match(/^返回 compaction 块（输入 (\d+) tokens）$/);
+  if (compactBlock) return tr("返回 compaction 块（输入 {n} tokens）", { n: compactBlock[1] });
+
+  const badImg = trimmed.match(/^坏图返回 HTTP (\d+)，未校验图片结构$/);
+  if (badImg) return tr("坏图返回 HTTP {status}，未校验图片结构", { status: badImg[1] });
+
+  const cacheLim = trimmed.match(/^5 个 cache_control 返回 HTTP (\d+)（官方上限 4）$/);
+  if (cacheLim) return tr("5 个 cache_control 返回 HTTP {status}（官方上限 4）", { status: cacheLim[1] });
+
+  const tempRange = trimmed.match(/^temperature=2\.5 返回 HTTP (\d+)（官方上限 1\.0）$/);
+  if (tempRange) return tr("temperature=2.5 返回 HTTP {status}（官方上限 1.0）", { status: tempRange[1] });
+
+  const prefill = trimmed.match(/^assistant 预填返回 HTTP (\d+)，未按新模型规范拦截$/);
+  if (prefill) return tr("assistant 预填返回 HTTP {status}，未按新模型规范拦截", { status: prefill[1] });
+
+  const randSig = trimmed.match(/^随机乱码签名返回 HTTP (\d+)，未校验 thinking 签名$/);
+  if (randSig) return tr("随机乱码签名返回 HTTP {status}，未校验 thinking 签名", { status: randSig[1] });
+
+  const respOk = trimmed.match(/^id=(.+)，字段符合官方形态$/);
+  if (respOk) return tr("id={id}，字段符合官方形态", { id: respOk[1] });
+
+  const badId = trimmed.match(/^message id 非 msg_ 形态：([^；\n]+)$/);
+  if (badId) return tr("message id 非 msg_ 形态：{id}", { id: badId[1] });
+
+  const usageMiss = trimmed.match(/^usage 缺官方字段：([^；\n]+)$/);
+  if (usageMiss) return tr("usage 缺官方字段：{fields}", { fields: usageMiss[1] });
+
+  const cnErr = trimmed.match(/^报错含中文，疑似网关改写：([\s\S]+)$/);
+  if (cnErr) return tr("报错含中文，疑似网关改写：{detail}", { detail: cnErr[1] });
+
+  const badJson = trimmed.match(/^返回非严格 JSON：([\s\S]+)$/);
+  if (badJson) return tr("返回非严格 JSON：{detail}", { detail: badJson[1] });
+
+  const badSchema = trimmed.match(/^JSON 内容不符合 schema：([\s\S]+)$/);
+  if (badSchema) return tr("JSON 内容不符合 schema：{detail}", { detail: badSchema[1] });
+
+  const okJson = trimmed.match(/^严格 JSON 解析通过：([\s\S]+)$/);
+  if (okJson) return tr("严格 JSON 解析通过：{detail}", { detail: okJson[1] });
+
+  const effortOk = trimmed.match(/^low=(\d+) high=(\d+) tokens，effort 档位生效$/);
+  if (effortOk) return tr("low={low} high={high} tokens，effort 档位生效", { low: effortOk[1], high: effortOk[2] });
+
+  const effortFlat = trimmed.match(/^low=(\d+) high=(\d+) tokens，高档未显著增加思考\/输出$/);
+  if (effortFlat) return tr("low={low} high={high} tokens，高档未显著增加思考/输出", { low: effortFlat[1], high: effortFlat[2] });
+
+  const cmCleared = trimmed.match(/^applied_edits=(\d+)，清理 (\d+) tokens（输入 (\d+)）$/);
+  if (cmCleared) return tr("applied_edits={n}，清理 {cleared} tokens（输入 {inTok}）", { n: cmCleared[1], cleared: cmCleared[2], inTok: cmCleared[3] });
+
+  const cmOk = trimmed.match(/^applied_edits=(\d+)（输入 (\d+) tokens）$/);
+  if (cmOk) return tr("applied_edits={n}（输入 {inTok} tokens）", { n: cmOk[1], inTok: cmOk[2] });
+
+  const cmSilent = trimmed.match(/^HTTP 200 但 applied_edits=0（输入 (\d+) tokens），疑似静默失效$/);
+  if (cmSilent) return tr("HTTP 200 但 applied_edits=0（输入 {inTok} tokens），疑似静默失效", { inTok: cmSilent[1] });
+
+  const pdfOk = trimmed.match(/^input_tokens=(\d+)（按页计费，符合官方基线）$/);
+  if (pdfOk) return tr("input_tokens={n}（按页计费，符合官方基线）", { n: pdfOk[1] });
+
+  const pdfLow = trimmed.match(/^input_tokens=(\d+) 远低于单页基线，疑似 PDF 被抽成纯文本$/);
+  if (pdfLow) return tr("input_tokens={n} 远低于单页基线，疑似 PDF 被抽成纯文本", { n: pdfLow[1] });
+
   const noRef = trimmed.match(/^没有该型号的官方参考值（in=(\d+)）$/);
   if (noRef) return tr("没有该型号的官方参考值（in={n}）", { n: noRef[1] });
 
@@ -135,6 +204,20 @@ export function translateError(text: string, tr: Translator): string {
 
   const unkSec = trimmed.match(/^未知检测板块:\s*(.+)$/);
   if (unkSec) return tr("未知检测板块: {name}", { name: unkSec[1] });
+
+  const detHit = trimmed.match(/^检出 ([^；\n]+)$/);
+  if (detHit) return tr("检出 {items}", { items: detHit[1] });
+
+  const fourRej = trimmed.match(/^四问都被上游拒绝，按不定处理：([\s\S]*)$/);
+  if (fourRej) return tr("四问都被上游拒绝，按不定处理：{detail}", { detail: fourRej[1] });
+
+  if (trimmed.includes("；") && !trimmed.includes("\n")) {
+    const parts = trimmed.split("；");
+    const mapped = parts.map((p) => translateError(p, tr));
+    if (mapped.some((m, idx) => m !== parts[idx])) {
+      return mapped.join("; ");
+    }
+  }
 
   return translateRedactedTokens(trimmed, tr);
 }
