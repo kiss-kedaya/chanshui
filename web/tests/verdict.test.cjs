@@ -324,3 +324,70 @@ test("corrupt image and random signature HTTP 200 strictness failures warn, whil
   assert.equal(softDeep.level, "ok");
   assert.deepEqual(softDeep.findings.map((f) => f.tone), ["note", "note", "note", "note"]);
 });
+
+test("massive billed Claude injection overrides stale 0-injection reports and marks zero-injection chip as no", () => {
+  const effectiveInjection = (...args) => plain(scope.exports.effectiveInjection(...args));
+  const legacyInjected = {
+    mode: "cache_threshold",
+    nominal: 512,
+    threshold: 26099,
+    inj: 0,
+    score: 10,
+    max_score: 10,
+    reliable: true,
+    note: "Claude 按缓存首写阈值反推：首写 26099 token，名义门槛 512，隐藏 0。",
+    points: [
+      { n: 60, input: 2, write: 26099, total: 59052 },
+      { n: 104, input: 2, write: 25967, total: 58477 },
+      { n: 170, input: 2, write: 58318, total: 58320 },
+      { n: 4438, input: 2, write: 60444, total: 60446 },
+    ],
+  };
+
+  const eff = effectiveInjection(legacyInjected);
+  assert.equal(eff.visible, true);
+  assert.equal(eff.overridden, true);
+  assert.equal(eff.score, 0);
+  assert.ok(eff.inj >= 58000 && eff.inj <= 60000, `unexpected eff.inj=${eff.inj}`);
+
+  const totalAdjusted = plain(scope.exports.presentedTotal(
+    96,
+    [part("fingerprint", 21, 21), part("injection", 15, 15)],
+    "match",
+    undefined,
+    eff,
+  ));
+  assert.equal(totalAdjusted.score, 81);
+  assert.equal(totalAdjusted.parts.find((p) => p.key === "injection").contribution, 0);
+
+  const v = clean({
+    injection: legacyInjected,
+    claude_deep: {
+      note: "",
+      checks: [
+        { name: "hi_usage", title: "hi 用量指纹", pass: false, skipped: true, detail: "没有该型号的官方参考值（in=1）" },
+        { name: "injection", title: "行为注入", pass: true, detail: "未检出固定系统提示" },
+      ],
+    },
+  });
+  const verdict = reportVerdict(v, "match");
+  assert.equal(verdict.level, "caution");
+  assert.equal(verdict.findings[0].tone, "bad");
+  assert.equal(verdict.findings[0].text, "检测到注入前缀约 {n} token");
+  assert.ok(verdict.findings[0].vars.n >= 58000);
+
+  const zeroChip = chip(channelChips(v), "zero");
+  assert.equal(zeroChip.value, "否");
+  assert.equal(zeroChip.state, "no");
+
+  // Clean 1.2/1h route with 144 hidden tokens (below 1000) still marks zero-injection chip as no.
+  const hidden144 = chip(
+    channelChips({
+      ...deep(ck("hi_usage", true), ck("injection", true)),
+      injection: { mode: "cache_threshold", nominal: 512, threshold: 368, inj: 144, score: 8, max_score: 10, reliable: true, note: "", points: [] },
+    }),
+    "zero",
+  );
+  assert.equal(hidden144.value, "否");
+  assert.equal(hidden144.state, "no");
+});

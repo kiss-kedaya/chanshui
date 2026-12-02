@@ -170,3 +170,42 @@ func TestMeasureClaudeUsesCacheThreshold(t *testing.T) {
 		t.Fatalf("result=%+v err=%v", r, err)
 	}
 }
+
+// Regression for report 1c981fa64726fcc2746238a2508c18b2: a relay that prepends
+// ~59k billed tokens inside cache_read + cache_write causes threshold (26099) >>
+// nominal (512). Must report visible_injection (~59k, score 0), never 0 / 10.
+func TestMeasureClaudeDetectsMassiveBilledInjection(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			System []struct {
+				Text string `json:"text"`
+			} `json:"system"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		n := 0
+		if len(body.System) > 0 {
+			n = len(body.System[0].Text)
+		}
+		write := 26099 + n/3
+		read := 32951
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content": []any{map[string]string{"type": "text", "text": "OK"}},
+			"usage": map[string]int{
+				"input_tokens":                2,
+				"output_tokens":               1,
+				"cache_read_input_tokens":     read,
+				"cache_creation_input_tokens": write,
+			},
+			"stop_reason": "end_turn",
+		})
+	}))
+	defer s.Close()
+	r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "claude-sonnet-5")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if r.Mode != "visible_injection" || r.Inj < 58000 || r.Inj > 60000 || r.Score == nil || *r.Score != 0 {
+		t.Fatalf("massive billed injection misclassified: %+v", r)
+	}
+}

@@ -185,12 +185,61 @@ func measureClaudeThreshold(ctx context.Context, gw gateway.Client, model string
 	if hidden < 8 {
 		hidden = 0
 	}
+	if visible, ok := estimateClaudeVisibleInjection(points, nominal, lo == 0); ok && visible > hidden {
+		r.Mode = "visible_injection"
+		r.Inj = visible
+		score := InjectionScore(visible)
+		r.Score = &score
+		r.Reliable = true
+		pMin := points[0]
+		r.Note = fmt.Sprintf("Claude 探针最短请求（%d 字符）总输入已达 %d token（首写 %d），实测注入约 %d token。", pMin.N, pMin.Total, threshold, visible)
+		return r, nil
+	}
 	r.Inj = hidden
 	score := InjectionScore(hidden)
 	r.Score = &score
 	r.Reliable = true
 	r.Note = fmt.Sprintf("Claude 按缓存首写阈值反推：首写 %d token，名义门槛 %d，隐藏 %d。", threshold, nominal, hidden)
 	return r, nil
+}
+
+// estimateClaudeVisibleInjection detects relays that prepend a large billed
+// system/context prefix (counted inside input + cache_read + cache_write),
+// where cache_threshold alone would compute nominal - threshold < 0 and clamp
+// to 0. Clean routes have ~15-50 tokens of protocol overhead, so a 200-token
+// threshold avoids false positives while reliably catching visible injection.
+func estimateClaudeVisibleInjection(points []Point, nominal int, hitFloor bool) (int, bool) {
+	if len(points) == 0 {
+		return 0, false
+	}
+	pMin := points[0]
+	pMax := points[len(points)-1]
+	visible := 0
+	fitted := false
+	if len(points) >= 2 && pMax.N > pMin.N {
+		slope, intercept := fit([]Point{pMin, pMax})
+		if slope > 0 && slope <= 1.2 && intercept > 0 {
+			visible = intercept
+			fitted = true
+		}
+	}
+	if !fitted {
+		minEst := -1
+		for _, p := range points {
+			expected := int(math.Round(float64(p.N)*0.27)) + 20
+			est := p.Total - expected
+			if minEst < 0 || est < minEst {
+				minEst = est
+			}
+		}
+		if minEst > 0 {
+			visible = minEst
+		}
+	}
+	if visible >= 200 || (hitFloor && pMin.Total >= nominal && visible >= 50) {
+		return visible, true
+	}
+	return 0, false
 }
 
 func claudeNominal(model string) int {

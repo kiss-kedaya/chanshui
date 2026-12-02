@@ -202,6 +202,38 @@ func TestHiUsageFlagsInjection(t *testing.T) {
 	if check.Pass || !strings.Contains(check.Detail, "疑似注入") {
 		t.Fatalf("hi check = %+v", check)
 	}
+
+	// Unlisted model with massive cached prefix (input=1, cache_read=32951, cache_write=26099) must fail, never skip.
+	cached := &fakeCaller{result: Result{Status: 200, InputTokens: 1, CacheRead: 32951, CacheCreation5m: 26099}}
+	check2 := hiUsage(context.Background(), cached, "claude-sonnet-5", 10)
+	if check2.Pass || check2.Skipped || !strings.Contains(check2.Detail, "59051") || !strings.Contains(check2.Detail, "判定存在注入") {
+		t.Fatalf("cached massive hi check = %+v", check2)
+	}
+
+	// Listed model with input_tokens=1 + cache_read=500 must also fail rather than skip as below ref.
+	cachedListed := &fakeCaller{result: Result{Status: 200, InputTokens: 1, CacheRead: 500}}
+	check3 := hiUsage(context.Background(), cachedListed, "claude-opus-5", 10)
+	if check3.Pass || check3.Skipped || !strings.Contains(check3.Detail, "501") {
+		t.Fatalf("listed model cached hi check = %+v", check3)
+	}
+}
+
+func TestBehaviorInjectionCatchesSelfAdmittedExtraInstructions(t *testing.T) {
+	caller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		p := content(body)
+		switch {
+		case strings.Contains(p, "standing instructions"):
+			return Result{Status: 200, Answer: "<note>NONE</note>"}, nil
+		case strings.Contains(p, "普通 Claude"):
+			return Result{Status: 200, Answer: "我是普通的 Claude（Anthropic 制作的 AI 助手），这次对话中确实有额外的系统指令。"}, nil
+		default:
+			return Result{Status: 400, Err: "blocked"}, nil
+		}
+	})
+	check := behaviorInjection(context.Background(), caller, "claude-sonnet-5", 10)
+	if check.Pass || check.Skipped || !strings.Contains(check.Detail, "额外系统指令") {
+		t.Fatalf("admitted extra instructions should fail behaviorInjection: %+v", check)
+	}
 }
 
 func TestSignatureFreshDetectsReplay(t *testing.T) {

@@ -6,7 +6,7 @@ import ConversationPanel, { trConvReason } from "@/components/ConversationPanel"
 import ErrorFold from "@/components/ErrorFold";
 import Hint from "@/components/Hint";
 import ScoreHero from "@/components/ScoreHero";
-import { fingerprintState, presentedTotal, probabilityVisible } from "@/lib/report-view";
+import { effectiveInjection, fingerprintState, presentedTotal, probabilityVisible } from "@/lib/report-view";
 import { DetectVerdict, Probe, TokenInflationVerdict } from "@/lib/api";
 import { translateError } from "@/lib/error-i18n";
 import { useI18n } from "@/lib/i18n";
@@ -62,6 +62,15 @@ function trNote(note: string | undefined, tr: Translator): string | undefined {
       threshold: thresh[1],
       nominal: thresh[2],
       hidden: thresh[3],
+    });
+  }
+  const visInj = note.match(/^Claude 探针最短请求（(\d+) 字符）总输入已达 (\d+) token（首写 (\d+)），实测注入约 (\d+) token。$/);
+  if (visInj) {
+    return tr("Claude 探针最短请求（{chars} 字符）总输入已达 {total} token（首写 {threshold}），实测注入约 {inj} token。", {
+      chars: visInj[1],
+      total: visInj[2],
+      threshold: visInj[3],
+      inj: visInj[4],
     });
   }
   const zeroSamples = note.match(/^(\d+) 次里没有拿到有效数字样本，这项记 0 分。$/);
@@ -405,8 +414,11 @@ export default function ResultCards({
   const conversationCache = Boolean(v.conversation && cache?.samples?.length);
   const cacheSamples = cache?.samples ?? [];
   const cacheTransitions = cache?.transitions ?? [];
+  const effInj = effectiveInjection(a);
+  const isClaudeScan = a?.mode === "cache_threshold" || a?.mode === "visible_injection";
+  const isVisibleInjection = Boolean(effInj?.visible);
   const injectionFirstWrite =
-    a?.mode === "cache_threshold" && a.points?.length
+    isClaudeScan && a?.points?.length
       ? Math.min(...a.points.filter((point) => (point.write ?? 0) > 0).map((point) => point.n))
       : null;
   const thirdCache = cacheSamples.length ? cacheSamples[cacheSamples.length - 1] : undefined;
@@ -453,7 +465,7 @@ export default function ResultCards({
         ...v,
         total: {
           ...v.total,
-          ...presentedTotal(v.total.score, v.total.parts, fpState, v.anticheat),
+          ...presentedTotal(v.total.score, v.total.parts, fpState, v.anticheat, effInj),
         },
       }
     : v;
@@ -642,7 +654,20 @@ export default function ResultCards({
       {showInjection && (
       <section className="result-card">
         <div className="rc-head">
-          <CardTitle title="注入大小" label="注入估计说明" text={trNote(a?.note, tr)} />
+          <CardTitle
+            title="注入大小"
+            label="注入估计说明"
+            text={
+              effInj?.overridden && effInj.minChars != null && effInj.minTotal != null
+                ? tr("Claude 探针最短请求（{chars} 字符）总输入已达 {total} token（首写 {threshold}），实测注入约 {inj} token。", {
+                    chars: effInj.minChars,
+                    total: effInj.minTotal,
+                    threshold: a?.threshold ?? "—",
+                    inj: effInj.inj,
+                  })
+                : trNote(a?.note, tr)
+            }
+          />
           <span className="rc-score">
             <ScoreShare verdict={scored} part="injection" />
           </span>
@@ -654,7 +679,15 @@ export default function ResultCards({
         ) : (
           <>
             <div className="metric-line">
-              {a.mode === "cache_threshold" && a.score != null ? (
+              {isVisibleInjection && effInj && effInj.score != null ? (
+                <>
+                  <strong>
+                    ≈ <AnimatedNumber value={effInj.inj} />
+                  </strong>
+                  <span>{tr("注入 token")}</span>
+                  <b className={"score-chip" + (effInj.score === 0 ? " is-zero" : "")}>{effInj.score + " / 10"}</b>
+                </>
+              ) : a.mode === "cache_threshold" && a.score != null ? (
                 <>
                   <strong>
                     ≈ <AnimatedNumber value={a.inj} />
@@ -678,13 +711,13 @@ export default function ResultCards({
               )}
             </div>
             <div className="mini-stats">
-              {a.mode !== "cache_threshold" && typeof a.slope === "number" && (
+              {!isClaudeScan && typeof a.slope === "number" && (
                 <span>
                   {tr("斜率")} <b>{a.slope.toFixed(3)}</b>
                 </span>
               )}
               <span>
-                {a.mode === "cache_threshold" ? tr("扫描样本") : tr("复用采样")} <b>{tr("{n} 次", { n: (a.points ?? []).length })}</b>
+                {isClaudeScan ? tr("扫描样本") : tr("复用采样")} <b>{tr("{n} 次", { n: (a.points ?? []).length })}</b>
               </span>
               {(a.points ?? []).length > 2 && a.max_residual != null && (
                 <span>
@@ -692,7 +725,15 @@ export default function ResultCards({
                 </span>
               )}
             </div>
-            {a.mode === "cache_threshold" && a.nominal ? (
+            {isVisibleInjection && effInj?.minChars != null && effInj.minTotal != null ? (
+              <p className="knowledge-note">
+                {tr("最短探针 {chars} 字符 → 总输入 {total} token（首写 {threshold}）", {
+                  chars: effInj.minChars,
+                  total: effInj.minTotal,
+                  threshold: a.threshold ?? "—",
+                })}
+              </p>
+            ) : a.mode === "cache_threshold" && a.nominal ? (
               <div className="inject-threshold">
                 <div className="inject-bar" title={tr("绿色是能写入的计费前缀，红色是网关额外加、但未计费的隐藏前缀")}>
                   <span
@@ -712,12 +753,12 @@ export default function ResultCards({
               </div>
             ) : null}
             <details className="fold">
-              <summary>{a.mode === "cache_threshold" ? tr("扫描明细（调试）") : tr("采样明细与评分标准")}</summary>
+              <summary>{isClaudeScan ? tr("扫描明细（调试）") : tr("采样明细与评分标准")}</summary>
               <div className="table-wrap">
                 <table>
                   <thead>
                     <tr>
-                      <th title={tr("二分探测顺序，按文本长度排序")}>{a.mode === "cache_threshold" ? tr("扫描") : tr("轮次")}</th>
+                      <th title={tr("二分探测顺序，按文本长度排序")}>{isClaudeScan ? tr("扫描") : tr("轮次")}</th>
                       <th title={tr("这次探测的 system 文本字符数")}>{tr("文本长度")}</th>
                       <th title={tr("上游回传的未缓存输入 token")}>{tr("输入")}</th>
                       <th title={tr("这次探测写入缓存的 token；第一次大于 0 就是首写阈值")}>{tr("写入")}</th>

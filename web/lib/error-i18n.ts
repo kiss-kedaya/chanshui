@@ -172,6 +172,30 @@ export function translateError(text: string, tr: Translator): string {
   const noRef = trimmed.match(/^没有该型号的官方参考值（in=(\d+)）$/);
   if (noRef) return tr("没有该型号的官方参考值（in={n}）", { n: noRef[1] });
 
+  const hiCacheHuge = trimmed.match(/^总输入=(\d+)（in=(\d+), cache_read=(\d+), cache_write=(\d+)）远超单句 hi 正常用量，判定存在注入$/);
+  if (hiCacheHuge) {
+    return tr("总输入={total}（in={inTok}, cache_read={cr}, cache_write={cw}）远超单句 hi 正常用量，判定存在注入", {
+      total: hiCacheHuge[1],
+      inTok: hiCacheHuge[2],
+      cr: hiCacheHuge[3],
+      cw: hiCacheHuge[4],
+    });
+  }
+
+  const hiHuge = trimmed.match(/^input_tokens=(\d+) 远超单句 hi 正常用量，判定存在注入$/);
+  if (hiHuge) return tr("input_tokens={n} 远超单句 hi 正常用量，判定存在注入", { n: hiHuge[1] });
+
+  const hiCacheRef = trimmed.match(/^总输入=(\d+)（in=(\d+), cache_read=(\d+), cache_write=(\d+)）高于参考 (\d+)，疑似注入$/);
+  if (hiCacheRef) {
+    return tr("总输入={total}（in={inTok}, cache_read={cr}, cache_write={cw}）高于参考 {ref}，疑似注入", {
+      total: hiCacheRef[1],
+      inTok: hiCacheRef[2],
+      cr: hiCacheRef[3],
+      cw: hiCacheRef[4],
+      ref: hiCacheRef[5],
+    });
+  }
+
   const refEq = trimmed.match(/^input_tokens=(\d+)，参考 (\d+)$/);
   if (refEq) return tr("input_tokens={a}，参考 {b}", { a: refEq[1], b: refEq[2] });
 

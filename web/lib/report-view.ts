@@ -105,19 +105,33 @@ export function presentedTotal<T extends { key: string; contribution: number; co
   parts: T[] | undefined,
   state: FingerprintState,
   anticheat?: DetectVerdict["anticheat"],
+  effInj?: EffectiveInjection | null,
 ): { score: number; parts: T[] } {
   const rows = parts ? parts.map((item) => ({ ...item })) : [];
+  let next = score;
   const fingerprint = rows.find((item) => item.key === "fingerprint");
-  if (!fingerprint?.coefficient || fingerprint.coefficient <= 0) return { score, parts: rows };
-  const fpPenalizedByAntiCheat = Boolean(
-    anticheat?.detected &&
-      (anticheat.penalized_parts?.includes("fingerprint") ||
-        anticheat.signals?.some((sig) => sig.section === "fingerprint")),
-  );
-  const target = state === "fake" || fpPenalizedByAntiCheat ? 0 : fingerprint.coefficient;
-  if (target === fingerprint.contribution) return { score, parts: rows };
-  const next = Math.max(0, score - fingerprint.contribution + target);
-  fingerprint.contribution = target;
+  if (fingerprint?.coefficient && fingerprint.coefficient > 0) {
+    const fpPenalizedByAntiCheat = Boolean(
+      anticheat?.detected &&
+        (anticheat.penalized_parts?.includes("fingerprint") ||
+          anticheat.signals?.some((sig) => sig.section === "fingerprint")),
+    );
+    const target = state === "fake" || fpPenalizedByAntiCheat ? 0 : fingerprint.coefficient;
+    if (target !== fingerprint.contribution) {
+      next = Math.max(0, next - fingerprint.contribution + target);
+      fingerprint.contribution = target;
+    }
+  }
+  if (effInj?.overridden && effInj.score != null) {
+    const injRow = rows.find((item) => item.key === "injection");
+    if (injRow?.coefficient && injRow.coefficient > 0) {
+      const target = Math.round((injRow.coefficient * Math.max(0, Math.min(10, effInj.score))) / 10);
+      if (target !== injRow.contribution) {
+        next = Math.max(0, next - injRow.contribution + target);
+        injRow.contribution = target;
+      }
+    }
+  }
   return { score: next, parts: rows };
 }
 
@@ -144,6 +158,84 @@ export interface ReportVerdict {
 }
 
 const clip = (text: string, n: number) => (text.length > n ? text.slice(0, n) + "…" : text);
+
+export interface EffectiveInjection {
+  inj: number;
+  score: number | null;
+  reliable: boolean;
+  visible: boolean;
+  overridden: boolean;
+  minChars?: number;
+  minTotal?: number;
+}
+
+function injectionScore(n: number): number {
+  if (n < 50) return 10;
+  if (n <= 1000) return 8;
+  if (n <= 3000) return 6;
+  if (n <= 6000) return 4;
+  if (n <= 10000) return 2;
+  return 0;
+}
+
+// Re-derives visible billed injection for both new visible_injection reports
+// and saved cache_threshold reports whose threshold >> nominal was clamped to 0.
+export function effectiveInjection(inj: DetectVerdict["injection"]): EffectiveInjection | null {
+  if (!inj || inj.error) return null;
+  const baseInj = Math.round(inj.inj || 0);
+  const baseScore = typeof inj.score === "number" ? inj.score : null;
+  const points = Array.isArray(inj.points) ? inj.points : [];
+  if (inj.mode === "visible_injection") {
+    const sorted = [...points].sort((a, b) => a.n - b.n);
+    return {
+      inj: baseInj,
+      score: baseScore,
+      reliable: inj.reliable !== false,
+      visible: true,
+      overridden: false,
+      minChars: sorted[0]?.n,
+      minTotal: sorted[0]?.total,
+    };
+  }
+  if (inj.mode === "cache_threshold" && baseInj < 50 && points.length > 0) {
+    const sorted = [...points].sort((a, b) => a.n - b.n);
+    const pMin = sorted[0];
+    const pMax = sorted[sorted.length - 1];
+    let visible = 0;
+    let fitted = false;
+    if (sorted.length >= 2 && pMax.n > pMin.n) {
+      const slope = (pMax.total - pMin.total) / (pMax.n - pMin.n);
+      const intercept = Math.round(pMin.total - slope * pMin.n);
+      if (slope > 0 && slope <= 1.2 && intercept > 0) {
+        visible = intercept;
+        fitted = true;
+      }
+    }
+    if (!fitted) {
+      const ests = sorted.map((p) => Math.round(p.total - (p.n * 0.27 + 20)));
+      const minEst = Math.min(...ests);
+      if (minEst > 0) visible = minEst;
+    }
+    if (visible >= 200) {
+      return {
+        inj: visible,
+        score: injectionScore(visible),
+        reliable: true,
+        visible: true,
+        overridden: true,
+        minChars: pMin.n,
+        minTotal: pMin.total,
+      };
+    }
+  }
+  return {
+    inj: baseInj,
+    score: baseScore,
+    reliable: inj.reliable !== false,
+    visible: false,
+    overridden: false,
+  };
+}
 const SIGNATURE_ODD = ["伪造", "空信封", "半成品", "未识别", "历史"];
 const SOFT_DEEP_CHECKS = [
   "thinking_binding",
@@ -178,8 +270,13 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
   }
 
   const inj = v.injection;
-  if (inj && !inj.error && inj.reliable !== false && typeof inj.score === "number" && inj.score <= 6) {
-    add(inj.score <= 2 ? "bad" : "warn", "隐藏注入约 {n} token", { n: Math.round(inj.inj || 0) });
+  const effInj = effectiveInjection(inj);
+  if (effInj && effInj.reliable && effInj.score != null && effInj.score <= 6) {
+    add(
+      effInj.score <= 2 ? "bad" : "warn",
+      effInj.visible ? "检测到注入前缀约 {n} token" : "隐藏注入约 {n} token",
+      { n: effInj.inj },
+    );
   }
 
   const t = v.thinking;
@@ -308,11 +405,17 @@ export function channelChips(v: DetectVerdict): Chip[] {
 
   const hi = checks.get("hi_usage");
   const inject = checks.get("injection");
-  if (hi || inject) {
+  const effInj = effectiveInjection(v.injection);
+  const measuredInjection = Boolean(effInj && effInj.reliable && effInj.inj >= 50);
+  if (hi || inject || measuredInjection) {
     const seen = [hi, inject].filter((c): c is NonNullable<typeof c> => c !== undefined);
-    if (seen.some((c) => !c.pass && !c.skipped)) push("zero", "0 注入", "否", "no");
-    else if (seen.length === 2 && seen.every((c) => c.pass)) push("zero", "0 注入", "是", "ok");
-    else push("zero", "0 注入", "不定", "unsure");
+    if (seen.some((c) => !c.pass && !c.skipped) || measuredInjection || v.hidden?.injected) {
+      push("zero", "0 注入", "否", "no");
+    } else if (seen.length === 2 && seen.every((c) => c.pass)) {
+      push("zero", "0 注入", "是", "ok");
+    } else {
+      push("zero", "0 注入", "不定", "unsure");
+    }
   }
 
   if (inject) {

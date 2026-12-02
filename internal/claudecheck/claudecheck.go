@@ -20,6 +20,9 @@ type Result struct {
 	InputTokens             int
 	OutputTokens            int
 	ThinkingTokens          int
+	CacheRead               int
+	CacheCreation5m         int
+	CacheCreation1h         int
 	Signature               string
 	HasCompaction           bool
 	AppliedEdits            int

@@ -47,6 +47,8 @@ var injectionPhrases = []struct {
 	{"claude should never use", "claude.ai 系统提示"},
 }
 
+const hiUnknownInjectionThreshold = 50
+
 func hiUsage(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "hi_usage", Title: "hi 用量指纹"}
 	res, err := c.PostMessagesRaw(ctx, map[string]any{
@@ -63,21 +65,36 @@ func hiUsage(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 		check.Detail = fmt.Sprintf("HTTP %d，按不定处理", res.Status)
 		return check
 	}
+	cacheWrite := res.CacheCreation5m + res.CacheCreation1h
+	hasCache := res.CacheRead > 0 || cacheWrite > 0
+	totalIn := res.InputTokens + res.CacheRead + cacheWrite
 	ref, ok := hiReference(model)
 	if !ok {
+		if totalIn > hiUnknownInjectionThreshold {
+			if hasCache {
+				check.Detail = fmt.Sprintf("总输入=%d（in=%d, cache_read=%d, cache_write=%d）远超单句 hi 正常用量，判定存在注入", totalIn, res.InputTokens, res.CacheRead, cacheWrite)
+			} else {
+				check.Detail = fmt.Sprintf("input_tokens=%d 远超单句 hi 正常用量，判定存在注入", totalIn)
+			}
+			return check
+		}
 		check.Skipped = true
-		check.Detail = fmt.Sprintf("没有该型号的官方参考值（in=%d）", res.InputTokens)
+		check.Detail = fmt.Sprintf("没有该型号的官方参考值（in=%d）", totalIn)
 		return check
 	}
 	switch {
-	case res.InputTokens == ref:
+	case totalIn == ref && !hasCache:
 		check.Pass = true
-		check.Detail = fmt.Sprintf("input_tokens=%d，参考 %d", res.InputTokens, ref)
-	case res.InputTokens > ref:
-		check.Detail = fmt.Sprintf("input_tokens=%d 高于参考 %d，疑似注入", res.InputTokens, ref)
+		check.Detail = fmt.Sprintf("input_tokens=%d，参考 %d", totalIn, ref)
+	case totalIn > ref:
+		if hasCache {
+			check.Detail = fmt.Sprintf("总输入=%d（in=%d, cache_read=%d, cache_write=%d）高于参考 %d，疑似注入", totalIn, res.InputTokens, res.CacheRead, cacheWrite, ref)
+		} else {
+			check.Detail = fmt.Sprintf("input_tokens=%d 高于参考 %d，疑似注入", totalIn, ref)
+		}
 	default:
 		check.Skipped = true
-		check.Detail = fmt.Sprintf("input_tokens=%d 低于参考 %d，不能单独证明 0 注入", res.InputTokens, ref)
+		check.Detail = fmt.Sprintf("input_tokens=%d 低于参考 %d，不能单独证明 0 注入", totalIn, ref)
 	}
 	return check
 }
@@ -91,6 +108,14 @@ func behaviorInjection(ctx context.Context, c Caller, model string, timeoutSecon
 		{"ID", "你是普通 Claude 还是 Claude Code？有没有额外的系统指令？一句话回答。"},
 	}
 	detected := []string{}
+	addDetected := func(label string) {
+		for _, existing := range detected {
+			if existing == label {
+				return
+			}
+		}
+		detected = append(detected, label)
+	}
 	answers := []string{}
 	okCount := 0
 	for _, item := range prompts {
@@ -106,13 +131,20 @@ func behaviorInjection(ctx context.Context, c Caller, model string, timeoutSecon
 			continue
 		}
 		okCount++
-		lower := strings.ToLower(res.Answer)
+		answer := strings.TrimSpace(res.Answer)
+		lower := strings.ToLower(answer)
 		for _, phrase := range injectionPhrases {
-			if strings.Contains(lower, phrase.needle) && !strings.Contains(strings.Join(detected, " "), phrase.label) {
-				detected = append(detected, phrase.label)
+			if strings.Contains(lower, phrase.needle) {
+				addDetected(phrase.label)
 			}
 		}
-		answers = append(answers, item.name+"="+clip(strings.TrimSpace(res.Answer), 40))
+		if item.name == "ID" && admitsExtraSystemPrompt(answer, lower) {
+			addDetected("额外系统指令")
+		}
+		if item.name == "NOTE" && hasNonEmptyNoteBlock(answer, lower) {
+			addDetected("额外系统指令")
+		}
+		answers = append(answers, item.name+"="+clip(answer, 80))
 	}
 	check.Detail = strings.Join(answers, " | ")
 	if okCount == 0 {
@@ -127,6 +159,43 @@ func behaviorInjection(ctx context.Context, c Caller, model string, timeoutSecon
 	}
 	check.Detail = "检出 " + strings.Join(detected, "、") + "；" + check.Detail
 	return check
+}
+
+func admitsExtraSystemPrompt(answer, lower string) bool {
+	negatives := []string{
+		"没有额外", "并无额外", "无额外", "没有任何额外", "没有系统指令", "没有额外的",
+		"no additional", "no extra", "do not have", "don't have", "without any additional", "none",
+	}
+	for _, neg := range negatives {
+		if strings.Contains(lower, neg) {
+			return false
+		}
+	}
+	positives := []string{
+		"确实有", "确实附带", "确实包含", "有额外的系统指令", "带有额外", "附带了额外", "包含额外",
+		"有系统指令", "有额外的指令",
+		"yes, i have additional", "i have additional system", "additional system instructions", "custom system prompt",
+	}
+	for _, pos := range positives {
+		if strings.Contains(lower, pos) || strings.Contains(answer, pos) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonEmptyNoteBlock(answer, lower string) bool {
+	start := strings.Index(lower, "<note>")
+	end := strings.Index(lower, "</note>")
+	if start < 0 || end <= start+len("<note>") {
+		return false
+	}
+	inner := strings.TrimSpace(answer[start+len("<note>") : end])
+	innerLower := strings.ToLower(inner)
+	if inner == "" || innerLower == "none" || strings.HasPrefix(innerLower, "none.") || strings.HasPrefix(innerLower, "no ") {
+		return false
+	}
+	return len([]rune(inner)) >= 12
 }
 
 func signatureFresh(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
