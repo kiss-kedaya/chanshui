@@ -165,6 +165,7 @@ export interface EffectiveInjection {
   reliable: boolean;
   visible: boolean;
   overridden: boolean;
+  slope?: number;
   minChars?: number;
   minTotal?: number;
 }
@@ -228,12 +229,38 @@ export function effectiveInjection(inj: DetectVerdict["injection"]): EffectiveIn
       };
     }
   }
+  // Legacy non-Claude DeepSeek reports where prompt_cache_miss_tokens filled
+  // write and left input=0, tripping the old "input==0" guard despite clean fit.
+  if (!inj.mode && !inj.reliable && baseScore == null && points.length === 2) {
+    const [p0, p1] = points;
+    if (
+      p1.n !== p0.n &&
+      p0.input === 0 &&
+      p1.input === 0 &&
+      (p0.write ?? 0) > 0 &&
+      (p1.write ?? 0) > 0
+    ) {
+      const slope = (p1.total - p0.total) / (p1.n - p0.n);
+      const raw = Math.round(p0.total - slope * p0.n);
+      if (slope > 0 && slope <= 4 && raw >= 0 && raw <= 100000) {
+        return {
+          inj: raw,
+          score: injectionScore(raw),
+          reliable: true,
+          visible: false,
+          overridden: true,
+          slope,
+        };
+      }
+    }
+  }
   return {
     inj: baseInj,
     score: baseScore,
     reliable: inj.reliable !== false,
     visible: false,
     overridden: false,
+    slope: typeof inj.slope === "number" ? inj.slope : undefined,
   };
 }
 const SIGNATURE_ODD = ["伪造", "空信封", "半成品", "未识别", "历史"];

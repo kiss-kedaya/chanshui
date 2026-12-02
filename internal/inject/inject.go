@@ -103,7 +103,7 @@ func Measure(ctx context.Context, gw gateway.Client, model string, timeout ...in
 	if len(points) != 2 {
 		return r, fmt.Errorf("注入采样不足：%d/2 有效；%v", len(points), lastErr)
 	}
-	if points[0].Input == 0 && points[1].Input == 0 {
+	if points[0].Input+points[0].Write == 0 && points[1].Input+points[1].Write == 0 {
 		r.Reliable = false
 		r.Note += " 输入全部计为缓存，无法拟合。"
 		return r, nil

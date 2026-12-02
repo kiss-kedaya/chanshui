@@ -658,14 +658,16 @@ export default function ResultCards({
             title="注入大小"
             label="注入估计说明"
             text={
-              effInj?.overridden && effInj.minChars != null && effInj.minTotal != null
+              effInj?.overridden && effInj.visible && effInj.minChars != null && effInj.minTotal != null
                 ? tr("Claude 探针最短请求（{chars} 字符）总输入已达 {total} token（首写 {threshold}），实测注入约 {inj} token。", {
                     chars: effInj.minChars,
                     total: effInj.minTotal,
                     threshold: a?.threshold ?? "—",
                     inj: effInj.inj,
                   })
-                : trNote(a?.note, tr)
+                : effInj?.overridden && !effInj.visible
+                  ? tr("两次独立采样估计固定开销。")
+                  : trNote(a?.note, tr)
             }
           />
           <span className="rc-score">
@@ -695,13 +697,13 @@ export default function ResultCards({
                   <span>{tr("隐藏 token")}</span>
                   <b className="score-chip">{a.score + " / 10"}</b>
                 </>
-              ) : a.score != null && a.reliable !== false ? (
+              ) : effInj && effInj.score != null && effInj.reliable ? (
                 <>
                   <strong>
-                    ≈ <AnimatedNumber value={a.inj} />
+                    ≈ <AnimatedNumber value={effInj.inj} />
                   </strong>
                   <span>{tr("token / 请求")}</span>
-                  <b className="score-chip">{a.score + " / 10"}</b>
+                  <b className={"score-chip" + (effInj.score === 0 ? " is-zero" : "")}>{effInj.score + " / 10"}</b>
                 </>
               ) : (
                 <>
@@ -711,9 +713,9 @@ export default function ResultCards({
               )}
             </div>
             <div className="mini-stats">
-              {!isClaudeScan && typeof a.slope === "number" && (
+              {!isClaudeScan && typeof (effInj?.slope ?? a.slope) === "number" && (
                 <span>
-                  {tr("斜率")} <b>{a.slope.toFixed(3)}</b>
+                  {tr("斜率")} <b>{(effInj?.slope ?? a.slope).toFixed(3)}</b>
                 </span>
               )}
               <span>

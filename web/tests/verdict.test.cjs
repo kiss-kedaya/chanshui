@@ -391,3 +391,41 @@ test("massive billed Claude injection overrides stale 0-injection reports and ma
   assert.equal(hidden144.value, "否");
   assert.equal(hidden144.state, "no");
 });
+
+test("legacy DeepSeek prompt_cache_miss reports recover two-point fit instead of unreliable sample", () => {
+  const effectiveInjection = (...args) => plain(scope.exports.effectiveInjection(...args));
+  const eff = effectiveInjection({
+    inj: 0,
+    slope: 0,
+    reliable: false,
+    score: null,
+    max_score: 10,
+    note: "两次独立采样估计固定开销。 输入全部计为缓存，无法拟合。",
+    points: [
+      { n: 1, input: 0, write: 31, total: 31 },
+      { n: 1599, input: 0, write: 830, total: 830 },
+    ],
+  });
+  assert.equal(eff.reliable, true);
+  assert.equal(eff.overridden, true);
+  assert.equal(eff.visible, false);
+  assert.equal(eff.inj, 31);
+  assert.equal(eff.score, 10);
+  assert.ok(Math.abs(eff.slope - 0.5) < 0.005);
+
+  // Pure cache-read (write=0, input=0) must remain unreliable.
+  const pureRead = effectiveInjection({
+    inj: 0,
+    slope: 0,
+    reliable: false,
+    score: null,
+    max_score: 10,
+    note: "两次独立采样估计固定开销。 输入全部计为缓存，无法拟合。",
+    points: [
+      { n: 1, input: 0, write: 0, total: 31 },
+      { n: 1599, input: 0, write: 0, total: 830 },
+    ],
+  });
+  assert.equal(pureRead.reliable, false);
+  assert.equal(pureRead.score, null);
+});
