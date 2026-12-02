@@ -37,6 +37,59 @@ func claudeChannelParts(v Verdict, model string, thinkingSelected bool) []integr
 	return parts
 }
 
+// deepseekChannelParts scores the DeepSeek official-channel audit over answered
+// non-soft protocol checks. Soft-landing HTTP 200 on invalid parameters zeroes
+// the section outright.
+func deepseekChannelParts(v Verdict, model string, selected map[string]bool) []integrity.Part {
+	if !gateway.IsDeepSeek(model) {
+		return nil
+	}
+	if selected != nil && !selected["deepseek_official"] {
+		return nil
+	}
+	m, ok := v.DeepSeekOfficial.(map[string]any)
+	if !ok {
+		return nil
+	}
+	points, max := countHardChecks(m["checks"])
+	if max <= 0 {
+		return nil
+	}
+	if softland, _ := m["softland_detected"].(bool); softland {
+		points = 0
+	}
+	return []integrity.Part{{
+		Key:        "deepseek_official",
+		Label:      "DeepSeek 原厂鉴定",
+		Applicable: true,
+		Known:      true,
+		Points:     points,
+		MaxPoints:  max,
+	}}
+}
+
+// countHardChecks counts passes among non-skipped, non-soft checks.
+func countHardChecks(list any) (points, max int) {
+	items, _ := list.([]any)
+	for _, item := range items {
+		check, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if skipped, _ := check["skipped"].(bool); skipped {
+			continue
+		}
+		if soft, _ := check["soft"].(bool); soft {
+			continue
+		}
+		max++
+		if pass, _ := check["pass"].(bool); pass {
+			points++
+		}
+	}
+	return points, max
+}
+
 // countChecks counts passes among the checks that were not skipped.
 func countChecks(list any) (points, max int) {
 	items, _ := list.([]any)

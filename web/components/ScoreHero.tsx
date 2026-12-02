@@ -5,7 +5,7 @@ import Hint from "@/components/Hint";
 import ResultSkeleton from "@/components/ResultSkeleton";
 import { DetectVerdict } from "@/lib/api";
 import { translateError } from "@/lib/error-i18n";
-import { channelChips, FingerprintState, reportVerdict } from "@/lib/report-view";
+import { channelChips, deepseekChannelChips, FingerprintState, reportVerdict } from "@/lib/report-view";
 import { formatLocaleNumber, useI18n } from "@/lib/i18n";
 import { formatTokenTotal } from "@/lib/token-usage";
 
@@ -137,6 +137,7 @@ export default function ScoreHero({
   const showClaudeChannel =
     claude && (!sectionSet || sectionSet.has("thinking") || Boolean(verdict.thinking || verdict.claude_deep || verdict.force_cache));
   const chips = showClaudeChannel ? channelChips(verdict) : [];
+  const dsChips = verdict.deepseek_official ? deepseekChannelChips(verdict) : [];
   const cheated = Boolean(verdict.anticheat?.detected || verdict.thinking?.sig_forged || verdict.thinking?.replay_confessed);
   const headlineText = cheated
     ? tr("检测到针对性作假")
@@ -290,6 +291,17 @@ export default function ScoreHero({
           {!verdict.claude_deep && (
             <p className="sh-hint">{tr("勾选「Claude 深度体检」可得到现签、0 注入、ccmax 结论。")}</p>
           )}
+        </div>
+      )}
+      {dsChips.length > 0 && (
+        <div className="sh-channel">
+          <span className="sh-channel-label">{tr("DeepSeek 渠道")}</span>
+          {dsChips.map((chip) => (
+            <span className="sh-chip is-pill" key={chip.key} data-state={chip.state}>
+              <i>{tr(chip.label)}</i>
+              <b>{tr(chip.value)}</b>
+            </span>
+          ))}
         </div>
       )}
     </section>

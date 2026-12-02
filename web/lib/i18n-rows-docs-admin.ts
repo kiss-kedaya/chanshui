@@ -919,4 +919,20 @@ export const docsAdminRows: [string, string, string, string, string, string][] =
     "총점 및 섹션별 상세 결론",
     "Итоговый балл и детальные выводы по разделам",
   ],
+  [
+    "仅 DeepSeek",
+    "DeepSeek only",
+    "僅 DeepSeek",
+    "DeepSeek 専用",
+    "DeepSeek 전용",
+    "Только DeepSeek",
+  ],
+  [
+    "核验 Logprobs 透传、原生缓存计费字段、call_00_ 工具 ID、非法参数严格性与 SSE 帧，鉴别官方原厂 Key",
+    "Checks logprobs passthrough, native cache billing fields, call_00_ tool IDs, param strictness, and SSE wire format to identify official keys",
+    "核驗 Logprobs 透傳、原生緩存計費字段、call_00_ 工具 ID、非法參數嚴格性與 SSE 幀，鑑別官方原廠 Key",
+    "Logprobs 透過・公式キャッシュ項目・call_00_ ツール ID・不正パラメータ検証・SSE 形式で公式キーを鑑定",
+    "Logprobs 패스스루, 네이티브 캐시 필드, call_00_ 도구 ID, 파라미터 검증, SSE 형식으로 공식 정품 키 판별",
+    "Проверяет logprobs, нативные поля кэша, ID call_00_, строгость параметров и SSE для выявления официальных ключей",
+  ],
 ];

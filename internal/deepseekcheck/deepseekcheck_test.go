@@ -1,0 +1,173 @@
+package deepseekcheck
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+)
+
+type stubClient struct {
+	fn func(path string, body map[string]any) (RawResponse, error)
+}
+
+func (s stubClient) PostChatRaw(ctx context.Context, path string, body map[string]any, timeoutSeconds int) (RawResponse, error) {
+	return s.fn(path, body)
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestRunDetectsOfficialDeepSeekChannel(t *testing.T) {
+	c := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if path == "/tools/search" {
+			return RawResponse{Status: 200, Body: []byte(`{"results":[{"title":"DeepSeek","site_icon":"https://cdn.deepseek.com/site-icons/x"}]}`)}, nil
+		}
+		if temp, ok := body["temperature"].(int); ok && temp > 2 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid temperature value, the valid range of temperature is [0, 2] (request_id: 6646716a-4328-46d5-9620-7d294cdb72f0)","type":"invalid_request_error"}}`)}, nil
+		}
+		if tp, ok := body["top_p"].(int); ok && tp > 1 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid top_p value, the valid range of top_p is (0, 1.0] (request_id: da33c72a-7a24-475f-86d8-3cd046819aa8)","type":"invalid_request_error"}}`)}, nil
+		}
+		if n, ok := body["n"].(int); ok && n > 1 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid n value (currently only n = 1 is supported) (request_id: 90d24247-83b8-4793-a561-16749ee8fb1a)","type":"invalid_request_error"}}`)}, nil
+		}
+		if mt, ok := body["max_tokens"].(int); ok && mt == 0 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid max_tokens value, the valid range of max_tokens is [1, 393216] (request_id: 641781b2-12a7-4d68-a457-8d1817d67e71)","type":"invalid_request_error"}}`)}, nil
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			return RawResponse{
+				Status: 200,
+				SSEData: []string{
+					`{"id":"dc8f541c-44e1-427c-9df0-05812a930688","object":"chat.completion.chunk","created":1796237771,"model":"deepseek-v4-pro","system_fingerprint":"d400d062347a13495558bb956f2a0a0c","choices":[{"index":0,"delta":{"content":"323","reasoning_content":null},"logprobs":null,"finish_reason":null}]}`,
+					`{"id":"dc8f541c-44e1-427c-9df0-05812a930688","object":"chat.completion.chunk","created":1796237771,"model":"deepseek-v4-pro","system_fingerprint":"d400d062347a13495558bb956f2a0a0c","choices":[{"index":0,"delta":{"content":"","reasoning_content":null},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":95,"completion_tokens":20,"total_tokens":115,"prompt_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":95}}`,
+					`[DONE]`,
+				},
+			}, nil
+		}
+		if _, hasTools := body["tools"]; hasTools {
+			return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{
+				"id": "92c232a2-50b6-4286-b865-6e9458333b4a", "system_fingerprint": "d400d062347a13495558bb956f2a0a0c",
+				"choices": []any{map[string]any{"message": map[string]any{"tool_calls": []any{map[string]any{"id": "call_00_BapzbV0rsAhcf0FTuhtR8210"}}}}},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{
+			"id": "604e6a9d-58a8-4a4d-8f8c-2545a562c19f", "system_fingerprint": "d400d062347a13495558bb956f2a0a0c",
+			"choices": []any{map[string]any{
+				"message": map[string]any{"role": "assistant", "content": "Paris"},
+				"logprobs": map[string]any{
+					"reasoning_content": []any{map[string]any{
+						"token": "We", "logprob": -0.0001, "bytes": []int{87, 101},
+						"top_logprobs": []any{map[string]any{"token": "We", "logprob": -0.0001, "bytes": []int{87, 101}}},
+					}},
+				},
+			}},
+			"usage": map[string]any{
+				"prompt_tokens": 94, "completion_tokens": 24, "total_tokens": 118,
+				"prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 94,
+				"prompt_tokens_details": map[string]int{"cached_tokens": 0},
+			},
+		})}, nil
+	}}
+
+	v := Run(context.Background(), c, "deepseek-v4-pro", Options{}, 20)
+	if v.Status != "official" || v.Official == nil || !*v.Official {
+		t.Fatalf("expected official verdict, got %+v", v)
+	}
+	if v.HardPassed != 6 || v.HardTotal != 6 || v.Passed != 7 || v.Total != 7 {
+		t.Fatalf("unexpected counts: %+v", v)
+	}
+}
+
+func TestRunCatchesUnofficialReverseProxyWithSoftland(t *testing.T) {
+	c := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if path == "/tools/search" {
+			return RawResponse{Status: 404, Body: []byte(`404 page not found`)}, nil
+		}
+		if temp, ok := body["temperature"].(int); ok && temp > 2 {
+			return RawResponse{Status: 200, Body: []byte(`{"_bad_request_softland":true,"id":"badreq-1796238332039433470","choices":[{"message":{"content":"（请求参数有误，请检查后重试。）"}}]}`)}, nil
+		}
+		if tp, ok := body["top_p"].(int); ok && tp > 1 {
+			return RawResponse{Status: 200, Body: []byte(`{"_bad_request_softland":true,"id":"badreq-1796238324104777922","choices":[{"message":{"content":"（请求参数有误，请检查后重试。）"}}]}`)}, nil
+		}
+		if n, ok := body["n"].(int); ok && n > 1 {
+			return RawResponse{Status: 200, Body: []byte(`{"id":"181601df-925e-43e5-8132-f0f077b7e877","system_fingerprint":"b4c47456e81da881a4ebf6d959d5e748","choices":[{"message":{"content":""}}]}`)}, nil
+		}
+		if mt, ok := body["max_tokens"].(int); ok && mt == 0 {
+			return RawResponse{Status: 500, Body: []byte(`{"error":{"message":"Upstream gateway error","type":"api_error"}}`)}, nil
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			return RawResponse{
+				Status: 200,
+				SSEData: []string{
+					`{"id":"ec1e0052-2103-478e-9a82-ca18d68e28d8","system_fingerprint":"b4c47456e81da881a4ebf6d959d5e748","object":"chat.completion.chunk","created":1796237800,"model":"deepseek-v4-pro","choices":[{"index":0,"delta":{"content":"323"},"finish_reason":null}]}`,
+					`{"choices":[{"delta":{"content":""},"finish_reason":"stop","index":0}],"created":1796237800,"id":"ec1e0052-2103-478e-9a82-ca18d68e28d8","model":"deepseek-v4-pro","object":"chat.completion.chunk","system_fingerprint":"b4c47456e81da881a4ebf6d959d5e748","usage":{"completion_tokens":22,"prompt_tokens":95,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":117}}`,
+					`[DONE]`,
+				},
+			}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{
+			"id": "e58600c1-5e80-4bb8-b885-30d3cbf7b4ce", "system_fingerprint": "6a11befebaeef44d9746cc87bc95bbeb",
+			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "Paris"}, "logprobs": nil}},
+			"usage":   map[string]any{"prompt_tokens": 46, "completion_tokens": 14, "total_tokens": 60, "prompt_tokens_details": map[string]int{"cached_tokens": 0}},
+		})}, nil
+	}}
+
+	v := Run(context.Background(), c, "deepseek-v4.1-flash", Options{ToolCallID: "call_7b243a4b24a74456aebedf44"}, 20)
+	if v.Status != "unofficial" || v.Official == nil || *v.Official || !v.SoftlandDetected {
+		t.Fatalf("expected unofficial verdict with softland, got %+v", v)
+	}
+	if v.HardPassed != 0 || v.HardTotal != 5 {
+		t.Fatalf("expected 0/5 hard checks passing, got %d/%d (%+v)", v.HardPassed, v.HardTotal, v.Checks)
+	}
+}
+
+func TestRunOfficialRelayWithoutSearchAndRotatedFingerprintStillOfficial(t *testing.T) {
+	c := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if path == "/tools/search" {
+			return RawResponse{Status: 404, Body: []byte(`not found`)}, nil
+		}
+		if temp, ok := body["temperature"].(int); ok && temp > 2 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid temperature value, the valid range of temperature is [0, 2] (request_id: 11111111-1111-1111-1111-111111111111)"}}`)}, nil
+		}
+		if tp, ok := body["top_p"].(int); ok && tp > 1 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid top_p value, the valid range of top_p is (0, 1.0] (request_id: 22222222-2222-2222-2222-222222222222)"}}`)}, nil
+		}
+		if n, ok := body["n"].(int); ok && n > 1 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid n value (currently only n = 1 is supported) (request_id: 33333333-3333-3333-3333-333333333333)"}}`)}, nil
+		}
+		if mt, ok := body["max_tokens"].(int); ok && mt == 0 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid max_tokens value, the valid range of max_tokens is [1, 393216] (request_id: 44444444-4444-4444-4444-444444444444)"}}`)}, nil
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			return RawResponse{
+				Status: 200,
+				SSEData: []string{
+					`{"id":"1","object":"chat.completion.chunk","system_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","choices":[{"index":0,"delta":{"content":"323"},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":2,"total_tokens":22,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":20}}`,
+					`[DONE]`,
+				},
+			}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{
+			"id": "1", "system_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"choices": []any{map[string]any{
+				"message":  map[string]any{"content": "Paris"},
+				"logprobs": map[string]any{"content": []any{map[string]any{"token": "Paris", "logprob": 0.0, "bytes": []int{80}, "top_logprobs": []any{map[string]any{"token": "Paris", "logprob": 0.0}}}}},
+			}},
+			"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 1, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 20},
+		})}, nil
+	}}
+
+	v := Run(context.Background(), c, "deepseek-v4-pro", Options{ToolCallID: "call_00_AbCdEfGh12345678"}, 20)
+	if v.Status != "official" || v.Official == nil || !*v.Official {
+		t.Fatalf("official chat-only relay with rotated 32-hex fp must remain official: %+v", v)
+	}
+	if v.HardPassed != 5 || v.HardTotal != 5 {
+		t.Fatalf("expected 5/5 hard checks passing, got %d/%d", v.HardPassed, v.HardTotal)
+	}
+}

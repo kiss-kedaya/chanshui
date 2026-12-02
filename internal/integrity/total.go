@@ -46,6 +46,8 @@ var sectionWeight = map[string]int{
 	"strictness": 8,
 	"deep":       10,
 	"forcecache": 5,
+	// DeepSeek official channel verification (runs automatically on deepseek-* models).
+	"deepseek_official": 10,
 }
 
 // Compose rescales applicable weights so they sum to 100, then scores each

@@ -189,3 +189,57 @@ func TestConfirmedSwapCannotLookDecent(t *testing.T) {
 		t.Fatalf("clean GPT run scored %d, want 100", got)
 	}
 }
+
+func TestDeepSeekOfficialChannelScoring(t *testing.T) {
+	base := Verdict{
+		Fingerprint: map[string]any{"family": "deepseek", "top_model": "deepseek-v4-pro", "used_outputs": 3},
+		IQ:          map[string]any{"complete": true, "score": 100},
+		Vision:      map[string]any{"score": 100},
+		Injection:   map[string]any{"score": 10},
+		Tools:       map[string]any{"pass": true},
+		Web:         map[string]any{"status": "pass", "pass": true, "protocol": "deepseek_search"},
+		DeepSeekOfficial: map[string]any{
+			"status": "official",
+			"checks": []any{
+				map[string]any{"name": "logprobs", "pass": true},
+				map[string]any{"name": "usage_cache_fields", "pass": true},
+				map[string]any{"name": "tool_call_id", "pass": true},
+				map[string]any{"name": "param_strictness", "pass": true},
+				map[string]any{"name": "sse_wire", "pass": true},
+				map[string]any{"name": "system_fingerprint", "pass": false, "soft": true},
+				map[string]any{"name": "native_search", "pass": false, "soft": true},
+			},
+		},
+	}
+	full := buildTotal(base, "deepseek-v4-pro")
+	if full.Score != 100 {
+		t.Fatalf("official deepseek with soft-only misses must score 100, got %d %+v", full.Score, full.Parts)
+	}
+	part, ok := findPart(full.Parts, "deepseek_official")
+	if !ok || !part.Applicable || part.Points != 5 || part.MaxPoints != 5 || part.Contribution != part.Coefficient {
+		t.Fatalf("unexpected deepseek_official part: %+v", part)
+	}
+
+	// Soft-landing HTTP 200 on invalid params zeroes the entire section even if other checks pass.
+	softland := base
+	softland.DeepSeekOfficial = map[string]any{
+		"status":            "unofficial",
+		"softland_detected": true,
+		"checks": []any{
+			map[string]any{"name": "logprobs", "pass": true},
+			map[string]any{"name": "param_strictness", "pass": false},
+		},
+	}
+	penalized := buildTotal(softland, "deepseek-v4-pro")
+	p2, ok := findPart(penalized.Parts, "deepseek_official")
+	if !ok || p2.Points != 0 || p2.Contribution != 0 {
+		t.Fatalf("softland should zero deepseek_official part: %+v", p2)
+	}
+
+	// Non-DeepSeek models must never receive deepseek_official part.
+	for _, p := range buildTotal(base, "claude-sonnet-5").Parts {
+		if p.Key == "deepseek_official" {
+			t.Fatalf("deepseek_official applied to non-deepseek model: %+v", p)
+		}
+	}
+}

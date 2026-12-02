@@ -6,6 +6,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/cacheforce"
 	"github.com/kiss-kedaya/chanshui/internal/capability"
 	"github.com/kiss-kedaya/chanshui/internal/claudecheck"
+	"github.com/kiss-kedaya/chanshui/internal/deepseekcheck"
 	"github.com/kiss-kedaya/chanshui/internal/fingerprint"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
 
@@ -52,6 +53,39 @@ type thinkAdapter struct {
 
 type cacheForceAdapter struct {
 	g gateway.Client
+}
+
+type deepseekAdapter struct {
+	g gateway.Client
+}
+
+func (a deepseekAdapter) PostChatRaw(ctx context.Context, path string, body map[string]any, timeoutSeconds int) (deepseekcheck.RawResponse, error) {
+	raw, e := a.g.PostChatRaw(ctx, path, body, timeoutSeconds)
+	if e != nil {
+		return deepseekcheck.RawResponse{}, e
+	}
+	return deepseekcheck.RawResponse{
+		Status:      raw.Status,
+		ContentType: raw.ContentType,
+		Body:        raw.Body,
+		SSEData:     raw.SSEData,
+		Ms:          raw.Ms,
+		Err:         raw.Err,
+	}, nil
+}
+
+func extractCapabilityToolID(res capability.Result) string {
+	switch ev := res.Evidence.(type) {
+	case []gateway.ToolCall:
+		if len(ev) > 0 {
+			return strings.TrimSpace(ev[0].ID)
+		}
+	case map[string]any:
+		if calls, ok := ev["calls"].([]gateway.ToolCall); ok && len(calls) > 0 {
+			return strings.TrimSpace(calls[0].ID)
+		}
+	}
+	return ""
 }
 
 func (a cacheForceAdapter) PostMessagesRaw(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (cacheforce.Result, error) {
@@ -405,6 +439,8 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 				t.Verdict.Fingerprint = result
 			case "thinking":
 				t.Verdict.Thinking = result
+			case "deepseek_official":
+				t.Verdict.DeepSeekOfficial = result
 			case "vision":
 				t.Verdict.Vision = result
 			}
@@ -457,13 +493,69 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			return v, nil
 		})
 	}
-	job("tools", func() (any, error) { return capability.Tools(ctx, g, q.Model, q.Timeout) })
-	job("web", func() (any, error) {
-		if integrity.ModelFamily(q.Model) == "deepseek" {
-			return capability.DeepSeekSearch(ctx, g, q.Timeout)
-		}
-		return capability.Web(ctx, g, q.Model, q.Timeout)
-	})
+	var (
+		dsMu           sync.Mutex
+		dsToolCallID   string
+		dsSearchPassed *bool
+		dsSearchDetail string
+	)
+	toolsDone := make(chan struct{})
+	webDone := make(chan struct{})
+	if selected != nil && !selected["tools"] {
+		close(toolsDone)
+	} else {
+		job("tools", func() (any, error) {
+			defer close(toolsDone)
+			res, err := capability.Tools(ctx, g, q.Model, q.Timeout)
+			if id := extractCapabilityToolID(res); id != "" {
+				dsMu.Lock()
+				dsToolCallID = id
+				dsMu.Unlock()
+			}
+			return res, err
+		})
+	}
+	if selected != nil && !selected["web"] {
+		close(webDone)
+	} else {
+		job("web", func() (any, error) {
+			defer close(webDone)
+			if integrity.ModelFamily(q.Model) == "deepseek" {
+				res, err := capability.DeepSeekSearch(ctx, g, q.Timeout)
+				if res.Status == "pass" || res.Status == "fail" || res.Status == "unsupported" {
+					p := res.Pass != nil && *res.Pass
+					dsMu.Lock()
+					dsSearchPassed = &p
+					dsSearchDetail = res.Reason
+					dsMu.Unlock()
+				}
+				return res, err
+			}
+			return capability.Web(ctx, g, q.Model, q.Timeout)
+		})
+	}
+	if gateway.IsDeepSeek(q.Model) {
+		job("deepseek_official", func() (any, error) {
+			select {
+			case <-toolsDone:
+			case <-ctx.Done():
+				return map[string]string{"error": ctx.Err().Error()}, ctx.Err()
+			}
+			select {
+			case <-webDone:
+			case <-ctx.Done():
+				return map[string]string{"error": ctx.Err().Error()}, ctx.Err()
+			}
+			dsMu.Lock()
+			opts := deepseekcheck.Options{
+				ToolCallID:   dsToolCallID,
+				SearchPassed: dsSearchPassed,
+				SearchDetail: dsSearchDetail,
+			}
+			dsMu.Unlock()
+			return deepseekcheck.Run(ctx, deepseekAdapter{g}, q.Model, opts, q.Timeout), nil
+		})
+	}
 	job("knowledge", func() (any, error) {
 		v, e := knowledge.Check(ctx, g, q.Model, q.Timeout)
 		if e != nil {
@@ -830,6 +922,12 @@ func (s *Server) shortCircuitBlocked(t *Task, q Request, selected map[string]boo
 		t.Verdict.Thinking = map[string]any{
 			"pass": false, "score": 0, "max_score": 12, "signature_present": false,
 			"think_len": 0, "sig_len": 0, "reason": note,
+		}
+	}
+	if gateway.IsDeepSeek(q.Model) && want("deepseek_official") {
+		t.Verdict.DeepSeekOfficial = map[string]any{
+			"status": "unofficial", "official": false, "passed": 0, "total": 0,
+			"hard_passed": 0, "hard_total": 0, "reason": note, "checks": []any{},
 		}
 	}
 	t.Verdict.AntiCheat = ac
@@ -1694,7 +1792,9 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 		{Key: "thinking", Label: "思维链回传", Applicable: thinkApply, Known: thinkKnown, Points: thinkPoints, MaxPoints: thinkMax},
 		{Key: "cache", Label: "缓存读写", Applicable: cacheApply, Known: cacheKnown, Points: cachePoints, MaxPoints: 1},
 	}
-	return integrity.Compose(append(parts, claudeChannelParts(v, model, want("thinking"))...))
+	parts = append(parts, claudeChannelParts(v, model, want("thinking"))...)
+	parts = append(parts, deepseekChannelParts(v, model, selected)...)
+	return integrity.Compose(parts)
 }
 
 func boolPart(v any) (int, bool) {

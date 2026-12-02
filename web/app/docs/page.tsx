@@ -32,7 +32,7 @@ const PRESETS: { id: PresetId; label: string; sections: "all" | string[] }[] = [
   { id: "iq_vision", label: "仅识图与推理", sections: ["iq", "vision"] },
 ];
 
-const SECTION_META: Record<string, { badge: "scored" | "unscored" | "claude"; desc: string }> = {
+const SECTION_META: Record<string, { badge: "scored" | "unscored" | "claude" | "deepseek"; desc: string }> = {
   fingerprint: { badge: "scored", desc: "数字或行为基线比对，99.9% 以上确认异型才扣分" },
   injection: { badge: "scored", desc: "估算隐藏系统提示词偏移（Claude 走缓存首写阈值）" },
   cache: { badge: "scored", desc: "6 轮串行验证前缀缓存命中率与衔接" },
@@ -41,6 +41,7 @@ const SECTION_META: Record<string, { badge: "scored" | "unscored" | "claude"; de
   knowledge: { badge: "unscored", desc: "客观事件阶梯探测知识时间边界，仅展示不计分" },
   token_inflation: { badge: "unscored", desc: "连续 3 轮（10–100 / 100–1000 / 1000–10000）对比输入输出计量，暂不计分" },
   thinking: { badge: "claude", desc: "审计思考摘要、签名真伪、篡改拒绝与协议严格性" },
+  deepseek_official: { badge: "deepseek", desc: "核验 Logprobs 透传、原生缓存计费字段、call_00_ 工具 ID、非法参数严格性与 SSE 帧，鉴别官方原厂 Key" },
   iq: { badge: "scored", desc: "9 道随机编码防背题精确求解推理题" },
   vision: { badge: "scored", desc: "动态 K 线图表识图与收盘个位求和双维度评分" },
 };
@@ -445,6 +446,7 @@ export default function DocsPage() {
       ["knowledge", "知识截止日期"],
       ["token_inflation", "Token 膨胀检测"],
       ["thinking", "思维链回传"],
+      ["deepseek_official", "DeepSeek 原厂鉴定"],
       ["iq", "推理表现"],
       ["vision", "识图能力"],
     ],
@@ -658,13 +660,17 @@ export default function DocsPage() {
                     ? t("暂不计分")
                     : meta?.badge === "claude"
                       ? t("仅 Claude")
-                      : t("计分");
+                      : meta?.badge === "deepseek"
+                        ? t("仅 DeepSeek")
+                        : t("计分");
+                const badgeClass =
+                  meta?.badge === "deepseek" ? "is-claude" : "is-" + (meta?.badge || "scored");
                 return (
                   <li key={id}>
                     <div className="api-section-head">
                       <code>{id}</code>
                       <span>{t(label)}</span>
-                      <em className={"api-section-badge is-pill is-" + (meta?.badge || "scored")}>{badgeLabel}</em>
+                      <em className={"api-section-badge is-pill " + badgeClass}>{badgeLabel}</em>
                     </div>
                     {meta?.desc ? <p className="api-section-desc">{t(meta.desc)}</p> : null}
                   </li>

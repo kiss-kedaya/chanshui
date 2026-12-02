@@ -241,6 +241,31 @@ export interface UsageSummary {
   total_tokens: number;
   requests: number;
 }
+export interface DeepSeekOfficialCheck {
+  name: string;
+  title: string;
+  status?: number;
+  pass: boolean;
+  skipped?: boolean;
+  soft?: boolean;
+  detail?: string;
+}
+export interface DeepSeekOfficialVerdict {
+  status: "official" | "suspicious" | "unofficial" | "unknown" | string;
+  official: boolean | null;
+  passed: number;
+  total: number;
+  hard_passed: number;
+  hard_total: number;
+  softland_detected?: boolean;
+  system_fingerprint?: string;
+  expected_fingerprint?: string;
+  tool_call_id?: string;
+  reason: string;
+  note?: string;
+  checks: DeepSeekOfficialCheck[];
+  error?: string;
+}
 export interface DetectVerdict {
   timing?: { started_at: string; finished_at?: string; total_ms: number; last_run_ms: number; runs: number };
   usage?: UsageSummary | null;
@@ -248,6 +273,7 @@ export interface DetectVerdict {
   sections?: string[];
   tools?: CapabilityResult | null;
   web?: CapabilityResult | null;
+  deepseek_official?: DeepSeekOfficialVerdict | null;
   knowledge?: KnowledgeVerdict | null;
   token_inflation?: TokenInflationVerdict | null;
   vision?: VisionVerdict | null;

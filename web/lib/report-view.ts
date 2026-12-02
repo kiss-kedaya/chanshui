@@ -348,6 +348,22 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
 
   if (v.tools && !v.tools.error && v.tools.pass === false) add("warn", "工具调用没通过");
   if (v.cache && !v.cache.error && v.cache.pass === false) add("warn", "缓存读写没有衔接");
+  const dso = v.deepseek_official;
+  if (dso && !dso.error) {
+    if (dso.softland_detected) {
+      add("bad", "检测到非法参数 HTTP 200 软着陆伪装，确认为非官方 DeepSeek 渠道");
+    } else if (dso.status === "unofficial") {
+      add("bad", "DeepSeek 原厂鉴定未通过（核心 {a}/{b}），判定为非官方渠道", {
+        a: dso.hard_passed,
+        b: dso.hard_total,
+      });
+    } else if (dso.status === "suspicious") {
+      add("warn", "DeepSeek 原厂鉴定存在异常（核心 {a}/{b}），疑似代理改写或非官方通道", {
+        a: dso.hard_passed,
+        b: dso.hard_total,
+      });
+    }
+  }
   const ti = v.token_inflation;
   if (ti && !ti.error && ti.status === "inflated") {
     const fmt = (n: number | null | undefined) =>
@@ -371,6 +387,7 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
     cache: !!v.cache?.error,
     deep: !!v.claude_deep?.error,
     forcecache: !!v.force_cache?.error,
+    deepseek_official: !!v.deepseek_official?.error,
     iq: questions.length > 0 && questions.filter((q) => q.error).length * 2 > questions.length,
   };
   if (iq && typeof iq.score === "number" && iq.score <= 60 && !errored.iq) {
@@ -469,6 +486,57 @@ export function channelChips(v: DetectVerdict): Chip[] {
     if (force.forced === true) push("force", "强制缓存", "强制", "no");
     else if (force.forced === false) push("force", "强制缓存", "透传", "ok");
     else push("force", "强制缓存", "不定", "unsure");
+  }
+  return out;
+}
+
+export function deepseekChannelChips(v: DetectVerdict): Chip[] {
+  const dso = v.deepseek_official;
+  if (!dso || dso.error) return [];
+  const checks = new Map((dso.checks ?? []).map((c) => [c.name, c] as const));
+  const out: Chip[] = [];
+  const push = (key: string, label: string, value: string, state: ChipState) => out.push({ key, label, value, state });
+
+  if (dso.status === "official") push("origin", "原厂鉴定", "原厂官方", "ok");
+  else if (dso.status === "unofficial") push("origin", "原厂鉴定", "非官方", "no");
+  else if (dso.status === "suspicious") push("origin", "原厂鉴定", "疑似改写", "warn");
+  else push("origin", "原厂鉴定", "不定", "unsure");
+
+  const lp = checks.get("logprobs");
+  if (lp) {
+    if (lp.skipped) push("logprobs", "Logprobs", "不定", "unsure");
+    else push("logprobs", "Logprobs", lp.pass ? "透传" : "缺失", lp.pass ? "ok" : "no");
+  }
+
+  const uc = checks.get("usage_cache_fields");
+  if (uc) {
+    if (uc.skipped) push("cache_fields", "缓存字段", "不定", "unsure");
+    else push("cache_fields", "缓存字段", uc.pass ? "原生" : "缺失", uc.pass ? "ok" : "no");
+  }
+
+  const tid = checks.get("tool_call_id");
+  if (tid) {
+    if (tid.skipped) push("tool_id", "工具 ID", "不定", "unsure");
+    else push("tool_id", "工具 ID", tid.pass ? "call_00" : "异构", tid.pass ? "ok" : "no");
+  }
+
+  const ps = checks.get("param_strictness");
+  if (ps) {
+    if (ps.skipped) push("strict", "参数校验", "不定", "unsure");
+    else if (dso.softland_detected) push("strict", "参数校验", "200 软着陆", "no");
+    else push("strict", "参数校验", ps.pass ? "严格" : "异常", ps.pass ? "ok" : "no");
+  }
+
+  const sse = checks.get("sse_wire");
+  if (sse) {
+    if (sse.skipped) push("sse", "SSE 帧", "不定", "unsure");
+    else push("sse", "SSE 帧", sse.pass ? "原生" : "重打包", sse.pass ? "ok" : "no");
+  }
+
+  const ns = checks.get("native_search");
+  if (ns) {
+    if (ns.skipped) push("search", "原生搜索", "不定", "unsure");
+    else push("search", "原生搜索", ns.pass ? "支持" : "无", ns.pass ? "ok" : "info");
   }
   return out;
 }

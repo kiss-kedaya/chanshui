@@ -277,3 +277,111 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 		}
 	}
 }
+
+// ChatRawResult holds the unparsed response payload and SSE frames for
+// OpenAI-compatible protocol audits such as DeepSeek official channel verification.
+type ChatRawResult struct {
+	Status      int
+	ContentType string
+	Body        []byte
+	SSEData     []string
+	Ms          int64
+	Err         string
+}
+
+// PostChatRaw sends a raw JSON body to an OpenAI-compatible path (defaulting to
+// /chat/completions) while keeping raw wire bytes, SSE data lines, and usage
+// tracking intact.
+func (c *Client) PostChatRaw(ctx context.Context, path string, body map[string]any, timeoutSeconds int) (ChatRawResult, error) {
+	var out ChatRawResult
+	if path == "" {
+		path = "/chat/completions"
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return out, err
+	}
+	callCtx := ctx
+	if timeoutSeconds > 0 {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSeconds)*time.Second)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, apiBase(c.BaseURL)+path, bytes.NewReader(raw))
+	if err != nil {
+		return out, err
+	}
+	if c.Key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Key)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", c.ua())
+	start := time.Now()
+	resp, err := c.http().Do(req)
+	if err != nil {
+		out.Ms = time.Since(start).Milliseconds()
+		return out, fmt.Errorf("%s", Redact(err.Error()))
+	}
+	defer resp.Body.Close()
+	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	out.Ms = time.Since(start).Milliseconds()
+	out.Status = resp.StatusCode
+	out.ContentType = resp.Header.Get("Content-Type")
+	out.Body = payload
+
+	// Record token usage so total audit consumption stays accurate.
+	if out.Status == http.StatusOK && (wantsStream(body) || strings.Contains(strings.ToLower(out.ContentType), "text/event-stream")) {
+		var m Metrics
+		for _, line := range strings.Split(string(payload), "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if data == "" {
+				continue
+			}
+			out.SSEData = append(out.SSEData, data)
+			if data == "[DONE]" {
+				continue
+			}
+			var chunk struct {
+				Usage map[string]json.RawMessage `json:"usage"`
+			}
+			if json.Unmarshal([]byte(data), &chunk) == nil && len(chunk.Usage) > 0 {
+				compatibleUsage(chunk.Usage, &m)
+			}
+		}
+		if m.UsagePresent || m.OutputTokens > 0 {
+			c.recordUsage(m.InputTokens, m.OutputTokens, m.CacheRead, m.CacheCreation5m+m.CacheCreation1h)
+		} else {
+			c.recordUsage(0, 0, 0, 0)
+		}
+		return out, nil
+	}
+	if out.Status == http.StatusOK && path == "/chat/completions" {
+		var parsed struct {
+			Usage map[string]json.RawMessage `json:"usage"`
+		}
+		if json.Unmarshal(payload, &parsed) == nil && len(parsed.Usage) > 0 {
+			var m Metrics
+			compatibleUsage(parsed.Usage, &m)
+			c.recordUsage(m.InputTokens, m.OutputTokens, m.CacheRead, m.CacheCreation5m+m.CacheCreation1h)
+			return out, nil
+		}
+	}
+	c.recordUsage(0, 0, 0, 0)
+	if out.Status != http.StatusOK {
+		var apiErr struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(payload, &apiErr) == nil && strings.TrimSpace(apiErr.Error.Message) != "" {
+			out.Err = strings.TrimSpace(apiErr.Error.Message)
+		} else {
+			out.Err = fmt.Sprintf("HTTP %d", out.Status)
+		}
+	}
+	return out, nil
+}

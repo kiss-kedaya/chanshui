@@ -90,28 +90,29 @@ type Probe struct {
 	Error  string `json:"error,omitempty"`
 }
 type Verdict struct {
-	Timing         *Timing                `json:"timing,omitempty"`
-	Usage          *gateway.UsageSnapshot `json:"usage,omitempty"`
-	Protocol       string                 `json:"protocol,omitempty"`
-	Sections       []string               `json:"sections,omitempty"`
-	Tools          any                    `json:"tools"`
-	Web            any                    `json:"web"`
-	ScoringVersion string                 `json:"scoring_version"`
-	Injection      any                    `json:"injection"`
-	Hidden         any                    `json:"hidden"`
-	Fingerprint    any                    `json:"fingerprint"`
-	Thinking       any                    `json:"thinking"`
-	ClaudeDeep     any                    `json:"claude_deep,omitempty"`
-	ForceCache     any                    `json:"force_cache,omitempty"`
-	Vision         any                    `json:"vision"`
-	Conversation   any                    `json:"conversation,omitempty"`
-	Cache          any                    `json:"cache"`
-	Knowledge      any                    `json:"knowledge"`
-	TokenInflation any                    `json:"token_inflation,omitempty"`
-	Integrity      any                    `json:"integrity"`
-	AntiCheat      any                    `json:"anticheat,omitempty"`
-	Total          any                    `json:"total,omitempty"`
-	IQ             any                    `json:"iq"`
+	Timing           *Timing                `json:"timing,omitempty"`
+	Usage            *gateway.UsageSnapshot `json:"usage,omitempty"`
+	Protocol         string                 `json:"protocol,omitempty"`
+	Sections         []string               `json:"sections,omitempty"`
+	Tools            any                    `json:"tools"`
+	Web              any                    `json:"web"`
+	ScoringVersion   string                 `json:"scoring_version"`
+	Injection        any                    `json:"injection"`
+	Hidden           any                    `json:"hidden"`
+	Fingerprint      any                    `json:"fingerprint"`
+	Thinking         any                    `json:"thinking"`
+	ClaudeDeep       any                    `json:"claude_deep,omitempty"`
+	ForceCache       any                    `json:"force_cache,omitempty"`
+	DeepSeekOfficial any                    `json:"deepseek_official,omitempty"`
+	Vision           any                    `json:"vision"`
+	Conversation     any                    `json:"conversation,omitempty"`
+	Cache            any                    `json:"cache"`
+	Knowledge        any                    `json:"knowledge"`
+	TokenInflation   any                    `json:"token_inflation,omitempty"`
+	Integrity        any                    `json:"integrity"`
+	AntiCheat        any                    `json:"anticheat,omitempty"`
+	Total            any                    `json:"total,omitempty"`
+	IQ               any                    `json:"iq"`
 }
 type Task struct {
 	ID           string  `json:"id"`
@@ -407,6 +408,9 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 			if q.ForceCache {
 				t.Probes = append(t.Probes, Probe{ID: "cache_force", Name: "强制缓存检测", Status: "queued"})
 			}
+		}
+		if gateway.IsDeepSeek(q.Model) {
+			t.Probes = append(t.Probes, Probe{ID: "deepseek_official", Name: "DeepSeek 原厂鉴定", Status: "queued"})
 		}
 		for _, item := range t.questions {
 			if item.ID == "vision" {

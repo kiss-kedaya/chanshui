@@ -142,3 +142,15 @@ func TestBuildTotalSelectedSectionOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicAuditDeepSeekOfficialSectionGating(t *testing.T) {
+	s, up, _, _ := testSetup(t)
+	denied := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"gpt-5.4","timeout":10,"sections":["deepseek_official"]}`, "203.0.113.30:1")
+	if denied.Code != 400 {
+		t.Fatalf("deepseek_official-only non-deepseek %d %s", denied.Code, denied.Body.String())
+	}
+	okDS := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"deepseek-v4-pro","timeout":10,"sections":["deepseek_official"]}`, "203.0.113.31:1")
+	if okDS.Code != 202 {
+		t.Fatalf("deepseek_official on deepseek model %d %s", okDS.Code, okDS.Body.String())
+	}
+}

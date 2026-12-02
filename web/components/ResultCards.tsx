@@ -410,6 +410,8 @@ export default function ResultCards({
   const vision = v.vision;
   const integrity = v.integrity;
   const claude = (model || "").toLowerCase().startsWith("claude-");
+  const deepseek = (model || "").toLowerCase().includes("deepseek");
+  const dso = v.deepseek_official;
   const cache = v.cache;
   const conversationCache = Boolean(v.conversation && cache?.samples?.length);
   const cacheSamples = cache?.samples ?? [];
@@ -477,6 +479,9 @@ export default function ResultCards({
   const showThinking = claude && (wantSection("thinking") || Boolean(t));
   const showStrictness = claude && strictChecks.length > 0;
   const showClaudeDeep = claude && Boolean(v.claude_deep);
+  const showDeepSeekOfficial =
+    Boolean(dso) ||
+    (deepseek && (!sectionSet || sectionSet.has("deepseek_official")) && loading);
   const hasInflationProbe = Boolean(probes?.some((p) => p.id === "token_inflation"));
   const showTokenInflation =
     Boolean(inflation) ||
@@ -490,6 +495,7 @@ export default function ResultCards({
     showThinking ||
     showStrictness ||
     showClaudeDeep ||
+    showDeepSeekOfficial ||
     showTokenInflation;
   const showIQ = wantSection("iq") || Boolean(q);
   const showVision = Boolean(vision) || (wantSection("vision") && loading);
@@ -982,6 +988,117 @@ export default function ResultCards({
             />
           )}
           {v.claude_deep.error ? <ErrorFold text={v.claude_deep.error} /> : null}
+        </section>
+      )}
+      {showDeepSeekOfficial && (
+        <section className="result-card">
+          <div className="rc-head">
+            <CardTitle
+              title="DeepSeek 原厂鉴定"
+              label="DeepSeek 原厂鉴定说明"
+              text={
+                dso?.note
+                  ? tr(dso.note)
+                  : tr("通过 Logprobs 透传、官方缓存计费字段、工具调用 ID 规范、非法参数严格性与 SSE 原生帧，鉴别是否为 DeepSeek 官方原厂 API Key。")
+              }
+            />
+            <span className="rc-score">
+              <ScoreShare verdict={scored} part="deepseek_official" />
+            </span>
+          </div>
+          {!dso ? (
+            <ResultSkeleton label={loading ? tr("原厂通道鉴定中…") : tr("暂无结果")} />
+          ) : dso.error && !(dso.checks?.length) ? (
+            <ErrorFold text={dso.error} />
+          ) : (
+            (() => {
+              const statusMeta =
+                dso.status === "official"
+                  ? { label: "原厂官方 API", cls: "good" }
+                  : dso.status === "unofficial"
+                    ? { label: "非官方渠道", cls: "bad" }
+                    : dso.status === "suspicious"
+                      ? { label: "疑似非官方", cls: "warn" }
+                      : { label: "证据不足", cls: "muted" };
+              const fpShort = dso.system_fingerprint
+                ? dso.system_fingerprint.length > 14
+                  ? dso.system_fingerprint.slice(0, 12) + "…"
+                  : dso.system_fingerprint
+                : "";
+              const tidShort = dso.tool_call_id
+                ? dso.tool_call_id.length > 18
+                  ? dso.tool_call_id.slice(0, 16) + "…"
+                  : dso.tool_call_id
+                : "";
+              return (
+                <>
+                  <div className="metric-line">
+                    <strong className={statusMeta.cls}>{tr(statusMeta.label)}</strong>
+                    {dso.hard_total > 0 && (
+                      <>
+                        <span>{tr("核心校验")}</span>
+                        <b className={"score-chip" + (dso.hard_passed === 0 || dso.softland_detected ? " is-zero" : "")}>
+                          {dso.hard_passed} / {dso.hard_total}
+                        </b>
+                      </>
+                    )}
+                  </div>
+                  {(fpShort || tidShort) && (
+                    <div className="mini-stats">
+                      {fpShort && (
+                        <span title={dso.system_fingerprint}>
+                          {tr("系统指纹")} <b>{fpShort}</b>
+                        </span>
+                      )}
+                      {tidShort && (
+                        <span title={dso.tool_call_id}>
+                          {tr("工具 ID")} <b>{tidShort}</b>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <div className="check-list">
+                    {(dso.checks ?? []).map((c) => {
+                      const stateCls = c.skipped
+                        ? "skip"
+                        : c.pass
+                          ? "ok"
+                          : c.soft
+                            ? "skip"
+                            : "no";
+                      const stateLabel = c.skipped
+                        ? tr("跳过")
+                        : c.pass
+                          ? tr("通过")
+                          : c.soft
+                            ? tr("参考")
+                            : tr("未通过");
+                      return (
+                        <span key={c.name} className="check-item" title={c.detail ? translateError(c.detail, tr) : ""}>
+                          <i>{tr(c.title || c.name)}</i>
+                          <b className={stateCls}>{stateLabel}</b>
+                        </span>
+                      );
+                    })}
+                  </div>
+                  {dso.reason ? <p className="muted">{tr(dso.reason)}</p> : null}
+                  {(dso.checks ?? []).some((c) => Boolean(c.detail)) && (
+                    <Details
+                      label={tr("查看原厂鉴定明细")}
+                      value={(dso.checks ?? [])
+                        .filter((c) => Boolean(c.detail))
+                        .map((c) => {
+                          const tag = c.skipped ? tr("跳过") : c.pass ? tr("通过") : c.soft ? tr("参考") : tr("未通过");
+                          return `${tr(c.title || c.name)} [${tag}]: ${translateError(c.detail || "", tr)}`;
+                        })
+                        .join("\n")}
+                    />
+                  )}
+                  {dso.error ? <ErrorFold text={dso.error} compact /> : null}
+                </>
+              );
+            })()
+          )}
         </section>
       )}
       {showTokenInflation && (

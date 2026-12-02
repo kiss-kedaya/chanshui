@@ -429,3 +429,62 @@ test("legacy DeepSeek prompt_cache_miss reports recover two-point fit instead of
   assert.equal(pureRead.reliable, false);
   assert.equal(pureRead.score, null);
 });
+
+test("DeepSeek official channel chips and verdict findings flag unofficial softland channels", () => {
+  const dsChips = (...args) => plain(scope.exports.deepseekChannelChips(...args));
+  const unofficial = {
+    status: "unofficial",
+    official: false,
+    passed: 0,
+    total: 7,
+    hard_passed: 0,
+    hard_total: 5,
+    softland_detected: true,
+    system_fingerprint: "b4c47456e81da881a4ebf6d959d5e748",
+    tool_call_id: "call_7b243a4b24a74456aebedf44",
+    reason: "检测到非法参数 HTTP 200 软着陆伪装",
+    checks: [
+      { name: "logprobs", title: "Logprobs 透传", pass: false },
+      { name: "usage_cache_fields", title: "原生缓存计费字段", pass: false },
+      { name: "tool_call_id", title: "工具调用 ID 规范", pass: false },
+      { name: "param_strictness", title: "非法参数校验", pass: false },
+      { name: "sse_wire", title: "SSE 原生流式帧", pass: false },
+      { name: "native_search", title: "原生搜索端点", pass: false, soft: true },
+    ],
+  };
+  const v = clean({ deepseek_official: unofficial });
+  const r = reportVerdict(v, "match");
+  assert.equal(r.level, "caution");
+  assert.equal(r.findings[0].tone, "bad");
+  assert.equal(r.findings[0].text, "检测到非法参数 HTTP 200 软着陆伪装，确认为非官方 DeepSeek 渠道");
+
+  const chips = dsChips(v);
+  assert.equal(chip(chips, "origin").value, "非官方");
+  assert.equal(chip(chips, "origin").state, "no");
+  assert.equal(chip(chips, "strict").value, "200 软着陆");
+  assert.equal(chip(chips, "tool_id").value, "异构");
+
+  const officialChips = dsChips({
+    deepseek_official: {
+      status: "official",
+      official: true,
+      passed: 7,
+      total: 7,
+      hard_passed: 6,
+      hard_total: 6,
+      reason: "核心原厂校验 6/6 全通过",
+      checks: [
+        { name: "logprobs", title: "Logprobs 透传", pass: true },
+        { name: "usage_cache_fields", title: "原生缓存计费字段", pass: true },
+        { name: "tool_call_id", title: "工具调用 ID 规范", pass: true },
+        { name: "param_strictness", title: "非法参数校验", pass: true },
+        { name: "sse_wire", title: "SSE 原生流式帧", pass: true },
+        { name: "native_search", title: "原生搜索端点", pass: true, soft: true },
+      ],
+    },
+  });
+  assert.equal(chip(officialChips, "origin").value, "原厂官方");
+  assert.equal(chip(officialChips, "origin").state, "ok");
+  assert.equal(chip(officialChips, "strict").value, "严格");
+  assert.equal(chip(officialChips, "tool_id").value, "call_00");
+});
