@@ -285,6 +285,7 @@ func (s *Server) publicGet(w http.ResponseWriter, r *http.Request) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.refreshUsageLocked()
 	if t.ExpiresAt <= time.Now().Unix() {
 		reply(w, 410, map[string]string{"error": "检测已超过24小时有效期"})
 		return
@@ -445,6 +446,7 @@ func publicOpenAPI() map[string]any {
 													"vision":          map[string]any{"type": "object"},
 													"anticheat":       map[string]any{"type": "object"},
 													"timing":          map[string]any{"type": "object"},
+													"usage":           map[string]any{"type": "object"},
 												},
 											},
 										},

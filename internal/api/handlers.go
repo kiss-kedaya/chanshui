@@ -90,49 +90,52 @@ type Probe struct {
 	Error  string `json:"error,omitempty"`
 }
 type Verdict struct {
-	Timing         *Timing  `json:"timing,omitempty"`
-	Protocol       string   `json:"protocol,omitempty"`
-	Sections       []string `json:"sections,omitempty"`
-	Tools          any      `json:"tools"`
-	Web            any     `json:"web"`
-	ScoringVersion string  `json:"scoring_version"`
-	Injection      any     `json:"injection"`
-	Hidden         any     `json:"hidden"`
-	Fingerprint    any     `json:"fingerprint"`
-	Thinking       any     `json:"thinking"`
-	ClaudeDeep     any     `json:"claude_deep,omitempty"`
-	ForceCache     any     `json:"force_cache,omitempty"`
-	Vision         any     `json:"vision"`
-	Conversation   any     `json:"conversation,omitempty"`
-	Cache          any     `json:"cache"`
-	Knowledge      any     `json:"knowledge"`
-	TokenInflation any     `json:"token_inflation,omitempty"`
-	Integrity      any     `json:"integrity"`
-	AntiCheat      any     `json:"anticheat,omitempty"`
-	Total          any     `json:"total,omitempty"`
-	IQ             any     `json:"iq"`
+	Timing         *Timing                `json:"timing,omitempty"`
+	Usage          *gateway.UsageSnapshot `json:"usage,omitempty"`
+	Protocol       string                 `json:"protocol,omitempty"`
+	Sections       []string               `json:"sections,omitempty"`
+	Tools          any                    `json:"tools"`
+	Web            any                    `json:"web"`
+	ScoringVersion string                 `json:"scoring_version"`
+	Injection      any                    `json:"injection"`
+	Hidden         any                    `json:"hidden"`
+	Fingerprint    any                    `json:"fingerprint"`
+	Thinking       any                    `json:"thinking"`
+	ClaudeDeep     any                    `json:"claude_deep,omitempty"`
+	ForceCache     any                    `json:"force_cache,omitempty"`
+	Vision         any                    `json:"vision"`
+	Conversation   any                    `json:"conversation,omitempty"`
+	Cache          any                    `json:"cache"`
+	Knowledge      any                    `json:"knowledge"`
+	TokenInflation any                    `json:"token_inflation,omitempty"`
+	Integrity      any                    `json:"integrity"`
+	AntiCheat      any                    `json:"anticheat,omitempty"`
+	Total          any                    `json:"total,omitempty"`
+	IQ             any                    `json:"iq"`
 }
 type Task struct {
-	ID          string  `json:"id"`
-	Status      string  `json:"status"`
-	BaseURL     string  `json:"-"`
-	Model       string  `json:"model"`
-	CreatedAt   string  `json:"created_at"`
-	Probes      []Probe `json:"probes"`
-	Verdict     Verdict `json:"verdict"`
-	ReportID    string  `json:"report_id,omitempty"`
-	HistoryID   int64   `json:"history_id,omitempty"`
-	Warning     string  `json:"warning,omitempty"`
-	ExpiresAt   int64   `json:"expires_at"`
-	Source      string  `json:"-"`
-	persistMu   sync.Mutex
-	controlHash string
-	visitorHash string
-	finished    time.Time
-	mu          sync.Mutex
-	cancel      context.CancelFunc
-	questions   []iq.Question
-	answers     map[string]QuestionResult
+	ID           string  `json:"id"`
+	Status       string  `json:"status"`
+	BaseURL      string  `json:"-"`
+	Model        string  `json:"model"`
+	CreatedAt    string  `json:"created_at"`
+	Probes       []Probe `json:"probes"`
+	Verdict      Verdict `json:"verdict"`
+	ReportID     string  `json:"report_id,omitempty"`
+	HistoryID    int64   `json:"history_id,omitempty"`
+	Warning      string  `json:"warning,omitempty"`
+	ExpiresAt    int64   `json:"expires_at"`
+	Source       string  `json:"-"`
+	persistMu    sync.Mutex
+	controlHash  string
+	visitorHash  string
+	finished     time.Time
+	mu           sync.Mutex
+	cancel       context.CancelFunc
+	questions    []iq.Question
+	answers      map[string]QuestionResult
+	baseUsage    gateway.UsageSnapshot
+	usageTracker *gateway.UsageTracker
 }
 type QuestionResult struct {
 	ID           string   `json:"id"`
@@ -460,6 +463,7 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.refreshUsageLocked()
 	if t.ExpiresAt <= time.Now().Unix() {
 		reply(w, 410, map[string]string{"error": "检测报告已超过24小时有效期"})
 		return
@@ -808,6 +812,7 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 	if t := s.find(id); t != nil && t.Source != "api" {
 		t.mu.Lock()
 		defer t.mu.Unlock()
+		t.refreshUsageLocked()
 		if t.ExpiresAt <= time.Now().Unix() {
 			reply(w, 410, map[string]string{"error": "报告已过期"})
 			return

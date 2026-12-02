@@ -171,6 +171,7 @@ type Client struct {
 	Key           string
 	HTTP          *http.Client
 	UA            string
+	Usage         *UsageTracker
 }
 
 func apiBase(raw string) string {
@@ -323,6 +324,9 @@ func (c *Client) callMessagesOnce(ctx context.Context, req CallRequest) (Metrics
 		Ms:  time.Since(start).Milliseconds(),
 		Via: "direct",
 	}
+	defer func() {
+		c.recordUsage(m.InputTokens, m.OutputTokens, m.CacheRead, m.CacheCreation5m+m.CacheCreation1h)
+	}()
 	m.CacheHeader = firstNonEmpty(httpResp.Header.Get("x-cache"), httpResp.Header.Get("cf-cache-status"))
 
 	readErr := func() error {

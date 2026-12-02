@@ -290,6 +290,25 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 	return out, nil
 }
 
+func (t *Task) refreshUsageLocked() {
+	if t.usageTracker == nil {
+		return
+	}
+	cur := t.usageTracker.Snapshot()
+	if cur.Requests == 0 && t.baseUsage.Requests == 0 {
+		return
+	}
+	merged := gateway.UsageSnapshot{
+		InputTokens:      t.baseUsage.InputTokens + cur.InputTokens,
+		OutputTokens:     t.baseUsage.OutputTokens + cur.OutputTokens,
+		CacheReadTokens:  t.baseUsage.CacheReadTokens + cur.CacheReadTokens,
+		CacheWriteTokens: t.baseUsage.CacheWriteTokens + cur.CacheWriteTokens,
+		TotalTokens:      t.baseUsage.TotalTokens + cur.TotalTokens,
+		Requests:         t.baseUsage.Requests + cur.Requests,
+	}
+	t.Verdict.Usage = &merged
+}
+
 func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[string]bool) {
 	defer t.cancel()
 	started := time.Now()
@@ -299,6 +318,12 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		previousMs, runs = t.Verdict.Timing.TotalMs, t.Verdict.Timing.Runs
 	}
 	t.Verdict.Timing = &Timing{StartedAt: started.UTC().Format(time.RFC3339Nano), TotalMs: previousMs, Runs: runs + 1}
+	if t.Verdict.Usage != nil {
+		t.baseUsage = *t.Verdict.Usage
+	} else {
+		t.baseUsage = gateway.UsageSnapshot{}
+	}
+	t.usageTracker = nil
 	t.mu.Unlock()
 
 	if entry, blocked := blacklist.MatchHost(q.BaseURL); blocked {
@@ -307,6 +332,12 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	}
 
 	g, clientErr := s.client(q)
+	if clientErr == nil {
+		g.Usage = &gateway.UsageTracker{}
+		t.mu.Lock()
+		t.usageTracker = g.Usage
+		t.mu.Unlock()
+	}
 	if clientErr == nil && (selected == nil || (t.Source != "api" && runs == 0 && len(t.Verdict.Sections) > 0)) {
 		// Full fresh runs and scoped web runs (e.g. iq_vision_only) run one tiny
 		// preflight check; retries and public API section calls skip it.
@@ -392,6 +423,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			if strings.HasPrefix(id, "Q") {
 				t.buildIQVerdict(false)
 			}
+			t.refreshUsageLocked()
 			t.mu.Unlock()
 			s.persist(t)
 		}()
@@ -633,6 +665,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	t.Verdict.Timing.FinishedAt = t.finished.UTC().Format(time.RFC3339Nano)
 	t.Verdict.Timing.LastRunMs = time.Since(started).Milliseconds()
 	t.Verdict.Timing.TotalMs = previousMs + t.Verdict.Timing.LastRunMs
+	t.refreshUsageLocked()
 	t.mu.Unlock()
 	s.persist(t)
 }

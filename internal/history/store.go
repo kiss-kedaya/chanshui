@@ -75,6 +75,7 @@ type Summary struct {
 	FingerprintCoefficient  int     `json:"-"`
 	AntiCheatDetected       bool    `json:"anticheat_detected,omitempty"`
 	AntiCheatFingerprint    bool    `json:"-"`
+	TotalTokens             *int    `json:"total_tokens,omitempty"`
 }
 
 // Open opens (or creates) the database at path and ensures the schema.
@@ -200,7 +201,8 @@ func (s *Store) ListBefore(limit int, before int64) ([]Summary, error) {
 		CASE WHEN EXISTS(
 			SELECT 1 FROM json_each(json_extract(verdict_json, '$.anticheat.penalized_parts'))
 			WHERE value = 'fingerprint'
-		) THEN 1 ELSE 0 END
+		) THEN 1 ELSE 0 END,
+		CAST(json_extract(verdict_json, '$.usage.total_tokens') AS INTEGER)
 		FROM detections WHERE expires_at > ?
 		AND COALESCE(total_score, iq_score, -1) != 0`
 	args := []any{time.Now().Unix()}
@@ -222,10 +224,10 @@ func (s *Store) ListBefore(limit int, before int64) ([]Summary, error) {
 		var family, top, basis sql.NullString
 		var prob sql.NullFloat64
 		var pass sql.NullBool
-		var score, total, contrib, coeff sql.NullInt64
+		var score, total, contrib, coeff, totalTokens sql.NullInt64
 		var acDetected, acFP int
 		if err := rows.Scan(&sum.ID, &sum.ReportID, &sum.Status, &sum.ExpiresAt, &sum.CreatedAt, &sum.BaseURL, &sum.Model,
-			&family, &pass, &score, &total, &top, &basis, &prob, &contrib, &coeff, &acDetected, &acFP); err != nil {
+			&family, &pass, &score, &total, &top, &basis, &prob, &contrib, &coeff, &acDetected, &acFP, &totalTokens); err != nil {
 			return nil, fmt.Errorf("history: scan: %w", err)
 		}
 		sum.AntiCheatDetected = acDetected != 0
@@ -242,6 +244,10 @@ func (s *Store) ListBefore(limit int, before int64) ([]Summary, error) {
 		if total.Valid {
 			v := int(total.Int64)
 			sum.TotalScore = &v
+		}
+		if totalTokens.Valid && totalTokens.Int64 > 0 {
+			v := int(totalTokens.Int64)
+			sum.TotalTokens = &v
 		}
 		sum.TopModel = top.String
 		sum.FingerprintBasis = basis.String

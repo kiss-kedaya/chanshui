@@ -68,6 +68,9 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 		return out, fmt.Errorf("%s", Redact(err.Error()))
 	}
 	defer resp.Body.Close()
+	defer func() {
+		c.recordUsage(out.InputTokens, out.OutputTokens, out.CacheRead, out.CacheCreation5m+out.CacheCreation1h)
+	}()
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	out.Status = resp.StatusCode
 	if out.Status == 200 && wantsStream(body) {
@@ -77,10 +80,11 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 	var parsed struct {
 		StopReason string `json:"stop_reason"`
 		Usage      struct {
-			InputTokens    int `json:"input_tokens"`
-			OutputTokens   int `json:"output_tokens"`
-			CacheReadInput int `json:"cache_read_input_tokens"`
-			CacheCreation  struct {
+			InputTokens        int `json:"input_tokens"`
+			OutputTokens       int `json:"output_tokens"`
+			CacheReadInput     int `json:"cache_read_input_tokens"`
+			CacheCreationInput int `json:"cache_creation_input_tokens"`
+			CacheCreation      struct {
 				Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
 				Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
 			} `json:"cache_creation"`
@@ -113,6 +117,9 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 		out.CacheRead = parsed.Usage.CacheReadInput
 		out.CacheCreation5m = parsed.Usage.CacheCreation.Ephemeral5m
 		out.CacheCreation1h = parsed.Usage.CacheCreation.Ephemeral1h
+		if parsed.Usage.CacheCreationInput > out.CacheCreation5m+out.CacheCreation1h {
+			out.CacheCreation5m = parsed.Usage.CacheCreationInput - out.CacheCreation1h
+		}
 		out.Err = strings.TrimSpace(parsed.Error.Message)
 		for _, block := range parsed.Content {
 			switch block.Type {
@@ -158,10 +165,11 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 }
 
 type rawUsage struct {
-	InputTokens    int `json:"input_tokens"`
-	OutputTokens   int `json:"output_tokens"`
-	CacheReadInput int `json:"cache_read_input_tokens"`
-	CacheCreation  struct {
+	InputTokens        int `json:"input_tokens"`
+	OutputTokens       int `json:"output_tokens"`
+	CacheReadInput     int `json:"cache_read_input_tokens"`
+	CacheCreationInput int `json:"cache_creation_input_tokens"`
+	CacheCreation      struct {
 		Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
 		Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
 	} `json:"cache_creation"`
@@ -190,6 +198,9 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 		}
 		if usage.CacheCreation.Ephemeral1h > 0 {
 			out.CacheCreation1h = usage.CacheCreation.Ephemeral1h
+		}
+		if usage.CacheCreationInput > out.CacheCreation5m+out.CacheCreation1h {
+			out.CacheCreation5m = usage.CacheCreationInput - out.CacheCreation1h
 		}
 	}
 	for _, line := range strings.Split(string(payload), "\n") {

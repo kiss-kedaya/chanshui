@@ -233,8 +233,17 @@ export interface TokenInflationVerdict {
   note?: string;
   error?: string;
 }
+export interface UsageSummary {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  total_tokens: number;
+  requests: number;
+}
 export interface DetectVerdict {
   timing?: { started_at: string; finished_at?: string; total_ms: number; last_run_ms: number; runs: number };
+  usage?: UsageSummary | null;
   protocol?: string;
   sections?: string[];
   tools?: CapabilityResult | null;
@@ -481,6 +490,7 @@ export interface HistorySummary {
   family: string | null;
   thinking_pass: boolean | null;
   anticheat_detected?: boolean;
+  total_tokens?: number | null;
 }
 const readSnapshots = new Map<string, { etag: string; data: unknown }>();
 let pageUnloading = false;

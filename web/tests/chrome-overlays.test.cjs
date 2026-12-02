@@ -120,14 +120,14 @@ test("ThemeMenu renders trigger and popover controls cleanly", () => {
   assert.match(source, /黑白灰/);
 });
 
-test("Feedback uses explicit type=button on close/done actions and includes Select", () => {
-  const Feedback = appRequire("@/components/Feedback").default;
+test("Feedback links directly to GitHub Issues in a new tab", () => {
+  const { default: Feedback, ISSUES_URL } = appRequire("@/components/Feedback");
   const html = renderToStaticMarkup(React.createElement(Feedback));
-  assert.match(html, /class="feedback-trigger"/);
-  assert.match(html, /class="feedback-dialog"/);
-  const source = fs.readFileSync(path.join(__dirname, "../components/Feedback.tsx"), "utf8");
-  assert.match(source, /<button type="button" className="btn-primary" onClick=\{close\}>/);
-  assert.match(source, /<Select/);
+  assert.equal(ISSUES_URL, "https://github.com/kiss-kedaya/chanshui/issues");
+  assert.match(html, /<a[^>]*href="https:\/\/github\.com\/kiss-kedaya\/chanshui\/issues"[^>]*class="feedback-trigger"/);
+  assert.match(html, /target="_blank"/);
+  assert.match(html, /rel="noopener noreferrer"/);
+  assert.doesNotMatch(html, /class="feedback-dialog"/);
 });
 
 test("Sidebar helpers handle pending badges, active report matching, and scroll cue", () => {

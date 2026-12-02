@@ -13,7 +13,8 @@ import ErrorFold from "@/components/ErrorFold";
 import ReportShare from "@/components/ReportShare";
 import ReportStage from "@/components/ReportStage";
 import Icon from "@/components/Icon";
-import { formatLocaleDate, useI18n } from "@/lib/i18n";
+import { formatLocaleDate, formatLocaleNumber, useI18n } from "@/lib/i18n";
+import { formatCompactTokens, formatTokenTotal } from "@/lib/token-usage";
 function ReportBoot() {
   const { t: tr } = useI18n();
   return (
@@ -37,7 +38,7 @@ function ReportBoot() {
 }
 
 function ReportIndex() {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, lang, locale } = useI18n();
   const [items, setItems] = useState<HistorySummary[] | null>(null);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
@@ -93,14 +94,26 @@ function ReportIndex() {
             <Link key={row.report_id} href={reportPath(row.report_id)} prefetch={false}>
               <b>{score == null ? "—" : score}</b>
               <span>{row.model}</span>
-              <time dateTime={row.created_at}>
-                {formatLocaleDate(row.created_at, locale, {
-                  month: "2-digit",
-                  day: "2-digit",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </time>
+              <div className="report-index-meta">
+                {row.total_tokens != null && row.total_tokens > 0 && (
+                  <em
+                    className="report-index-tokens"
+                    title={tr("本次实测消耗 {n} token", {
+                      n: formatLocaleNumber(row.total_tokens, locale),
+                    })}
+                  >
+                    {formatCompactTokens(row.total_tokens, lang)}
+                  </em>
+                )}
+                <time dateTime={row.created_at}>
+                  {formatLocaleDate(row.created_at, locale, {
+                    month: "2-digit",
+                    day: "2-digit",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </time>
+              </div>
             </Link>
           );
         })
@@ -110,7 +123,7 @@ function ReportIndex() {
 }
 
 function HistoryDetailInner() {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, lang, locale } = useI18n();
   const search = useSearchParams(),
     router = useRouter();
   const id = search.get("id") || "";
@@ -167,6 +180,7 @@ function HistoryDetailInner() {
     });
   }, [id, reload]);
   if (loadedID !== id) return <ReportBoot />;
+  const reportUsage = data?.verdict_json?.usage;
   return (
     <div className="page-shell history-page">
       <section className="hero-card">
@@ -211,7 +225,7 @@ function HistoryDetailInner() {
           <h1 className="hero-title">{tr("全站检测报告")}</h1>
         ) : null}
         {data && (
-          <p className="report-meta">
+          <div className="report-meta">
             <time dateTime={data.created_at}>
               {formatLocaleDate(data.created_at, locale, {
                 year: "numeric",
@@ -221,7 +235,21 @@ function HistoryDetailInner() {
                 minute: "2-digit",
               })}
             </time>
-          </p>
+            {reportUsage && reportUsage.total_tokens > 0 && (
+              <span
+                className="report-meta-usage"
+                title={tr("本次实测消耗 {n} token", {
+                  n: formatLocaleNumber(reportUsage.total_tokens, locale),
+                })}
+              >
+                <span>{tr("实测消耗")}</span>
+                <b>{formatTokenTotal(reportUsage.total_tokens, lang, locale)}</b>
+                {reportUsage.requests > 0 && (
+                  <small>{tr("{n} 次请求", { n: reportUsage.requests })}</small>
+                )}
+              </span>
+            )}
+          </div>
         )}
         {data && (
           <ReportShare

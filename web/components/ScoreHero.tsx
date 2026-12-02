@@ -6,7 +6,8 @@ import ResultSkeleton from "@/components/ResultSkeleton";
 import { DetectVerdict } from "@/lib/api";
 import { translateError } from "@/lib/error-i18n";
 import { channelChips, FingerprintState, reportVerdict } from "@/lib/report-view";
-import { useI18n } from "@/lib/i18n";
+import { formatLocaleNumber, useI18n } from "@/lib/i18n";
+import { formatTokenTotal } from "@/lib/token-usage";
 
 const HEADLINE = {
   ok: "未发现掺水迹象",
@@ -54,8 +55,9 @@ export default function ScoreHero({
   loading: boolean;
   progress?: { done: number; total: number };
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, lang, locale } = useI18n();
   const total = verdict.total;
+  const usage = verdict.usage;
   const result = reportVerdict(verdict, fp);
   if (!total || !result) {
     if (!loading) return null;
@@ -240,6 +242,41 @@ export default function ScoreHero({
             );
           })}
         </ul>
+      )}
+      {usage && usage.total_tokens > 0 && (
+        <div className="sh-usage" aria-label={tr("实测 token 消耗")}>
+          <span className="sh-usage-label">
+            {tr("实测消耗")}
+            <Hint
+              label={tr("实测消耗说明")}
+              text={tr("统计本次检测向上游发出的全部请求（含自动重试）返回的 token 之和；输入已扣除缓存读写，避免重复计算。")}
+            />
+          </span>
+          <strong className="sh-usage-total">
+            {formatTokenTotal(usage.total_tokens, lang, locale)}
+          </strong>
+          <div className="sh-usage-breakdown">
+            <span>
+              {tr("输入")} <b>{formatLocaleNumber(usage.input_tokens, locale)}</b>
+            </span>
+            <span>
+              {tr("输出")} <b>{formatLocaleNumber(usage.output_tokens, locale)}</b>
+            </span>
+            {usage.cache_read_tokens ? (
+              <span>
+                {tr("缓存读取")} <b>{formatLocaleNumber(usage.cache_read_tokens, locale)}</b>
+              </span>
+            ) : null}
+            {usage.cache_write_tokens ? (
+              <span>
+                {tr("缓存写入")} <b>{formatLocaleNumber(usage.cache_write_tokens, locale)}</b>
+              </span>
+            ) : null}
+            {usage.requests > 0 ? (
+              <span className="sh-usage-req">{tr("{n} 次请求", { n: usage.requests })}</span>
+            ) : null}
+          </div>
+        </div>
       )}
       {showClaudeChannel && (
         <div className="sh-channel">

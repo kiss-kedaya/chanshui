@@ -709,6 +709,24 @@ func (c *Client) strictPostPath(ctx context.Context, path string, body map[strin
 			}
 		}
 	}
+	var uIn, uOut, uCR, uCW int
+	if out.status == 200 {
+		var usageDoc struct {
+			Usage usageBlock `json:"usage"`
+		}
+		if json.Unmarshal(payload, &usageDoc) == nil {
+			uIn = usageDoc.Usage.InputTokens
+			uOut = usageDoc.Usage.OutputTokens
+			uCR = usageDoc.Usage.CacheReadInputTokens
+			if usageDoc.Usage.CacheCreation != nil {
+				uCW = usageDoc.Usage.CacheCreation.Ephemeral5m + usageDoc.Usage.CacheCreation.Ephemeral1h
+			}
+			if usageDoc.Usage.CacheCreationInputTokens > uCW {
+				uCW = usageDoc.Usage.CacheCreationInputTokens
+			}
+		}
+	}
+	c.recordUsage(uIn, uOut, uCR, uCW)
 	return out, nil
 }
 

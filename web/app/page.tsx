@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useI18n } from "@/lib/i18n";
 import { reportPath, modelFamily } from "@/lib/report-view";
+import { estimateAuditTokens, formatTokenRange } from "@/lib/token-usage";
 import { loadKey, saveKey, clearKey } from "@/lib/keyvault";
 import { startDetect, getBankStats, getModels, ask, BankStats, Metrics } from "@/lib/api";
 import { saveJobControl } from "@/lib/job-controls";
@@ -14,7 +15,7 @@ import Select from "@/components/Select";
 import ModelPicker from "@/components/ModelPicker";
 import Link from "next/link";
 export default function DetectPage() {
-  const { t: tr } = useI18n();
+  const { t: tr, lang } = useI18n();
   const router = useRouter();
   const [baseUrl, setBaseUrl] = useState("");
   const [key, setKey] = useState("");
@@ -210,12 +211,26 @@ export default function DetectPage() {
     }
   };
   const canRun = !!(baseUrl.trim() && key.trim() && model.trim() && !busy);
+  const isClaudeModel = modelFamily(model) === "claude";
   // The two Claude-only extras each read about 50k input tokens; say so up
   // front, because a tooltip is invisible on touch screens.
   const extraTokens =
-    !iqVisionOnly && modelFamily(model) === "claude"
+    !iqVisionOnly && isClaudeModel
       ? (claudeDeep ? 5 : 0) + (forceCache ? 5 : 0)
       : 0;
+  const tokenEstimate = estimateAuditTokens({
+    claude: isClaudeModel,
+    iqVisionOnly,
+    cache: iqVisionOnly || conversationOn ? false : cacheOn,
+    conversation: iqVisionOnly ? false : conversationOn,
+    claudeDeep: !iqVisionOnly && isClaudeModel ? claudeDeep : false,
+    forceCache: !iqVisionOnly && isClaudeModel ? forceCache : false,
+  });
+  const tokenEstimateText = formatTokenRange(
+    tokenEstimate.minK,
+    tokenEstimate.maxK,
+    lang,
+  );
 
   return (
     <div className="page-shell">
@@ -524,7 +539,9 @@ export default function DetectPage() {
             </div>
             <div className="form-bottom-row">
               <p>
-                <span className="usage-note">{tr("会产生接口用量")}</span>
+                <span className="usage-note">
+                  {tr("预估消耗")} <b className="usage-estimate">{tokenEstimateText}</b>
+                </span>
                 {iqVisionOnly ? (
                   <span className="usage-extra">{tr("仅测识图与推理（10 题）")}</span>
                 ) : (
@@ -532,7 +549,7 @@ export default function DetectPage() {
                 )}
                 <Hint
                   label={tr("检测用量说明")}
-                  text={tr("注入大小使用两个独立小请求。勾选多轮对话时直接复用对话缓存，不再跑 6 轮缓存探针。每个失败请求独立最多重试 3 次。报告全站可见，有效期 24 小时。")}
+                  text={tr("预估包含输入、输出与缓存读写 token（按常见模型实测范围估算，实际随思考长度、重试次数和上游口径浮动）。勾选多轮对话时直接复用对话缓存，不再跑 6 轮缓存探针。报告全站可见，有效期 24 小时，完成后可在报告页和历史记录中查看实测消耗。")}
                 />
               </p>
               <button

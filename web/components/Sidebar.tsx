@@ -6,7 +6,8 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { reportPath } from "@/lib/report-view";
 import { getHistory, HistorySummary } from "@/lib/api";
-import { formatLocaleDate, useI18n } from "@/lib/i18n";
+import { formatLocaleDate, formatLocaleNumber, useI18n } from "@/lib/i18n";
+import { formatCompactTokens } from "@/lib/token-usage";
 
 const HISTORY_REFRESH_MS = 45000;
 const HISTORY_PAGE = 10;
@@ -62,7 +63,7 @@ function SearchReportTracker({ onChange }: { onChange: (id: string) => void }) {
 }
 
 export default function Sidebar() {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, lang, locale } = useI18n();
   const [items, setItems] = useState<HistorySummary[]>([]),
     [error, setError] = useState("");
   const pathname = usePathname() || "/";
@@ -111,6 +112,7 @@ export default function Sidebar() {
               x.model === next[i].model &&
               x.total_score === next[i].total_score &&
               x.iq_score === next[i].iq_score &&
+              x.total_tokens === next[i].total_tokens &&
               x.anticheat_detected === next[i].anticheat_detected &&
               x.created_at === next[i].created_at,
           )
@@ -308,16 +310,28 @@ export default function Sidebar() {
                   {x.anticheat_detected && <em className="hist-cheat-tag">{tr("作假")}</em>}
                 </div>
                 <div className="history-meta">
-                  <b className={"hist-badge" + badgeTone} title={x.total_score == null ? tr("旧报告只有推理分") : tr("总分")}>
-                    {score == null ? (
-                      <>
-                        <i className="live-dot live-dot--pending" aria-hidden="true" />
-                        {tr("待完成")}
-                      </>
-                    ) : (
-                      tr("{n} 分", { n: score })
+                  <div className="history-badges">
+                    <b className={"hist-badge" + badgeTone} title={x.total_score == null ? tr("旧报告只有推理分") : tr("总分")}>
+                      {score == null ? (
+                        <>
+                          <i className="live-dot live-dot--pending" aria-hidden="true" />
+                          {tr("待完成")}
+                        </>
+                      ) : (
+                        tr("{n} 分", { n: score })
+                      )}
+                    </b>
+                    {x.total_tokens != null && x.total_tokens > 0 && (
+                      <span
+                        className="hist-tokens"
+                        title={tr("本次实测消耗 {n} token", {
+                          n: formatLocaleNumber(x.total_tokens, locale),
+                        })}
+                      >
+                        {formatCompactTokens(x.total_tokens, lang)}
+                      </span>
                     )}
-                  </b>
+                  </div>
                   <time className="history-time" dateTime={x.created_at}>
                     {formatLocaleDate(x.created_at, locale, {
                       month: "2-digit",

@@ -141,6 +141,7 @@ func (s *Server) persist(t *Task) {
 	t.persistMu.Lock()
 	defer t.persistMu.Unlock()
 	t.mu.Lock()
+	t.refreshUsageLocked()
 	if t.Status == "done" {
 		t.controlHash = ""
 	}

@@ -980,6 +980,125 @@ html[data-mode="dark"] .results-loading .skeleton-line::after {
   }
 }
 
+/* ---- Report Meta & Measured Token Usage ---- */
+.report-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.report-meta-usage {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--r-chip);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-soft);
+}
+.report-meta-usage > b {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.report-meta-usage > small {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.report-index-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.report-index-tokens {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  padding: 2px 8px;
+  border-radius: var(--r-chip);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sh-usage {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: var(--r-ctrl);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sh-usage-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.sh-usage-total {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sh-usage-breakdown {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--muted);
+  margin-left: auto;
+}
+.sh-usage-breakdown > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+.sh-usage-breakdown b {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.sh-usage-req {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+@media (max-width: 760px) {
+  .report-index-meta {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+  .sh-usage-breakdown {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
 /* ---- Continuous-Curvature Squircle & Round Exclusions ---- */
 @supports (corner-shape: squircle) {
   .report-index-empty,
@@ -991,7 +1110,8 @@ html[data-mode="dark"] .results-loading .skeleton-line::after {
   .report-boot-card .stage-input,
   .report-boot-card .stage-button,
   .inflation-kpis > div,
-  .inflation-table-wrap {
+  .inflation-table-wrap,
+  .sh-usage {
     corner-shape: squircle;
   }
 
@@ -1010,7 +1130,9 @@ html[data-mode="dark"] .results-loading .skeleton-line::after {
   .conv-state,
   .conv-chain-seg,
   .conv-detail-close,
-  .inflation-pct {
+  .inflation-pct,
+  .report-meta-usage,
+  .report-index-tokens {
     corner-shape: round;
   }
 }
