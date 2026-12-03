@@ -6,10 +6,19 @@ import ConversationPanel, { trConvReason } from "@/components/ConversationPanel"
 import ErrorFold from "@/components/ErrorFold";
 import Hint from "@/components/Hint";
 import ScoreHero from "@/components/ScoreHero";
-import { effectiveInjection, fingerprintState, presentedTotal, probabilityVisible } from "@/lib/report-view";
+import {
+  effectiveClaudeDeepChecks,
+  effectiveInjection,
+  fingerprintState,
+  formatSigAgeParts,
+  presentedTotal,
+  probabilityVisible,
+  thinkingHasFreshSignature,
+  thinkingHasStaleSignature,
+} from "@/lib/report-view";
 import { DetectVerdict, Probe, TokenInflationVerdict } from "@/lib/api";
 import { translateError } from "@/lib/error-i18n";
-import { useI18n } from "@/lib/i18n";
+import { formatLocaleDate, useI18n } from "@/lib/i18n";
 
 type Translator = (source: string, vars?: Record<string, string | number>) => string;
 
@@ -260,7 +269,7 @@ function trInflationReason(ti: TokenInflationVerdict, tr: Translator): string {
 // One heading per kind of evidence, so a long report reads as chapters
 // instead of a flat pile of cards.
 function Group({ id, title, children }: { id: string; title: string; children: ReactNode }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   return (
     <section className="result-group" aria-labelledby={id}>
       <h2 className="group-title" id={id}>
@@ -271,7 +280,7 @@ function Group({ id, title, children }: { id: string; title: string; children: R
   );
 }
 function ScoreShare({ verdict, part }: { verdict: DetectVerdict; part: string }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const row = verdict.total?.parts?.find((item) => item.key === part && item.applicable);
   if (!row) return null;
   return (
@@ -281,7 +290,7 @@ function ScoreShare({ verdict, part }: { verdict: DetectVerdict; part: string })
   );
 }
 function CardTitle({ title, label, text }: { title: string; label?: string; text?: string }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   return (
     <div className="rc-title">
       <h3>{tr(title)}</h3>
@@ -290,7 +299,7 @@ function CardTitle({ title, label, text }: { title: string; label?: string; text
   );
 }
 function Details({ label, value }: { label: string; value: unknown }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   return (
     <details className="fold">
       <summary>{tr(label)}</summary>
@@ -398,7 +407,7 @@ export default function ResultCards({
   probes?: Probe[];
   progress?: { done: number; total: number };
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const a = v.injection,
     f = v.fingerprint,
     t = v.thinking,
@@ -870,12 +879,42 @@ export default function ResultCards({
                 {t.sig_class && (
                   <span className="check-item" title={t.sig_class}>
                     <i>{tr("签名结构")}</i>
-                    <b className={t.sig_forged || t.sig_class.startsWith("伪造") ? "no" : t.sig_class.startsWith("真签") || t.sig_class.startsWith("标准信封") ? "ok" : "warn"}>
+                    <b className={t.sig_forged || t.sig_class.startsWith("伪造") || t.sig_class.startsWith("历史") ? "no" : t.sig_class.startsWith("真签") || t.sig_class.startsWith("标准信封") ? "ok" : "warn"}>
                       {tr(sigShort(t.sig_class))}
                       {sigBytes(t.sig_class) ? " · " + sigBytes(t.sig_class) : ""}
                     </b>
                   </span>
                 )}
+                {typeof t.sig_timestamp === "number" && t.sig_timestamp > 0 && (() => {
+                  const stale = thinkingHasStaleSignature(t);
+                  const fresh = thinkingHasFreshSignature(t);
+                  const agePart = typeof t.sig_age_seconds === "number" ? formatSigAgeParts(t.sig_age_seconds) : null;
+                  const iso = new Date(t.sig_timestamp * 1000).toISOString();
+                  const signedAt = formatLocaleDate(iso, locale, {
+                    year: "numeric",
+                    month: "2-digit",
+                    day: "2-digit",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  });
+                  const fullAt = formatLocaleDate(iso, locale, {
+                    year: "numeric",
+                    month: "2-digit",
+                    day: "2-digit",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  });
+                  return (
+                    <span className="check-item" title={`ch.f21=${t.sig_timestamp} · ${fullAt}`}>
+                      <i>{tr("签名时间")}</i>
+                      <b className={stale ? "no" : fresh ? "ok" : "warn"}>
+                        {signedAt}
+                        {agePart ? " · " + tr(agePart.key, agePart.vars) : ""}
+                      </b>
+                    </span>
+                  );
+                })()}
                 <span className="check-item">
                   <i>{tr("原始续轮")}</i>
                   <b className={t.original_replay ? "ok" : "no"}>{t.original_replay ? tr("通过") : tr("失败")}</b>
@@ -959,7 +998,9 @@ export default function ResultCards({
           )}
         </section>
       )}
-      {claude && v.claude_deep && (
+      {claude && v.claude_deep && (() => {
+        const deepChecks = effectiveClaudeDeepChecks(v);
+        return (
         <section className="result-card">
           <div className="rc-head">
             <h3>{tr("Claude 深度体检")}</h3>
@@ -968,7 +1009,7 @@ export default function ResultCards({
             </span>
           </div>
           <div className="check-list">
-            {v.claude_deep.checks.map((c) => (
+            {deepChecks.map((c) => (
               <span key={c.name} className="check-item" title={c.detail ? translateError(c.detail, tr) : ""}>
                 <i>{tr(c.title || c.name)}</i>
                 <b className={c.skipped ? "skip" : c.pass ? "ok" : "no"}>
@@ -978,10 +1019,10 @@ export default function ResultCards({
             ))}
           </div>
           {v.claude_deep.note ? <p className="muted">{tr(v.claude_deep.note)}</p> : null}
-          {v.claude_deep.checks.some((c) => Boolean(c.detail)) && (
+          {deepChecks.some((c) => Boolean(c.detail)) && (
             <Details
               label={tr("查看体检明细")}
-              value={v.claude_deep.checks
+              value={deepChecks
                 .filter((c) => Boolean(c.detail))
                 .map((c) => `${tr(c.title || c.name)} [${c.skipped ? tr("跳过") : c.pass ? tr("通过") : tr("未通过")}]: ${translateError(c.detail || "", tr)}`)
                 .join("\n")}
@@ -989,7 +1030,8 @@ export default function ResultCards({
           )}
           {v.claude_deep.error ? <ErrorFold text={v.claude_deep.error} /> : null}
         </section>
-      )}
+        );
+      })()}
       {showDeepSeekOfficial && (
         <section className="result-card">
           <div className="rc-head">

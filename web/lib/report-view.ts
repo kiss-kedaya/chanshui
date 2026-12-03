@@ -263,6 +263,91 @@ export function effectiveInjection(inj: DetectVerdict["injection"]): EffectiveIn
     slope: typeof inj.slope === "number" ? inj.slope : undefined,
   };
 }
+export function thinkingHasStaleSignature(t: DetectVerdict["thinking"]): boolean {
+  if (!t || t.error || t.err) return false;
+  if (t.sig_fresh === false) return true;
+  if ((t.sig_class || "").startsWith("历史")) return true;
+  if (
+    typeof t.sig_timestamp === "number" &&
+    t.sig_timestamp > 0 &&
+    typeof t.sig_age_seconds === "number" &&
+    Math.abs(t.sig_age_seconds) > 300
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function thinkingHasFreshSignature(t: DetectVerdict["thinking"]): boolean {
+  if (!t || t.error || t.err || t.sig_forged) return false;
+  if (thinkingHasStaleSignature(t)) return false;
+  if (t.sig_fresh === true) return true;
+  return Boolean(
+    typeof t.sig_timestamp === "number" &&
+      t.sig_timestamp > 0 &&
+      (t.sig_class || "").startsWith("真签"),
+  );
+}
+
+export function formatSigAgeParts(ageSeconds: number): { key: string; vars: Record<string, number> } {
+  const abs = Math.abs(ageSeconds);
+  const future = ageSeconds < 0;
+  if (abs < 60) return { key: "偏 {n} 秒", vars: { n: Math.round(ageSeconds) } };
+  if (abs < 3600) {
+    return {
+      key: future ? "超前约 {n} 分钟" : "约 {n} 分钟前",
+      vars: { n: Math.max(1, Math.round(abs / 60)) },
+    };
+  }
+  if (abs < 86400) {
+    return {
+      key: future ? "超前约 {n} 小时" : "约 {n} 小时前",
+      vars: { n: Math.max(1, Math.round(abs / 3600)) },
+    };
+  }
+  return {
+    key: future ? "超前约 {n} 天" : "约 {n} 天前",
+    vars: { n: Math.max(1, Math.round(abs / 86400)) },
+  };
+}
+
+function formatUnixUTC8(ts: number): string {
+  return new Date((ts + 8 * 3600) * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC+8";
+}
+
+function formatAgeZh(ageSeconds: number): string {
+  const part = formatSigAgeParts(ageSeconds);
+  return part.key.replace("{n}", String(part.vars.n));
+}
+
+// Reconciles claude_deep.checks against thinking's decoded ch.f21 timestamp so
+// saved reports from older builds do not display "现签/复签: 通过" when thinking
+// already decoded a historical/cached signature timestamp.
+export function effectiveClaudeDeepChecks(v: DetectVerdict) {
+  const raw = v.claude_deep?.checks ?? [];
+  const t = v.thinking;
+  const stale = thinkingHasStaleSignature(t);
+  const forged = Boolean(t?.sig_forged);
+  if (!stale && !forged) return raw;
+  return raw.map((c) => {
+    if (c.name !== "signature_fresh" || (!c.pass && !c.skipped)) return c;
+    if (forged) {
+      return {
+        ...c,
+        pass: false,
+        skipped: false,
+        detail: t?.sig_forge_reason ? `检测到伪造签名信封（${t.sig_forge_reason}）` : "检测到伪造签名信封",
+      };
+    }
+    const ts = typeof t?.sig_timestamp === "number" && t.sig_timestamp > 0 ? t.sig_timestamp : 0;
+    const age = typeof t?.sig_age_seconds === "number" ? t.sig_age_seconds : 0;
+    const detail = ts > 0
+      ? `历史/缓存复签（${formatUnixUTC8(ts)}，${formatAgeZh(age)}，ch.f21=${ts}）`
+      : `签名结构为${t?.sig_class || "历史/缓存签"}，超过 5 分钟阈值，判定为历史/缓存复签`;
+    return { ...c, pass: false, skipped: false, detail };
+  });
+}
+
 const SIGNATURE_ODD = ["伪造", "空信封", "半成品", "未识别", "历史"];
 const SOFT_DEEP_CHECKS = [
   "thinking_binding",
@@ -337,7 +422,7 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
     }
   }
 
-  for (const c of v.claude_deep?.checks ?? []) {
+  for (const c of effectiveClaudeDeepChecks(v)) {
     if (c.skipped || c.pass) continue;
     add(SOFT_DEEP_CHECKS.includes(c.name) ? "note" : "warn", "{title}：{detail}", {
       title: c.title || c.name,
@@ -437,14 +522,23 @@ export interface Chip {
 }
 
 export function channelChips(v: DetectVerdict): Chip[] {
-  const checks = new Map((v.claude_deep?.checks ?? []).map((c) => [c.name, c] as const));
+  const checks = new Map(effectiveClaudeDeepChecks(v).map((c) => [c.name, c] as const));
   const out: Chip[] = [];
   const push = (key: string, label: string, value: string, state: ChipState) => out.push({ key, label, value, state });
 
   const fresh = checks.get("signature_fresh");
-  if (fresh) {
-    if (fresh.skipped) push("fresh", "现签", "不定", "unsure");
-    else push("fresh", "现签", fresh.pass ? "是" : "复签", fresh.pass ? "ok" : "no");
+  const t = v.thinking;
+  if (thinkingHasStaleSignature(t) || t?.sig_forged) {
+    push("fresh", "现签", "复签", "no");
+  } else if (fresh) {
+    if (fresh.skipped) {
+      if (thinkingHasFreshSignature(t)) push("fresh", "现签", "是", "ok");
+      else push("fresh", "现签", "不定", "unsure");
+    } else {
+      push("fresh", "现签", fresh.pass ? "是" : "复签", fresh.pass ? "ok" : "no");
+    }
+  } else if (thinkingHasFreshSignature(t)) {
+    push("fresh", "现签", "是", "ok");
   }
 
   const hi = checks.get("hi_usage");
@@ -471,7 +565,6 @@ export function channelChips(v: DetectVerdict): Chip[] {
     else push("ccmax", "ccmax", "否", "info");
   }
 
-  const t = v.thinking;
   if (typeof t?.aws_b === "boolean") push("awsb", "AWS-B", t.aws_b ? "是" : "否", "info");
   else if (t?.tamper_status === 200) push("awsb", "AWS-B", "否", "info");
 

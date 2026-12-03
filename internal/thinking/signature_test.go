@@ -70,4 +70,13 @@ func TestSignatureAnatomy(t *testing.T) {
 	if _, class = signatureAnatomy("  ", now); class != "无签" {
 		t.Fatalf("empty class = %q", class)
 	}
+
+	infoFresh := InspectSignature(buildSignature(now.Unix()-12, full), now)
+	if !infoFresh.HasTimestamp || !infoFresh.Fresh || infoFresh.Stale || infoFresh.AgeSeconds != 12 {
+		t.Fatalf("InspectSignature fresh = %+v", infoFresh)
+	}
+	infoStale := InspectSignature(buildSignature(now.Unix()-3540, full), now)
+	if !infoStale.HasTimestamp || infoStale.Fresh || !infoStale.Stale || infoStale.AgeSeconds != 3540 {
+		t.Fatalf("InspectSignature stale = %+v", infoStale)
+	}
 }

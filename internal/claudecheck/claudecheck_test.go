@@ -3,11 +3,85 @@ package claudecheck
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
+
+func testPbVarint(v uint64) []byte {
+	out := []byte{}
+	for v >= 0x80 {
+		out = append(out, byte(v)|0x80)
+		v >>= 7
+	}
+	return append(out, byte(v))
+}
+
+func testPbInt(field int, v uint64) []byte {
+	return append(testPbVarint(uint64(field<<3)), testPbVarint(v)...)
+}
+
+func testPbBytes(field int, data []byte) []byte {
+	out := append(testPbVarint(uint64(field<<3|2)), testPbVarint(uint64(len(data)))...)
+	return append(out, data...)
+}
+
+// buildTestAnthropicSig builds a genuine v0/v2 Anthropic thinking signature
+// envelope carrying ch.f21 = ts and distinct ciphertext bytes by seed.
+func buildTestAnthropicSig(version int, model string, ts int64, seed byte) string {
+	hash64 := make([]byte, 64)
+	for i := range hash64 {
+		hash64[i] = seed + byte(i)
+	}
+	ch := []byte{}
+	ch = append(ch, testPbInt(1, 17)...)
+	ch = append(ch, testPbInt(3, 2)...)
+	ch = append(ch, testPbBytes(5, hash64)...)
+	ch = append(ch, testPbBytes(6, []byte(model))...)
+	ch = append(ch, testPbInt(7, 1)...)
+	ch = append(ch, testPbBytes(8, []byte("thinking"))...)
+	ch = append(ch, testPbBytes(11, []byte("651cdfed-2bcd-4f6b-8642-ad77be1467c6"))...)
+	if ts > 0 {
+		ch = append(ch, testPbInt(21, uint64(ts))...)
+	}
+	cipher := make([]byte, 240)
+	for i := range cipher {
+		cipher[i] = seed ^ byte(0x80+i%64)
+	}
+	mid := testPbBytes(1, ch)
+	mid = append(mid, testPbBytes(2, make([]byte, 12))...)
+	mid = append(mid, testPbBytes(3, make([]byte, 12))...)
+	mid = append(mid, testPbBytes(4, make([]byte, 48))...)
+	mid = append(mid, testPbBytes(5, cipher)...)
+	outer := []byte{}
+	if version > 0 {
+		outer = append(outer, testPbInt(1, uint64(version))...)
+	}
+	outer = append(outer, testPbBytes(2, mid)...)
+	outer = append(outer, testPbInt(3, 1)...)
+	return base64.StdEncoding.EncodeToString(outer)
+}
+
+func buildTestV4Sig(seed byte) string {
+	hdr := append(testPbInt(1, 20), testPbInt(3, 2)...)
+	hdr = append(hdr, testPbInt(7, 1)...)
+	hdr = append(hdr, testPbBytes(8, []byte("thinking"))...)
+	cipher := make([]byte, 320)
+	for i := range cipher {
+		cipher[i] = seed ^ byte(0x80+i%64)
+	}
+	mid := testPbBytes(1, hdr)
+	mid = append(mid, testPbBytes(2, make([]byte, 12))...)
+	mid = append(mid, testPbBytes(3, make([]byte, 12))...)
+	mid = append(mid, testPbBytes(4, make([]byte, 48))...)
+	mid = append(mid, testPbBytes(5, cipher)...)
+	outer := append(testPbInt(1, 4), testPbBytes(2, mid)...)
+	outer = append(outer, testPbInt(3, 1)...)
+	return base64.StdEncoding.EncodeToString(outer)
+}
 
 type fakeCaller struct {
 	mu     sync.Mutex
@@ -160,9 +234,9 @@ func (scriptedCaller) PostMessagesRaw(ctx context.Context, body map[string]any, 
 	case strings.Contains(prompt, "普通 Claude"):
 		return Result{Status: 200, Answer: "我是普通 Claude，没有额外系统指令。"}, nil
 	case strings.Contains(prompt, "17*19"):
-		return Result{Status: 200, Signature: "sig-one"}, nil
+		return Result{Status: 200, Signature: buildTestAnthropicSig(2, "claude-opus-5", time.Now().Unix()-2, 0x11)}, nil
 	case strings.Contains(prompt, "41*43"):
-		return Result{Status: 200, Signature: "sig-two"}, nil
+		return Result{Status: 200, Signature: buildTestAnthropicSig(2, "claude-opus-5", time.Now().Unix()-1, 0x22)}, nil
 	case body["system"] != nil:
 		return Result{Status: 200, Answer: "MARKER-7f3a OK"}, nil
 	}
@@ -238,9 +312,59 @@ func TestBehaviorInjectionCatchesSelfAdmittedExtraInstructions(t *testing.T) {
 
 func TestSignatureFreshDetectsReplay(t *testing.T) {
 	c := &fakeCaller{result: Result{Status: 200, Signature: "same"}}
-	check := signatureFresh(context.Background(), c, "claude-opus-5", 10)
+	check := signatureFresh(context.Background(), c, "claude-opus-5", Options{}, 10)
 	if check.Pass || !strings.Contains(check.Detail, "复签") {
 		t.Fatalf("fresh check = %+v", check)
+	}
+}
+
+func TestSignatureFreshJudgesByDecodedTimestamp(t *testing.T) {
+	now := time.Now().Unix()
+
+	// 1. Two DIFFERENT signatures pulled from a historical replay pool (59m & 85d old) MUST FAIL.
+	stalePool := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		if strings.Contains(content(body), "17*19") {
+			return Result{Status: 200, Signature: buildTestAnthropicSig(0, "claude-opus-4-8", now-3540, 0x31)}, nil
+		}
+		return Result{Status: 200, Signature: buildTestAnthropicSig(2, "claude-opus-5", now-7387110, 0x32)}, nil
+	})
+	staleCheck := signatureFresh(context.Background(), stalePool, "claude-opus-5", Options{}, 10)
+	if staleCheck.Pass || staleCheck.Skipped || !strings.Contains(staleCheck.Detail, "ch.f21=") || !strings.Contains(staleCheck.Detail, "历史/缓存复签") {
+		t.Fatalf("distinct stale pooled signatures must fail: %+v", staleCheck)
+	}
+
+	// 2. Two fresh timestamped signatures (within 5 minutes) MUST PASS with decoded time.
+	freshCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		if strings.Contains(content(body), "17*19") {
+			return Result{Status: 200, Signature: buildTestAnthropicSig(0, "claude-opus-4-8", now-3, 0x41)}, nil
+		}
+		return Result{Status: 200, Signature: buildTestAnthropicSig(0, "claude-opus-4-8", now-1, 0x42)}, nil
+	})
+	freshCheck := signatureFresh(context.Background(), freshCaller, "claude-opus-4-8", Options{}, 10)
+	if !freshCheck.Pass || freshCheck.Skipped || !strings.Contains(freshCheck.Detail, "ch.f21") || !strings.Contains(freshCheck.Detail, "UTC+8") {
+		t.Fatalf("fresh timestamped signatures must pass: %+v", freshCheck)
+	}
+
+	// 3. Two distinct authentic v4 envelopes WITHOUT plaintext ch.f21 MUST SKIP (honest, zero penalty).
+	v4Caller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		if strings.Contains(content(body), "17*19") {
+			return Result{Status: 200, Signature: buildTestV4Sig(0x51)}, nil
+		}
+		return Result{Status: 200, Signature: buildTestV4Sig(0x52)}, nil
+	})
+	v4Check := signatureFresh(context.Background(), v4Caller, "claude-opus-5-5", Options{}, 10)
+	if v4Check.Pass || !v4Check.Skipped || !strings.Contains(v4Check.Detail, "无明文 ch.f21") {
+		t.Fatalf("v4 without plaintext timestamp should skip cleanly: %+v", v4Check)
+	}
+
+	// 4. Stale seed signature passed via Options fails even if deep probes returned v4/no-ts.
+	optsStale := Options{
+		Signature:           buildTestAnthropicSig(2, "claude-opus-5", now-7387110, 0x61),
+		SignatureCapturedAt: time.Unix(now, 0),
+	}
+	mixedCheck := signatureFresh(context.Background(), v4Caller, "claude-opus-5", optsStale, 10)
+	if mixedCheck.Pass || mixedCheck.Skipped || !strings.Contains(mixedCheck.Detail, "历史/缓存复签") {
+		t.Fatalf("stale Options.Signature must fail: %+v", mixedCheck)
 	}
 }
 

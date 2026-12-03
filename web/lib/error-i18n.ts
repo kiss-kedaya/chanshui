@@ -208,6 +208,69 @@ export function translateError(text: string, tr: Translator): string {
   const sigDiff = trimmed.match(/^两次签名不同（(\d+) \/ (\d+) 字节）$/);
   if (sigDiff) return tr("两次签名不同（{a} / {b} 字节）", { a: sigDiff[1], b: sigDiff[2] });
 
+  const sigStalePool = trimmed.match(/^历史\/缓存复签（([^，]+)，([^，]+)，ch\.f21=(\d+)；两次签名不同仍属旧签池复用）$/);
+  if (sigStalePool) {
+    return tr("历史/缓存复签（{time}，{age}，ch.f21={ts}；两次签名不同仍属旧签池复用）", {
+      time: sigStalePool[1],
+      age: translateError(sigStalePool[2], tr),
+      ts: sigStalePool[3],
+    });
+  }
+
+  const sigSameStale = trimmed.match(/^历史\/缓存复签（([^，]+)，([^，]+)，ch\.f21=(\d+)；两次签名完全相同）$/);
+  if (sigSameStale) {
+    return tr("历史/缓存复签（{time}，{age}，ch.f21={ts}；两次签名完全相同）", {
+      time: sigSameStale[1],
+      age: translateError(sigSameStale[2], tr),
+      ts: sigSameStale[3],
+    });
+  }
+
+  const sigStale = trimmed.match(/^历史\/缓存复签（([^，]+)，([^，]+)，ch\.f21=(\d+)）$/);
+  if (sigStale) {
+    return tr("历史/缓存复签（{time}，{age}，ch.f21={ts}）", {
+      time: sigStale[1],
+      age: translateError(sigStale[2], tr),
+      ts: sigStale[3],
+    });
+  }
+
+  const sigFreshBoth = trimmed.match(/^解析 ch\.f21 均为现签（([^，]+)，偏 (-?\d+)s \/ (-?\d+)s；两次签名不同 (\d+) \/ (\d+) 字节）$/);
+  if (sigFreshBoth) {
+    return tr("解析 ch.f21 均为现签（{time}，偏 {s1}s / {s2}s；两次签名不同 {a} / {b} 字节）", {
+      time: sigFreshBoth[1],
+      s1: sigFreshBoth[2],
+      s2: sigFreshBoth[3],
+      a: sigFreshBoth[4],
+      b: sigFreshBoth[5],
+    });
+  }
+
+  const sigFreshOne = trimmed.match(/^解析 ch\.f21 为现签（([^，]+)，偏 (-?\d+)s）$/);
+  if (sigFreshOne) {
+    return tr("解析 ch.f21 为现签（{time}，偏 {skew}s）", {
+      time: sigFreshOne[1],
+      skew: sigFreshOne[2],
+    });
+  }
+
+  const sigV4NoTs = trimmed.match(/^标准 v(\d+) 加密信封无明文 ch\.f21 时间戳，无法按时间验证现签（仅确认两次签名不同 (\d+) \/ (\d+) 字节）$/);
+  if (sigV4NoTs) {
+    return tr("标准 v{ver} 加密信封无明文 ch.f21 时间戳，无法按时间验证现签（仅确认两次签名不同 {a} / {b} 字节）", {
+      ver: sigV4NoTs[1],
+      a: sigV4NoTs[2],
+      b: sigV4NoTs[3],
+    });
+  }
+
+  const sigNoTs = trimmed.match(/^签名未解析出 ch\.f21 时间戳，无法按时间验证现签（两次签名长度 (\d+) \/ (\d+) 字节）$/);
+  if (sigNoTs) {
+    return tr("签名未解析出 ch.f21 时间戳，无法按时间验证现签（两次签名长度 {a} / {b} 字节）", {
+      a: sigNoTs[1],
+      b: sigNoTs[2],
+    });
+  }
+
   const thinkEn = trimmed.match(/^thinking\.enabled 未被拒绝（HTTP (\d+)），无法检查报错文本$/);
   if (thinkEn) return tr("thinking.enabled 未被拒绝（HTTP {status}），无法检查报错文本", { status: thinkEn[1] });
 

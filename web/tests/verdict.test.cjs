@@ -488,3 +488,53 @@ test("DeepSeek official channel chips and verdict findings flag unofficial softl
   assert.equal(chip(officialChips, "strict").value, "严格");
   assert.equal(chip(officialChips, "tool_id").value, "call_00");
 });
+
+test("stale ch.f21 timestamp overrides legacy two-signature pass in chips, deep checks, and verdict", () => {
+  const effectiveClaudeDeepChecks = (...args) => plain(scope.exports.effectiveClaudeDeepChecks(...args));
+  const formatSigAgeParts = (...args) => plain(scope.exports.formatSigAgeParts(...args));
+  const v = clean({
+    thinking: {
+      pass: false,
+      signature_present: true,
+      sig_class: "历史/缓存签(偏 7387110s)",
+      sig_timestamp: 1788931889,
+      sig_age_seconds: 7387110,
+      sig_fresh: false,
+      original_replay: true,
+      tamper_rejected: true,
+      tamper_status: 400,
+    },
+    claude_deep: {
+      checks: [
+        ck("signature_fresh", true, { detail: "两次签名不同（880 / 736 字节）" }),
+        ck("hi_usage", true),
+      ],
+      note: "",
+    },
+  });
+
+  // Top Claude channel chip must mark 现签 as 复签 (red), not 是 (green).
+  assert.deepEqual(chip(channelChips(v), "fresh"), {
+    key: "fresh",
+    label: "现签",
+    value: "复签",
+    state: "no",
+  });
+
+  // Deep check item is reconciled to failed with decoded ch.f21 timestamp detail.
+  const reconciled = effectiveClaudeDeepChecks(v);
+  const sf = reconciled.find((c) => c.name === "signature_fresh");
+  assert.equal(sf.pass, false);
+  assert.equal(sf.skipped, false);
+  assert.match(sf.detail, /ch\.f21=1788931889/);
+  assert.match(sf.detail, /2026-09-09 13:31 UTC\+8/);
+  assert.ok(sf.detail.length <= 60, `detail should fit 60-char verdict clip: ${sf.detail}`);
+
+  // Regular report without claude_deep still gets 现签 chip from decoded ch.f21.
+  assert.deepEqual(
+    chip(channelChips({ thinking: { sig_timestamp: 1796047805, sig_age_seconds: 3, sig_fresh: true, sig_class: "真签(现生成)" } }), "fresh"),
+    { key: "fresh", label: "现签", value: "是", state: "ok" },
+  );
+  assert.deepEqual(formatSigAgeParts(7387110), { key: "约 {n} 天前", vars: { n: 85 } });
+  assert.deepEqual(formatSigAgeParts(3540), { key: "约 {n} 分钟前", vars: { n: 59 } });
+});

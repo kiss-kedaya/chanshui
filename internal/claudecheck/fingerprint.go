@@ -3,7 +3,11 @@ package claudecheck
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
+	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/thinking"
 )
 
 // hiRefs are the official input_tokens for a single "hi" turn. A relay that
@@ -198,10 +202,52 @@ func hasNonEmptyNoteBlock(answer, lower string) bool {
 	return len([]rune(inner)) >= 12
 }
 
-func signatureFresh(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
+var cstZone = time.FixedZone("CST", 8*3600)
+
+func formatSigCST(unixSec int64) string {
+	return time.Unix(unixSec, 0).In(cstZone).Format("2006-01-02 15:04") + " UTC+8"
+}
+
+func formatSigSkew(ageSeconds int64) string {
+	abs := ageSeconds
+	suffix := "前"
+	if abs < 0 {
+		abs = -abs
+		suffix = "后"
+	}
+	switch {
+	case abs < 60:
+		return fmt.Sprintf("偏 %ds", ageSeconds)
+	case abs < 3600:
+		mins := int64(math.Round(float64(abs) / 60))
+		if mins < 1 {
+			mins = 1
+		}
+		return fmt.Sprintf("约 %d 分钟%s", mins, suffix)
+	case abs < 86400:
+		hours := int64(math.Round(float64(abs) / 3600))
+		if hours < 1 {
+			hours = 1
+		}
+		return fmt.Sprintf("约 %d 小时%s", hours, suffix)
+	default:
+		days := int64(math.Round(float64(abs) / 86400))
+		if days < 1 {
+			days = 1
+		}
+		return fmt.Sprintf("约 %d 天%s", days, suffix)
+	}
+}
+
+type sigSample struct {
+	raw  string
+	info thinking.SignatureInfo
+}
+
+func signatureFresh(ctx context.Context, c Caller, model string, opts Options, timeoutSeconds int) Check {
 	check := Check{Name: "signature_fresh", Title: "现签 / 复签"}
 	const beta = "interleaved-thinking-2025-05-14"
-	ask := func(prompt string) Result {
+	ask := func(prompt string) (Result, time.Time) {
 		body := map[string]any{
 			"model": model, "max_tokens": 900,
 			"thinking":      map[string]any{"type": "adaptive"},
@@ -215,22 +261,121 @@ func signatureFresh(ctx context.Context, c Caller, model string, timeoutSeconds 
 			body["max_tokens"] = 2048
 			res, _ = c.PostMessagesRaw(ctx, body, beta, timeoutSeconds)
 		}
-		return res
+		return res, time.Now()
 	}
-	first := ask("17*19 等于多少？直接给结果。")
-	second := ask("41*43 等于多少？直接给结果。")
+	first, firstAt := ask("17*19 等于多少？直接给结果。")
+	second, secondAt := ask("41*43 等于多少？直接给结果。")
 	check.Status = second.Status
-	if first.Signature == "" || second.Signature == "" {
+	if check.Status == 0 {
+		check.Status = first.Status
+	}
+
+	samples := make([]sigSample, 0, 3)
+	if s := strings.TrimSpace(first.Signature); s != "" {
+		samples = append(samples, sigSample{raw: s, info: thinking.InspectSignature(s, firstAt)})
+	}
+	if s := strings.TrimSpace(second.Signature); s != "" {
+		samples = append(samples, sigSample{raw: s, info: thinking.InspectSignature(s, secondAt)})
+	}
+	if s := strings.TrimSpace(opts.Signature); s != "" {
+		at := opts.SignatureCapturedAt
+		if at.IsZero() {
+			at = firstAt
+		}
+		samples = append(samples, sigSample{raw: s, info: thinking.InspectSignature(s, at)})
+	}
+	if len(samples) == 0 {
 		check.Skipped = true
-		check.Detail = "两次 thinking 都没拿到签名，不能据此判断现签"
+		check.Detail = "两次 thinking 都没拿到签名，无法解析签名时间"
 		return check
 	}
-	if first.Signature == second.Signature {
+
+	for _, s := range samples {
+		if s.info.Forged {
+			check.Detail = fmt.Sprintf("检测到伪造签名信封（%s）", s.info.ForgeReason)
+			return check
+		}
+	}
+
+	identical := first.Signature != "" && first.Signature == second.Signature
+	timestamped := make([]sigSample, 0, len(samples))
+	for _, s := range samples {
+		if s.info.HasTimestamp {
+			timestamped = append(timestamped, s)
+		}
+	}
+
+	if len(timestamped) > 0 {
+		var worstStale *sigSample
+		for i := range timestamped {
+			if timestamped[i].info.Stale {
+				if worstStale == nil || math.Abs(float64(timestamped[i].info.AgeSeconds)) > math.Abs(float64(worstStale.info.AgeSeconds)) {
+					worstStale = &timestamped[i]
+				}
+			}
+		}
+		if worstStale != nil {
+			ageLabel := formatSigSkew(worstStale.info.AgeSeconds)
+			cstTime := formatSigCST(worstStale.info.Timestamp)
+			if identical {
+				check.Detail = fmt.Sprintf("历史/缓存复签（%s，%s，ch.f21=%d；两次签名完全相同）",
+					cstTime, ageLabel, worstStale.info.Timestamp)
+			} else if first.Signature != "" && second.Signature != "" {
+				check.Detail = fmt.Sprintf("历史/缓存复签（%s，%s，ch.f21=%d；两次签名不同仍属旧签池复用）",
+					cstTime, ageLabel, worstStale.info.Timestamp)
+			} else {
+				check.Detail = fmt.Sprintf("历史/缓存复签（%s，%s，ch.f21=%d）",
+					cstTime, ageLabel, worstStale.info.Timestamp)
+			}
+			return check
+		}
+		if identical {
+			firstTS := timestamped[0]
+			check.Detail = fmt.Sprintf("两次签名完全相同，确认为复签/固定签名（ch.f21=%d，%s）",
+				firstTS.info.Timestamp, formatSigCST(firstTS.info.Timestamp))
+			return check
+		}
+		for _, s := range timestamped {
+			if !s.info.Complete {
+				check.Detail = fmt.Sprintf("签名带现时间戳（ch.f21=%d，%s）但信封字段不完整（半成品）",
+					s.info.Timestamp, formatSigCST(s.info.Timestamp))
+				return check
+			}
+		}
+		check.Pass = true
+		if len(timestamped) >= 2 && first.Signature != "" && second.Signature != "" {
+			check.Detail = fmt.Sprintf("解析 ch.f21 均为现签（%s，偏 %ds / %ds；两次签名不同 %d / %d 字节）",
+				formatSigCST(timestamped[0].info.Timestamp),
+				timestamped[0].info.AgeSeconds, timestamped[1].info.AgeSeconds,
+				len(first.Signature), len(second.Signature))
+		} else {
+			check.Detail = fmt.Sprintf("解析 ch.f21 为现签（%s，偏 %ds）",
+				formatSigCST(timestamped[0].info.Timestamp), timestamped[0].info.AgeSeconds)
+		}
+		return check
+	}
+
+	// No plaintext ch.f21 timestamp in any envelope (e.g. Anthropic v4 encrypted
+	// envelopes). Identical bytes still prove fixed replay; distinct bytes without
+	// a decodable timestamp cannot prove freshness, so mark skipped rather than
+	// claiming fresh without timestamp evidence.
+	if identical {
 		check.Detail = "两次签名完全相同，疑似复签/固定签名"
 		return check
 	}
-	check.Pass = true
-	check.Detail = fmt.Sprintf("两次签名不同（%d / %d 字节）", len(first.Signature), len(second.Signature))
+	if first.Signature == "" || second.Signature == "" {
+		check.Skipped = true
+		check.Detail = "仅拿到单次无时间戳签名，无法通过时间判断现签"
+		return check
+	}
+	check.Skipped = true
+	if samples[0].info.Authentic && samples[1].info.Authentic {
+		check.Detail = fmt.Sprintf("标准 v%d 加密信封无明文 ch.f21 时间戳，无法按时间验证现签（仅确认两次签名不同 %d / %d 字节）",
+			samples[0].info.Version, len(first.Signature), len(second.Signature))
+		return check
+	}
+	check.Detail = fmt.Sprintf("签名未解析出 ch.f21 时间戳，无法按时间验证现签（两次签名长度 %d / %d 字节）",
+		len(first.Signature), len(second.Signature))
 	return check
 }
 

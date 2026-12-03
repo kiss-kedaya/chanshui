@@ -672,10 +672,16 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	wg.Wait()
 	if q.ClaudeDeep && gateway.IsClaude(q.Model) && len(t.Verdict.Sections) == 0 {
 		sig, thinkingText, prior := "", "", ""
+		var sigCapturedAt time.Time
 		t.mu.Lock()
 		if m, ok := t.Verdict.Thinking.(map[string]any); ok {
 			sig, _ = m["signature"].(string)
 			thinkingText, _ = m["thinking_text"].(string)
+			if ts, ok := asInt64(m["sig_timestamp"]); ok && ts > 0 {
+				if age, ok := asInt64(m["sig_age_seconds"]); ok {
+					sigCapturedAt = time.Unix(ts+age, 0)
+				}
+			}
 			if src, _ := m["source"].(string); src != "" {
 				if answer, ok := t.answers[src]; ok {
 					prior = answer.Prompt
@@ -693,9 +699,10 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		}
 		deepStart := time.Now()
 		v, e := claudecheck.RunWithOptions(ctx, deepAdapter{g, q.Timeout}, q.Model, claudecheck.Options{
-			Signature:    sig,
-			ThinkingText: thinkingText,
-			PriorUser:    prior,
+			Signature:           sig,
+			SignatureCapturedAt: sigCapturedAt,
+			ThinkingText:        thinkingText,
+			PriorUser:           prior,
 		}, q.Timeout)
 		t.mu.Lock()
 		t.Verdict.ClaudeDeep = sanitize(v, q.Key)
@@ -1846,6 +1853,22 @@ func questionImages(q iq.Question) []gateway.Image {
 // section on text-only models.
 // shortcut: keyword match on the 400/422 detail; revisit if upstreams start
 // returning structured error codes.
+func asInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		return int64(n), true
+	case json.Number:
+		parsed, err := n.Int64()
+		return parsed, err == nil
+	default:
+		return 0, false
+	}
+}
+
 func unsupportedImage(msg string) bool {
 	lower := strings.ToLower(msg)
 	if !strings.Contains(lower, "http 400") && !strings.Contains(lower, "http 422") {

@@ -8,10 +8,58 @@ import (
 	"time"
 )
 
-// sigSkewSeconds mirrors the probe scripts: signatures generated within five
+// SigSkewSeconds mirrors the probe scripts: signatures generated within five
 // minutes of the response count as fresh; anything older is a cached or
 // replayed signature.
-const sigSkewSeconds = 300
+const SigSkewSeconds = 300
+
+const sigSkewSeconds = SigSkewSeconds
+
+// SignatureInfo is the exported anatomy of a decoded Claude thinking signature,
+// reused by claudecheck to judge fresh vs cached/replayed signatures via ch.f21.
+type SignatureInfo struct {
+	Class        string
+	Version      int
+	Fields       int
+	Infra        string
+	Timestamp    int64
+	HasTimestamp bool
+	AgeSeconds   int64
+	Fresh        bool
+	Stale        bool
+	Authentic    bool
+	Complete     bool
+	Forged       bool
+	ForgeReason  string
+	CipherLen    int
+	Model        string
+}
+
+// InspectSignature decodes one thinking signature at reference time now.
+func InspectSignature(signature string, now time.Time) SignatureInfo {
+	a, class := signatureAnatomy(signature, now)
+	info := SignatureInfo{
+		Class:        class,
+		Version:      a.Version,
+		Fields:       a.Fields,
+		Infra:        a.Infra,
+		Timestamp:    a.Timestamp,
+		HasTimestamp: a.HasTimestamp && a.Timestamp > 0,
+		Authentic:    a.Authentic,
+		Complete:     a.Complete,
+		Forged:       a.Forged,
+		ForgeReason:  a.ForgeReason,
+		CipherLen:    a.CipherLen,
+		Model:        signatureModel(signature),
+	}
+	if info.HasTimestamp {
+		info.AgeSeconds = now.Unix() - info.Timestamp
+		skew := math.Abs(float64(info.AgeSeconds))
+		info.Stale = skew > sigSkewSeconds
+		info.Fresh = !info.Forged && info.Complete && !info.Stale
+	}
+	return info
+}
 
 // realSignatureFields are the protobuf fields a freshly generated Claude
 // thinking signature carries. Their absence marks a half-built envelope.

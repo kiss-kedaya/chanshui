@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Result mirrors the fields the deep checks read from a Messages response.
@@ -53,9 +54,10 @@ type Verdict struct {
 
 // Options carries optional prior thinking turn context into RunWithOptions.
 type Options struct {
-	Signature    string
-	ThinkingText string
-	PriorUser    string
+	Signature           string
+	SignatureCapturedAt time.Time
+	ThinkingText        string
+	PriorUser           string
 }
 
 const (
@@ -83,7 +85,7 @@ func RunWithOptions(ctx context.Context, c Caller, model string, opts Options, t
 	tasks := []func() Check{
 		func() Check { return hiUsage(ctx, c, model, timeoutSeconds) },
 		func() Check { return behaviorInjection(ctx, c, model, timeoutSeconds) },
-		func() Check { return signatureFresh(ctx, c, model, timeoutSeconds) },
+		func() Check { return signatureFresh(ctx, c, model, opts, timeoutSeconds) },
 		func() Check { return systemPassthrough(ctx, c, model, timeoutSeconds) },
 		func() Check { return structuredOutput(ctx, c, model, timeoutSeconds) },
 		func() Check { return effortScaling(ctx, c, model, timeoutSeconds) },
