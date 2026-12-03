@@ -505,6 +505,16 @@ export interface BankStats {
   numeric_families: string[];
   source?: { commit: string; synced_at: string; built_at: string };
 }
+export interface SiteStats {
+  today: number;
+  total: number;
+  today_web: number;
+  today_api: number;
+  total_web: number;
+  total_api: number;
+  day: string;
+  timezone: string;
+}
 export interface HistorySummary {
   report_id: string;
   id: number;
@@ -594,10 +604,10 @@ async function request<T>(
   retried = false,
 ): Promise<T> {
   const isGet = body === undefined;
-  const publicRead = isGet && /^\/api\/(detect\/|reports\/|history(?:\?|\/|$)|bank\/stats)/.test(path);
+  const publicRead = isGet && /^\/api\/(detect\/|reports\/|history(?:\?|\/|$)|bank\/stats|stats(?:\?|$))/.test(path);
   // Report, history and stats reads carry validators and explicit cache headers.
   // Polling endpoints stay uncached so progress never comes from a stale browser entry.
-  const httpCacheable = isGet && /^\/api\/(reports\/|history(?:\?|\/|$)|bank\/stats)/.test(path);
+  const httpCacheable = isGet && /^\/api\/(reports\/|history(?:\?|\/|$)|bank\/stats|stats(?:\?|$))/.test(path);
   const cacheableRead = publicRead;
   const snapshotKey = token ? path + "::authorized" : path;
   const snapshot = cacheableRead ? readSnapshots.get(snapshotKey) : undefined;
@@ -686,6 +696,8 @@ export const getDetect = (id: string, signal?: AbortSignal, token?: string) =>
   request<DetectTask>("/api/detect/" + encodeURIComponent(id), undefined, token, signal);
 export const getBankStats = (signal?: AbortSignal) =>
   request<BankStats>("/api/bank/stats", undefined, undefined, signal);
+export const getSiteStats = (signal?: AbortSignal) =>
+  request<SiteStats>("/api/stats", undefined, undefined, signal);
 export const getHistory = (limit = 10, before?: number, signal?: AbortSignal) =>
   request<HistorySummary[]>(
     "/api/history?limit=" + limit + (before ? "&before=" + before : ""),

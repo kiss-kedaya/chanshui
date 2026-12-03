@@ -7,6 +7,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { reportPath } from "@/lib/report-view";
 import { getHistory, HistorySummary } from "@/lib/api";
 import { formatLocaleDate, formatLocaleNumber, useI18n } from "@/lib/i18n";
+import { useSiteStats } from "@/lib/site-stats";
 import { formatCompactTokens } from "@/lib/token-usage";
 
 const HISTORY_REFRESH_MS = 45000;
@@ -64,6 +65,7 @@ function SearchReportTracker({ onChange }: { onChange: (id: string) => void }) {
 
 export default function Sidebar() {
   const { t: tr, lang, locale } = useI18n();
+  const siteStats = useSiteStats();
   const [items, setItems] = useState<HistorySummary[]>([]),
     [error, setError] = useState("");
   const pathname = usePathname() || "/";
@@ -247,6 +249,57 @@ export default function Sidebar() {
           <span>{tr("接口文档")}</span>
         </Link>
       </nav>
+      <div
+        className="sidebar-stats"
+        aria-label={tr("全站检测统计")}
+        aria-busy={siteStats.status === "loading" ? "true" : undefined}
+      >
+        <div
+          className="sidebar-stat"
+          title={
+            siteStats.status === "ready"
+              ? tr("含网页 {web} 次 · API {api} 次", {
+                  web: formatLocaleNumber(siteStats.data.today_web, locale),
+                  api: formatLocaleNumber(siteStats.data.today_api, locale),
+                })
+              : tr("含 API")
+          }
+        >
+          <span className="sidebar-stat-label">
+            <i className="live-dot" aria-hidden="true" />
+            <span>{tr("今日已检测")}</span>
+          </span>
+          <strong className="sidebar-stat-val">
+            {siteStats.status === "ready"
+              ? formatLocaleNumber(siteStats.data.today, locale)
+              : siteStats.status === "loading"
+                ? "·"
+                : "—"}
+          </strong>
+        </div>
+        <div
+          className="sidebar-stat"
+          title={
+            siteStats.status === "ready"
+              ? tr("含网页 {web} 次 · API {api} 次", {
+                  web: formatLocaleNumber(siteStats.data.total_web, locale),
+                  api: formatLocaleNumber(siteStats.data.total_api, locale),
+                })
+              : tr("含 API")
+          }
+        >
+          <span className="sidebar-stat-label">
+            <span>{tr("累计已检测")}</span>
+          </span>
+          <strong className="sidebar-stat-val">
+            {siteStats.status === "ready"
+              ? formatLocaleNumber(siteStats.data.total, locale)
+              : siteStats.status === "loading"
+                ? "·"
+                : "—"}
+          </strong>
+        </div>
+      </div>
       <button
         type="button"
         className="mobile-history"

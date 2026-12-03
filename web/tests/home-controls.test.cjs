@@ -115,6 +115,34 @@ test("AuditHero renders all 6 numbered probe points", () => {
   assert.match(html, /<small>01<\/small>/);
   assert.match(html, /<small>06<\/small>/);
   assert.match(html, /反作弊拦截/);
+  assert.match(html, /class="hero-stats"/);
+  assert.match(html, /今日已检测/);
+  assert.match(html, /累计已检测/);
+  assert.match(html, /含 API/);
+});
+
+test("AuditHero renders site-wide today and total audit counts including API breakdown", () => {
+  const AuditHero = appRequire("@/components/AuditHero").default;
+  const { parseSiteStats } = appRequire("@/lib/site-stats");
+  const sample = parseSiteStats({
+    today: 420,
+    total: 65401,
+    today_web: 396,
+    today_api: 24,
+    total_web: 14617,
+    total_api: 50784,
+    day: "2026-12-03",
+    timezone: "UTC+8",
+  });
+  assert.ok(sample);
+  assert.equal(parseSiteStats({ today: -1, total: 1 }), null);
+  assert.equal(parseSiteStats(null), null);
+
+  const html = renderToStaticMarkup(React.createElement(AuditHero, { initialStats: sample }));
+  assert.match(html, /420/);
+  assert.match(html, /65,401/);
+  assert.match(html, /网页 396 · API 24/);
+  assert.match(html, /网页 14,617 · API 50,784/);
 });
 
 test("DetectPage wraps 高级设置, decouples Hint from label, and keeps 缓存读写 mounted", () => {

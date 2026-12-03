@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"github.com/kiss-kedaya/chanshui/internal/history"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func postPublic(s *Server, body, addr string) *httptest.ResponseRecorder {
@@ -152,5 +154,76 @@ func TestPublicAuditDeepSeekOfficialSectionGating(t *testing.T) {
 	okDS := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"deepseek-v4-pro","timeout":10,"sections":["deepseek_official"]}`, "203.0.113.31:1")
 	if okDS.Code != 202 {
 		t.Fatalf("deepseek_official on deepseek model %d %s", okDS.Code, okDS.Body.String())
+	}
+}
+
+func TestSiteStatsEndpointIncludesWebAndPublicAPIAndETag(t *testing.T) {
+	s, up, _, _ := testSetup(t)
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// One web job in detections.
+	webID, err := history.NewReportID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.CreateJob(context.Background(), history.Record{
+		ReportID:  webID,
+		CreatedAt: now,
+		BaseURL:   up.URL,
+		Model:     "claude-opus-5",
+		Verdict:   json.RawMessage(`{}`),
+		Questions: json.RawMessage(`[]`),
+	}, json.RawMessage(`[]`), "ctrl", "vis"); err != nil {
+		t.Fatal(err)
+	}
+
+	// One public API audit.
+	res := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"claude-opus-5","timeout":10,"sections":["injection"]}`, "203.0.113.40:1")
+	if res.Code != 202 {
+		t.Fatalf("postPublic %d %s", res.Code, res.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("GET /api/stats %d %s", w.Code, w.Body.String())
+	}
+	var got history.AuditStats
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode /api/stats: %v", err)
+	}
+	if got.Today != 2 || got.Total != 2 || got.TodayWeb != 1 || got.TodayAPI != 1 || got.TotalWeb != 1 || got.TotalAPI != 1 {
+		t.Fatalf("/api/stats = %+v, want today=2 total=2 (web=1 api=1)", got)
+	}
+	etag := w.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected ETag on /api/stats")
+	}
+	req304 := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
+	req304.Header.Set("If-None-Match", etag)
+	w304 := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w304, req304)
+	if w304.Code != 304 {
+		t.Fatalf("If-None-Match %d, want 304", w304.Code)
+	}
+
+	// /api/v1 keeps public_audits=1 and exposes combined today_audits/total_audits=2.
+	v1Req := httptest.NewRequest(http.MethodGet, "/api/v1", nil)
+	v1W := httptest.NewRecorder()
+	s.Handler().ServeHTTP(v1W, v1Req)
+	if v1W.Code != 200 {
+		t.Fatalf("GET /api/v1 %d %s", v1W.Code, v1W.Body.String())
+	}
+	var meta struct {
+		PublicAudits int64 `json:"public_audits"`
+		TodayAudits  int64 `json:"today_audits"`
+		TotalAudits  int64 `json:"total_audits"`
+	}
+	if err := json.Unmarshal(v1W.Body.Bytes(), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.PublicAudits != 1 || meta.TodayAudits != 2 || meta.TotalAudits != 2 {
+		t.Fatalf("/api/v1 meta = %+v, want public=1 today=2 total=2", meta)
 	}
 }

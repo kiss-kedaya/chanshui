@@ -154,7 +154,7 @@ type publicAuditRequest struct {
 }
 
 func (s *Server) publicIndex(w http.ResponseWriter, r *http.Request) {
-	count, err := s.store.PublicAuditCount(r.Context())
+	stats, err := s.store.AuditStats(r.Context())
 	if err != nil {
 		reply(w, 503, map[string]string{"error": "公益次数暂时读不到"})
 		return
@@ -162,7 +162,9 @@ func (s *Server) publicIndex(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, map[string]any{
 		"name":          "chanshui",
 		"version":       "v1",
-		"public_audits": count,
+		"public_audits": stats.TotalAPI,
+		"today_audits":  stats.Today,
+		"total_audits":  stats.Total,
 		"rate_limit":    map[string]any{"limit": 1, "window_seconds": 60, "scope": "client_ip", "counts": "POST /api/v1/audits"},
 		"sections":      publicSectionOrder,
 		"docs":          "/docs",
@@ -333,6 +335,8 @@ func publicOpenAPI() map[string]any {
 											"name":          map[string]any{"type": "string"},
 											"version":       map[string]any{"type": "string"},
 											"public_audits": map[string]any{"type": "integer"},
+											"today_audits":  map[string]any{"type": "integer"},
+											"total_audits":  map[string]any{"type": "integer"},
 											"rate_limit":    map[string]any{"type": "object"},
 											"sections":      map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": sectionEnum}},
 											"docs":          map[string]any{"type": "string"},

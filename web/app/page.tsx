@@ -142,6 +142,7 @@ export default function DetectPage() {
       const d = await startDetect(settings());
       if (!saveJobControl({ jobId: d.task_id, token: d.control_token, expiresAt: d.expires_at }))
         setError(tr("浏览器未允许保存操作 key，刷新后将无法重试此任务"));
+      window.dispatchEvent(new Event("history-updated"));
       router.push(reportPath(d.report_id));
     } catch (e) {
       setError((e as Error).message);

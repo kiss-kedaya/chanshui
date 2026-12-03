@@ -3,13 +3,23 @@ package history
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 func (s *Store) AddPublicAudit(ctx context.Context) error {
+	return s.AddPublicAuditAt(ctx, time.Now())
+}
+
+func (s *Store) AddPublicAuditAt(ctx context.Context, now time.Time) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("history: store closed")
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE public_audits SET total = total + 1 WHERE id = 1`)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("history: public audit tx: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE public_audits SET total = total + 1 WHERE id = 1`)
 	if err != nil {
 		return fmt.Errorf("history: public audit count: %w", err)
 	}
@@ -19,6 +29,17 @@ func (s *Store) AddPublicAudit(ctx context.Context) error {
 	}
 	if n != 1 {
 		return fmt.Errorf("history: public audit counter missing")
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO audit_daily_counts(day, web_count, api_count) VALUES (?, 0, 1)
+		 ON CONFLICT(day) DO UPDATE SET api_count = api_count + 1`,
+		DayKey(now),
+	); err != nil {
+		return fmt.Errorf("history: daily public audit count: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("history: public audit commit: %w", err)
 	}
 	return nil
 }

@@ -1,9 +1,13 @@
 "use client";
+import AnimatedNumber from "@/components/AnimatedNumber";
 import Icon from "@/components/Icon";
-import { useI18n } from "@/lib/i18n";
+import { SiteStats } from "@/lib/api";
+import { formatLocaleNumber, useI18n } from "@/lib/i18n";
+import { useSiteStats } from "@/lib/site-stats";
 
-export default function AuditHero() {
-  const { t: tr } = useI18n();
+export default function AuditHero({ initialStats }: { initialStats?: SiteStats } = {}) {
+  const { t: tr, locale } = useI18n();
+  const stats = useSiteStats(initialStats);
   const points = [
     ["01", "模型指纹"],
     ["02", "隐藏注入"],
@@ -12,6 +16,21 @@ export default function AuditHero() {
     ["05", "识图能力"],
     ["06", "反作弊拦截"],
   ] as const;
+
+  const todayTitle =
+    stats.status === "ready"
+      ? tr("含网页 {web} 次 · API {api} 次", {
+          web: formatLocaleNumber(stats.data.today_web, locale),
+          api: formatLocaleNumber(stats.data.today_api, locale),
+        })
+      : undefined;
+  const totalTitle =
+    stats.status === "ready"
+      ? tr("含网页 {web} 次 · API {api} 次", {
+          web: formatLocaleNumber(stats.data.total_web, locale),
+          api: formatLocaleNumber(stats.data.total_api, locale),
+        })
+      : undefined;
 
   return (
     <section className="audit-hero" aria-labelledby="audit-title">
@@ -36,6 +55,62 @@ export default function AuditHero() {
             </li>
           ))}
         </ul>
+        <div
+          className="hero-stats"
+          aria-label={tr("全站检测统计")}
+          aria-busy={stats.status === "loading" ? "true" : undefined}
+        >
+          <div className="hero-stat" title={todayTitle}>
+            <span className="hero-stat-label">
+              <i className="live-dot" aria-hidden="true" />
+              <span>{tr("今日已检测")}</span>
+            </span>
+            <strong className="hero-stat-value">
+              {stats.status === "ready" ? (
+                <AnimatedNumber value={stats.data.today} />
+              ) : stats.status === "loading" ? (
+                <span className="hero-stat-skeleton" aria-hidden="true" />
+              ) : (
+                "—"
+              )}
+            </strong>
+            <span className="hero-stat-sub">
+              {stats.status === "ready" ? (
+                tr("网页 {web} · API {api}", {
+                  web: formatLocaleNumber(stats.data.today_web, locale),
+                  api: formatLocaleNumber(stats.data.today_api, locale),
+                })
+              ) : (
+                tr("含 API")
+              )}
+            </span>
+          </div>
+          <div className="hero-stat" title={totalTitle}>
+            <span className="hero-stat-label">
+              <span>{tr("累计已检测")}</span>
+              <em className="hero-stat-tag">{tr("含 API")}</em>
+            </span>
+            <strong className="hero-stat-value">
+              {stats.status === "ready" ? (
+                <AnimatedNumber value={stats.data.total} />
+              ) : stats.status === "loading" ? (
+                <span className="hero-stat-skeleton" aria-hidden="true" />
+              ) : (
+                "—"
+              )}
+            </strong>
+            <span className="hero-stat-sub">
+              {stats.status === "ready" ? (
+                tr("网页 {web} · API {api}", {
+                  web: formatLocaleNumber(stats.data.total_web, locale),
+                  api: formatLocaleNumber(stats.data.total_api, locale),
+                })
+              ) : (
+                tr("含 API")
+              )}
+            </span>
+          </div>
+        </div>
       </div>
       <div className="hero-foot-meta">
         <Icon name="shield" width="14" height="14" />

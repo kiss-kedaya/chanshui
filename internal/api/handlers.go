@@ -216,6 +216,7 @@ func (s *Server) Handler() http.Handler {
 		reply(w, 200, map[string]any{"status": "ready"})
 	})
 	m.HandleFunc("GET /api/bank/stats", s.stats)
+	m.HandleFunc("GET /api/stats", s.siteStats)
 	m.HandleFunc("POST /api/detect", s.start)
 	m.HandleFunc("GET /api/v1", s.publicIndex)
 	m.HandleFunc("GET /api/v1/openapi.json", s.publicOpenAPI)
@@ -349,6 +350,15 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(families)
 	w.Header().Set("Cache-Control", "public, max-age=60, s-maxage=120, stale-while-revalidate=300")
 	replyConditional(w, r, map[string]any{"supported_models": ids, "fingerprint_count": len(ids), "numeric_count": len(bank.Numeric.Models), "behavioral_count": len(bank.Behavioral.Models), "families": []string{"GPT", "Claude", "Gemini", "DeepSeek", "Grok", "GLM"}, "numeric_families": families, "source": bank.Source})
+}
+func (s *Server) siteStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := s.store.AuditStats(r.Context())
+	if err != nil {
+		reply(w, 503, map[string]string{"error": "统计次数暂时读不到"})
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=10, s-maxage=15, stale-while-revalidate=30")
+	replyConditional(w, r, stats)
 }
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	if s.draining.Load() {

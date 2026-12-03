@@ -56,12 +56,28 @@ func (s *Store) CreateJob(ctx context.Context, r Record, progress json.RawMessag
 	if !ValidReportID(r.ReportID) {
 		return 0, fmt.Errorf("invalid job ID")
 	}
-	expires := time.Now().Add(JobTTL).Unix()
-	res, e := s.db.ExecContext(ctx, "INSERT INTO detections(report_id,created_at,base_url,model,status,expires_at,progress_json,control_hash,visitor_hash,verdict_json,questions_json,iq_max) VALUES(?,?,?,?,?,?,?,?,?,?,?,100)", r.ReportID, r.CreatedAt, r.BaseURL, r.Model, "queued", expires, string(progress), controlHash, visitorHash, string(r.Verdict), string(r.Questions))
+	now := time.Now()
+	expires := now.Add(JobTTL).Unix()
+	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return 0, e
 	}
-	return res.LastInsertId()
+	defer tx.Rollback()
+	res, e := tx.ExecContext(ctx, "INSERT INTO detections(report_id,created_at,base_url,model,status,expires_at,progress_json,control_hash,visitor_hash,verdict_json,questions_json,iq_max) VALUES(?,?,?,?,?,?,?,?,?,?,?,100)", r.ReportID, r.CreatedAt, r.BaseURL, r.Model, "queued", expires, string(progress), controlHash, visitorHash, string(r.Verdict), string(r.Questions))
+	if e != nil {
+		return 0, e
+	}
+	id, e := res.LastInsertId()
+	if e != nil {
+		return 0, e
+	}
+	if e := bumpDailyWebTx(ctx, tx, r.CreatedAt, now); e != nil {
+		return 0, e
+	}
+	if e := tx.Commit(); e != nil {
+		return 0, e
+	}
+	return id, nil
 }
 func (s *Store) UpdateJob(ctx context.Context, r Record, progress json.RawMessage) error {
 	res, e := s.db.ExecContext(ctx, "UPDATE detections SET status=?,progress_json=?,verdict_json=?,iq_score=?,total_score=?,thinking_pass=?,family=?,control_hash=CASE WHEN ?='done' THEN '' ELSE control_hash END WHERE report_id=? AND expires_at>?", r.Status, string(progress), string(r.Verdict), nullableInt(r.IQScore), nullableInt(r.TotalScore), nullableBool(r.ThinkingPass), r.Family, r.Status, r.ReportID, time.Now().Unix())

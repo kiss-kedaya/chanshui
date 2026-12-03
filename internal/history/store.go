@@ -3,6 +3,7 @@
 package history
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -115,6 +116,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateAuditCounts(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if path != ":memory:" {
 		db.SetMaxOpenConns(8)
 		db.SetMaxIdleConns(8)
@@ -152,7 +157,13 @@ func (s *Store) Save(rec Record) (int64, error) {
 	if rec.IQMax == 0 {
 		rec.IQMax = 100
 	}
-	res, err := s.db.Exec(`INSERT INTO detections(
+	now := time.Now()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("history: save tx: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO detections(
 		report_id, created_at, base_url, model,
 		injection, slope,
 		family, family_prob, top_model, top_prob,
@@ -163,7 +174,7 @@ func (s *Store) Save(rec Record) (int64, error) {
 		nullableInt(rec.Injection), nullableFloat(rec.Slope),
 		rec.Family, nullableFloat(rec.FamilyProb), rec.TopModel, nullableFloat(rec.TopProb),
 		nullableBool(rec.ThinkingPass), rec.ThinkingNote,
-		nullableInt(rec.IQScore), rec.IQMax, verdict, time.Now().Add(JobTTL).Unix(),
+		nullableInt(rec.IQScore), rec.IQMax, verdict, now.Add(JobTTL).Unix(),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("history: save: %w", err)
@@ -171,6 +182,12 @@ func (s *Store) Save(rec Record) (int64, error) {
 	id, err := res.LastInsertId()
 	if err != nil {
 		return 0, fmt.Errorf("history: last id: %w", err)
+	}
+	if err := bumpDailyWebTx(context.Background(), tx, rec.CreatedAt, now); err != nil {
+		return 0, fmt.Errorf("history: save daily count: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("history: save commit: %w", err)
 	}
 	return id, nil
 }

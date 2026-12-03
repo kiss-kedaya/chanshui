@@ -367,6 +367,158 @@
   padding: 14px 32px 18px;
 }
 
+/* ---- 6b. Site Audit Counters (AuditHero & Sidebar) ---- */
+.hero-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin-top: 16px;
+}
+.hero-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hero-chip-border);
+  background: var(--hero-chip-bg);
+  transition:
+    border-color var(--t-fast) ease,
+    background var(--t-fast) ease;
+}
+.hero-stat-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--hero-muted);
+}
+.hero-stat-label > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hero-stat-tag {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  color: var(--hero-chip-num);
+  background: color-mix(in srgb, var(--hero-chip-num) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--hero-chip-num) 24%, transparent);
+}
+.hero-stat-value {
+  display: flex;
+  align-items: baseline;
+  min-height: 29px;
+  font-family: var(--font-mono);
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--hero-ink);
+}
+.hero-stat-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  color: var(--hero-muted);
+  overflow-wrap: break-word;
+}
+.hero-stat-skeleton {
+  display: inline-block;
+  width: 72px;
+  height: 20px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--hero-ink) 8%, transparent) 0%,
+    color-mix(in srgb, var(--hero-ink) 16%, transparent) 50%,
+    color-mix(in srgb, var(--hero-ink) 8%, transparent) 100%
+  );
+  background-size: 200% 100%;
+  animation: hero-stat-glint 1.35s ease-in-out infinite;
+}
+@keyframes hero-stat-glint {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+.sidebar-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 14px 2px 0;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--sidebar-border);
+  background: color-mix(in srgb, var(--sidebar-hover) 72%, transparent);
+}
+.sidebar-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.sidebar-stat + .sidebar-stat {
+  padding-left: 8px;
+  border-left: 1px solid var(--sidebar-border);
+}
+.sidebar-stat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--sidebar-muted);
+}
+.sidebar-stat-label > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-stat-label .live-dot {
+  width: 6px;
+  height: 6px;
+}
+.sidebar-stat-val {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
+  color: var(--sidebar-active-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-stat-skeleton {
+    animation: none;
+  }
+}
+
 /* ---- 7. Calm ErrorFold ---- */
 .error-mark,
 .error-mark .error-ring {
@@ -402,6 +554,28 @@
   .hero-foot-meta {
     padding: 12px 19px 14px;
   }
+  .hero-stats {
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .hero-stat {
+    padding: 10px 11px;
+  }
+  .hero-stat-value {
+    min-height: 24px;
+    font-size: 19px;
+  }
+  .hero-stat-sub {
+    font-size: 10.5px;
+  }
+  .sidebar-stats {
+    display: none;
+  }
+  .mobile-open .sidebar-stats {
+    grid-column: 1 / -1;
+    display: grid;
+    margin: 12px 0 0;
+  }
   .error-detail,
   .error-compact .error-detail {
     margin: 0 12px 12px 14px;
@@ -415,7 +589,8 @@
 }
 
 @media (max-width: 360px) {
-  .hero-points {
+  .hero-points,
+  .hero-stats {
     grid-template-columns: minmax(0, 1fr);
   }
 }
