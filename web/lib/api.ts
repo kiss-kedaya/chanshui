@@ -266,6 +266,33 @@ export interface DeepSeekOfficialVerdict {
   checks: DeepSeekOfficialCheck[];
   error?: string;
 }
+export interface KimiKVVCheck {
+  name: string;
+  title: string;
+  status?: number;
+  pass: boolean;
+  skipped?: boolean;
+  soft?: boolean;
+  detail?: string;
+}
+export interface KimiKVVVerdict {
+  status: "verified" | "suspicious" | "failed" | "unknown" | string;
+  verified: boolean | null;
+  model_generation?: string;
+  vendor_mode?: string;
+  passed: number;
+  total: number;
+  hard_passed: number;
+  hard_total: number;
+  softland_detected?: boolean;
+  prompt_tokens_observed?: number;
+  prompt_tokens_expected?: number;
+  tool_call_id?: string;
+  reason: string;
+  note?: string;
+  checks: KimiKVVCheck[];
+  error?: string;
+}
 export interface DetectVerdict {
   timing?: { started_at: string; finished_at?: string; total_ms: number; last_run_ms: number; runs: number };
   usage?: UsageSummary | null;
@@ -274,6 +301,7 @@ export interface DetectVerdict {
   tools?: CapabilityResult | null;
   web?: CapabilityResult | null;
   deepseek_official?: DeepSeekOfficialVerdict | null;
+  kimi_kvv?: KimiKVVVerdict | null;
   knowledge?: KnowledgeVerdict | null;
   token_inflation?: TokenInflationVerdict | null;
   vision?: VisionVerdict | null;

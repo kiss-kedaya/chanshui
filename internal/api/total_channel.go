@@ -68,6 +68,37 @@ func deepseekChannelParts(v Verdict, model string, selected map[string]bool) []i
 	}}
 }
 
+// kimiChannelParts scores the Kimi Vendor Verifier (KVV) audit over answered
+// non-soft contract checks. Soft-landing HTTP 200 on invalid parameter bounds
+// zeroes the section outright.
+func kimiChannelParts(v Verdict, model string, selected map[string]bool) []integrity.Part {
+	if !gateway.IsKimi(model) {
+		return nil
+	}
+	if selected != nil && !selected["kimi_kvv"] {
+		return nil
+	}
+	m, ok := v.KimiKVV.(map[string]any)
+	if !ok {
+		return nil
+	}
+	points, max := countHardChecks(m["checks"])
+	if max <= 0 {
+		return nil
+	}
+	if softland, _ := m["softland_detected"].(bool); softland {
+		points = 0
+	}
+	return []integrity.Part{{
+		Key:        "kimi_kvv",
+		Label:      "Kimi KVV 校验",
+		Applicable: true,
+		Known:      true,
+		Points:     points,
+		MaxPoints:  max,
+	}}
+}
+
 // countHardChecks counts passes among non-skipped, non-soft checks.
 func countHardChecks(list any) (points, max int) {
 	items, _ := list.([]any)

@@ -16,7 +16,7 @@ import (
 
 const publicRate = time.Minute
 
-var publicSectionOrder = []string{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "iq", "vision"}
+var publicSectionOrder = []string{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "iq", "vision"}
 
 func clientHost(r *http.Request) string {
 	if ip := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); ip != nil {
@@ -96,13 +96,16 @@ func parsePublicSections(raw json.RawMessage, model string) (map[string]bool, []
 		if !allowed[id] {
 			return nil, nil, fmt.Errorf("未知检测板块: %s", id)
 		}
-		if id != "thinking" && id != "deepseek_official" {
+		if id != "thinking" && id != "deepseek_official" && id != "kimi_kvv" {
 			sawOther = true
 		}
 		if id == "thinking" && !gateway.IsClaude(model) {
 			continue
 		}
 		if id == "deepseek_official" && !gateway.IsDeepSeek(model) {
+			continue
+		}
+		if id == "kimi_kvv" && !gateway.IsKimi(model) {
 			continue
 		}
 		selected[id] = true
@@ -118,6 +121,12 @@ func parsePublicSections(raw json.RawMessage, model string) (map[string]bool, []
 			return nil, nil, fmt.Errorf("DeepSeek 原厂鉴定只适用于 deepseek- 前缀模型")
 		}
 		skipped = append(skipped, map[string]string{"id": "deepseek_official", "reason": "DeepSeek 原厂鉴定只适用于 deepseek- 前缀模型，已跳过"})
+	}
+	if !gateway.IsKimi(model) && containsSection(list, "kimi_kvv") {
+		if !sawOther && len(selected) == 0 {
+			return nil, nil, fmt.Errorf("Kimi KVV 校验只适用于 kimi- / moonshot- 前缀模型")
+		}
+		skipped = append(skipped, map[string]string{"id": "kimi_kvv", "reason": "Kimi KVV 校验只适用于 kimi- / moonshot- 前缀模型，已跳过"})
 	}
 	if len(selected) == 0 {
 		return nil, nil, fmt.Errorf("至少选择一个检测板块")
@@ -229,7 +238,7 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 	t.Verdict.ScoringVersion = "2026-11-28-v10-encoded-iq"
 	names := map[string]string{
 		"fingerprint": "模型指纹归因", "injection": "注入大小", "cache": "缓存读写验证",
-		"tools": "工具调用检测", "web": "联网检测", "knowledge": "知识截止日期", "token_inflation": "Token 膨胀检测", "thinking": "思维链回传", "deepseek_official": "DeepSeek 原厂鉴定",
+		"tools": "工具调用检测", "web": "联网检测", "knowledge": "知识截止日期", "token_inflation": "Token 膨胀检测", "thinking": "思维链回传", "deepseek_official": "DeepSeek 原厂鉴定", "kimi_kvv": "Kimi KVV 校验",
 		"vision": "识图能力",
 	}
 	for _, section := range orderedSections(selected) {
@@ -310,13 +319,13 @@ func (s *Server) publicGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func publicOpenAPI() map[string]any {
-	sectionEnum := []any{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "iq", "vision"}
+	sectionEnum := []any{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "iq", "vision"}
 	return map[string]any{
 		"openapi": "3.1.0",
 		"info": map[string]any{
 			"title":       "掺水？公共检测 API",
 			"version":     "v1",
-			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果只留在内存 24 小时，不写入全站检测历史。省略 sections 或传 all 时跑全部板块，包含缓存和识图。非 claude- 模型会跳过 thinking；非 deepseek- 模型会跳过 deepseek_official。总分只按本次选中的板块重算到 100。知识截止日期与 Token 膨胀检测不进总分。",
+			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果只留在内存 24 小时，不写入全站检测历史。省略 sections 或传 all 时跑全部板块，包含缓存和识图。非 claude- 模型会跳过 thinking；非 deepseek- 模型会跳过 deepseek_official；非 kimi-/moonshot- 模型会跳过 kimi_kvv。总分只按本次选中的板块重算到 100。知识截止日期与 Token 膨胀检测不进总分。",
 		},
 		"servers": []any{map[string]any{"url": "/"}},
 		"paths": map[string]any{
@@ -456,6 +465,7 @@ func publicOpenAPI() map[string]any {
 													"token_inflation":   map[string]any{"type": "object"},
 													"thinking":          map[string]any{"type": "object"},
 													"deepseek_official": map[string]any{"type": "object"},
+													"kimi_kvv":          map[string]any{"type": "object"},
 													"iq":                map[string]any{"type": "object"},
 													"vision":            map[string]any{"type": "object"},
 													"anticheat":         map[string]any{"type": "object"},

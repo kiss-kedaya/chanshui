@@ -32,7 +32,7 @@ const PRESETS: { id: PresetId; label: string; sections: "all" | string[] }[] = [
   { id: "iq_vision", label: "仅识图与推理", sections: ["iq", "vision"] },
 ];
 
-const SECTION_META: Record<string, { badge: "scored" | "unscored" | "claude" | "deepseek"; desc: string }> = {
+const SECTION_META: Record<string, { badge: "scored" | "unscored" | "claude" | "deepseek" | "kimi"; desc: string }> = {
   fingerprint: { badge: "scored", desc: "数字或行为基线比对，99.9% 以上确认异型才扣分" },
   injection: { badge: "scored", desc: "估算隐藏系统提示词偏移（Claude 走缓存首写阈值）" },
   cache: { badge: "scored", desc: "6 轮串行验证前缀缓存命中率与衔接" },
@@ -42,6 +42,7 @@ const SECTION_META: Record<string, { badge: "scored" | "unscored" | "claude" | "
   token_inflation: { badge: "unscored", desc: "连续 3 轮（10–100 / 100–1000 / 1000–10000）对比输入输出计量，暂不计分" },
   thinking: { badge: "claude", desc: "审计思考摘要、签名真伪、篡改拒绝与协议严格性" },
   deepseek_official: { badge: "deepseek", desc: "核验 Logprobs 透传、原生缓存计费字段、call_00_ 工具 ID、非法参数严格性与 SSE 帧，鉴别官方原厂 Key" },
+  kimi_kvv: { badge: "kimi", desc: "依据 Moonshot 官方 KVV 套件，核验参数边界、128 字符工具名、Schema 正则防截断、异常工具拒收、严格 json_schema、流式 Prompt Token 基准与 K3 特性" },
   iq: { badge: "scored", desc: "9 道随机编码防背题精确求解推理题" },
   vision: { badge: "scored", desc: "动态 K 线图表识图与收盘个位求和双维度评分" },
 };
@@ -175,7 +176,7 @@ const items: Item[] = [
   "version": "v1",
   "public_audits": 128,
   "rate_limit": {"limit": 1, "window_seconds": 60, "scope": "client_ip", "counts": "POST /api/v1/audits"},
-  "sections": ["fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "iq", "vision"],
+  "sections": ["fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "iq", "vision"],
   "docs": "/docs",
   "openapi": "/api/v1/openapi.json",
   "history": false,
@@ -447,6 +448,7 @@ export default function DocsPage() {
       ["token_inflation", "Token 膨胀检测"],
       ["thinking", "思维链回传"],
       ["deepseek_official", "DeepSeek 原厂鉴定"],
+      ["kimi_kvv", "Kimi KVV 校验"],
       ["iq", "推理表现"],
       ["vision", "识图能力"],
     ],
@@ -662,9 +664,13 @@ export default function DocsPage() {
                       ? t("仅 Claude")
                       : meta?.badge === "deepseek"
                         ? t("仅 DeepSeek")
-                        : t("计分");
+                        : meta?.badge === "kimi"
+                          ? t("仅 Kimi")
+                          : t("计分");
                 const badgeClass =
-                  meta?.badge === "deepseek" ? "is-claude" : "is-" + (meta?.badge || "scored");
+                  meta?.badge === "deepseek" || meta?.badge === "kimi"
+                    ? "is-claude"
+                    : "is-" + (meta?.badge || "scored");
                 return (
                   <li key={id}>
                     <div className="api-section-head">

@@ -243,3 +243,58 @@ func TestDeepSeekOfficialChannelScoring(t *testing.T) {
 		}
 	}
 }
+
+func TestKimiKVVChannelScoring(t *testing.T) {
+	base := Verdict{
+		Fingerprint: map[string]any{"family": "kimi", "top_model": "kimi-k3", "used_outputs": 3},
+		IQ:          map[string]any{"complete": true, "score": 100},
+		Vision:      map[string]any{"score": 100},
+		Injection:   map[string]any{"score": 10},
+		Tools:       map[string]any{"pass": true},
+		Web:         map[string]any{"status": "unsupported", "pass": nil, "protocol": "chat"},
+		KimiKVV: map[string]any{
+			"status": "verified",
+			"checks": []any{
+				map[string]any{"name": "param_bounds", "pass": true},
+				map[string]any{"name": "immutable_params", "pass": false, "soft": true},
+				map[string]any{"name": "tool_name_128", "pass": true},
+				map[string]any{"name": "tool_schema_pattern", "pass": true},
+				map[string]any{"name": "toolcall_reject", "pass": true},
+				map[string]any{"name": "tool_choice_none", "pass": true},
+				map[string]any{"name": "response_format", "pass": true},
+				map[string]any{"name": "prompt_tokens", "pass": true},
+				map[string]any{"name": "thinking_stop", "pass": true},
+				map[string]any{"name": "k3_dynamic_tools", "pass": true},
+			},
+		},
+	}
+	full := buildTotal(base, "kimi-k3")
+	if full.Score != 100 {
+		t.Fatalf("verified kimi_kvv with soft-only miss must score 100, got %d %+v", full.Score, full.Parts)
+	}
+	part, ok := findPart(full.Parts, "kimi_kvv")
+	if !ok || !part.Applicable || part.Points != 9 || part.MaxPoints != 9 || part.Contribution != part.Coefficient {
+		t.Fatalf("unexpected kimi_kvv part: %+v", part)
+	}
+
+	softland := base
+	softland.KimiKVV = map[string]any{
+		"status":            "failed",
+		"softland_detected": true,
+		"checks": []any{
+			map[string]any{"name": "param_bounds", "pass": false},
+			map[string]any{"name": "tool_name_128", "pass": true},
+		},
+	}
+	penalized := buildTotal(softland, "kimi-k3")
+	p2, ok := findPart(penalized.Parts, "kimi_kvv")
+	if !ok || p2.Points != 0 || p2.Contribution != 0 {
+		t.Fatalf("softland should zero kimi_kvv part: %+v", p2)
+	}
+
+	for _, p := range buildTotal(base, "claude-sonnet-5").Parts {
+		if p.Key == "kimi_kvv" {
+			t.Fatalf("kimi_kvv applied to non-kimi model: %+v", p)
+		}
+	}
+}

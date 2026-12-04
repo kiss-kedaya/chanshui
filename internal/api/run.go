@@ -9,6 +9,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/deepseekcheck"
 	"github.com/kiss-kedaya/chanshui/internal/fingerprint"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/kimicheck"
 
 	"context"
 	"encoding/base64"
@@ -65,6 +66,25 @@ func (a deepseekAdapter) PostChatRaw(ctx context.Context, path string, body map[
 		return deepseekcheck.RawResponse{}, e
 	}
 	return deepseekcheck.RawResponse{
+		Status:      raw.Status,
+		ContentType: raw.ContentType,
+		Body:        raw.Body,
+		SSEData:     raw.SSEData,
+		Ms:          raw.Ms,
+		Err:         raw.Err,
+	}, nil
+}
+
+type kimiAdapter struct {
+	g gateway.Client
+}
+
+func (a kimiAdapter) PostChatRaw(ctx context.Context, path string, body map[string]any, timeoutSeconds int) (kimicheck.RawResponse, error) {
+	raw, e := a.g.PostChatRaw(ctx, path, body, timeoutSeconds)
+	if e != nil {
+		return kimicheck.RawResponse{}, e
+	}
+	return kimicheck.RawResponse{
 		Status:      raw.Status,
 		ContentType: raw.ContentType,
 		Body:        raw.Body,
@@ -441,6 +461,8 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 				t.Verdict.Thinking = result
 			case "deepseek_official":
 				t.Verdict.DeepSeekOfficial = result
+			case "kimi_kvv":
+				t.Verdict.KimiKVV = result
 			case "vision":
 				t.Verdict.Vision = result
 			}
@@ -554,6 +576,11 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			}
 			dsMu.Unlock()
 			return deepseekcheck.Run(ctx, deepseekAdapter{g}, q.Model, opts, q.Timeout), nil
+		})
+	}
+	if gateway.IsKimi(q.Model) {
+		job("kimi_kvv", func() (any, error) {
+			return kimicheck.Run(ctx, kimiAdapter{g}, q.Model, q.Timeout), nil
 		})
 	}
 	job("knowledge", func() (any, error) {
@@ -934,6 +961,12 @@ func (s *Server) shortCircuitBlocked(t *Task, q Request, selected map[string]boo
 	if gateway.IsDeepSeek(q.Model) && want("deepseek_official") {
 		t.Verdict.DeepSeekOfficial = map[string]any{
 			"status": "unofficial", "official": false, "passed": 0, "total": 0,
+			"hard_passed": 0, "hard_total": 0, "reason": note, "checks": []any{},
+		}
+	}
+	if gateway.IsKimi(q.Model) && want("kimi_kvv") {
+		t.Verdict.KimiKVV = map[string]any{
+			"status": "failed", "verified": false, "passed": 0, "total": 0,
 			"hard_passed": 0, "hard_total": 0, "reason": note, "checks": []any{},
 		}
 	}
@@ -1801,6 +1834,7 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 	}
 	parts = append(parts, claudeChannelParts(v, model, want("thinking"))...)
 	parts = append(parts, deepseekChannelParts(v, model, selected)...)
+	parts = append(parts, kimiChannelParts(v, model, selected)...)
 	return integrity.Compose(parts)
 }
 

@@ -104,6 +104,7 @@ type Verdict struct {
 	ClaudeDeep       any                    `json:"claude_deep,omitempty"`
 	ForceCache       any                    `json:"force_cache,omitempty"`
 	DeepSeekOfficial any                    `json:"deepseek_official,omitempty"`
+	KimiKVV          any                    `json:"kimi_kvv,omitempty"`
 	Vision           any                    `json:"vision"`
 	Conversation     any                    `json:"conversation,omitempty"`
 	Cache            any                    `json:"cache"`
@@ -421,6 +422,9 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 		}
 		if gateway.IsDeepSeek(q.Model) {
 			t.Probes = append(t.Probes, Probe{ID: "deepseek_official", Name: "DeepSeek 原厂鉴定", Status: "queued"})
+		}
+		if gateway.IsKimi(q.Model) {
+			t.Probes = append(t.Probes, Probe{ID: "kimi_kvv", Name: "Kimi KVV 校验", Status: "queued"})
 		}
 		for _, item := range t.questions {
 			if item.ID == "vision" {

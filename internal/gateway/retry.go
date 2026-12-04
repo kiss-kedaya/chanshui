@@ -30,6 +30,17 @@ func IsClaude(model string) bool {
 func IsDeepSeek(model string) bool {
 	return strings.HasPrefix(modelWithoutProvider(model), "deepseek")
 }
+
+// IsKimi matches Kimi / Moonshot model names (including multi-segment provider
+// prefixes such as Pro/moonshotai/Kimi-K2.5 or accounts/fireworks/models/kimi-k3).
+func IsKimi(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndexByte(m, '/'); i >= 0 {
+		m = m[i+1:]
+	}
+	return strings.HasPrefix(m, "kimi") || strings.HasPrefix(m, "moonshot-") || strings.HasPrefix(m, "moonshot.")
+}
+
 func Protocol(model string) string {
 	m := modelWithoutProvider(model)
 	if IsClaude(m) {
@@ -38,7 +49,7 @@ func Protocol(model string) string {
 	if strings.HasPrefix(m, "gpt-") || strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") {
 		return "responses"
 	}
-	if strings.HasPrefix(m, "gemini-") || strings.HasPrefix(m, "deepseek-") || strings.HasPrefix(m, "grok-") || strings.HasPrefix(m, "glm-") || strings.HasPrefix(m, "kimi-") {
+	if strings.HasPrefix(m, "gemini-") || strings.HasPrefix(m, "deepseek-") || strings.HasPrefix(m, "grok-") || strings.HasPrefix(m, "glm-") || IsKimi(model) {
 		return "chat"
 	}
 	return "messages"

@@ -935,4 +935,20 @@ export const docsAdminRows: [string, string, string, string, string, string][] =
     "Logprobs 패스스루, 네이티브 캐시 필드, call_00_ 도구 ID, 파라미터 검증, SSE 형식으로 공식 정품 키 판별",
     "Проверяет logprobs, нативные поля кэша, ID call_00_, строгость параметров и SSE для выявления официальных ключей",
   ],
+  [
+    "仅 Kimi",
+    "Kimi only",
+    "僅 Kimi",
+    "Kimi 専用",
+    "Kimi 전용",
+    "Только Kimi",
+  ],
+  [
+    "依据 Moonshot 官方 KVV 套件，核验参数边界、128 字符工具名、Schema 正则防截断、异常工具拒收、严格 json_schema、流式 Prompt Token 基准与 K3 特性",
+    "Runs Moonshot's KVV checks: param bounds, 128-char tool names, regex schema fidelity, malformed tool rejection, strict json_schema, streaming prompt_tokens baseline, and K3 features",
+    "依據 Moonshot 官方 KVV 套件，核驗參數邊界、128 字符工具名、Schema 正則防截斷、異常工具拒收、嚴格 json_schema、串流 Prompt Token 基準與 K3 特性",
+    "Moonshot 公式 KVV に基づきパラメータ境界・128 文字ツール名・正規表現保真・不正ツール拒否・厳格 json_schema・Prompt Token 基準・K3 機能を検証",
+    "Moonshot 공식 KVV 기준으로 파라미터 경계·128자 도구명·정규식 보존·비정상 도구 거부·엄격 json_schema·Prompt Token 기준·K3 기능 검증",
+    "Проверяет контракт Moonshot KVV: границы параметров, имена до 128 симв., regex-точность, отказ кривых tool-запросов, json_schema, prompt_tokens и фичи K3",
+  ],
 ];

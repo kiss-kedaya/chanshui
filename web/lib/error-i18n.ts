@@ -298,6 +298,46 @@ export function translateError(text: string, tr: Translator): string {
   const fourRej = trimmed.match(/^四问都被上游拒绝，按不定处理：([\s\S]*)$/);
   if (fourRej) return tr("四问都被上游拒绝，按不定处理：{detail}", { detail: fourRej[1] });
 
+  const kvvPass = trimmed.match(/^核心 KVV 校验 (\d+)\/(\d+) 全通过(（[^）]+）)?，符合 Moonshot Kimi Vendor Verifier API 合约标准。$/);
+  if (kvvPass) {
+    return tr("核心 KVV 校验 {a}/{b} 全通过{mode}，符合 Moonshot Kimi Vendor Verifier API 合约标准。", {
+      a: kvvPass[1],
+      b: kvvPass[2],
+      mode: kvvPass[3] ? tr(kvvPass[3]) : "",
+    });
+  }
+
+  const kvvSus = trimmed.match(/^核心 KVV 校验通过 (\d+)\/(\d+)，存在 1 项协议\/推理实现偏离(（[^）]+）)?，建议核查下方明细。$/);
+  if (kvvSus) {
+    return tr("核心 KVV 校验通过 {a}/{b}，存在 1 项协议/推理实现偏离{mode}，建议核查下方明细。", {
+      a: kvvSus[1],
+      b: kvvSus[2],
+      mode: kvvSus[3] ? tr(kvvSus[3]) : "",
+    });
+  }
+
+  const kvvFail = trimmed.match(/^核心 KVV 校验仅通过 (\d+)\/(\d+)（(\d+) 项不达标），接口实现或后端模型偏离 Kimi 官方标准。$/);
+  if (kvvFail) {
+    return tr("核心 KVV 校验仅通过 {a}/{b}（{n} 项不达标），接口实现或后端模型偏离 Kimi 官方标准。", {
+      a: kvvFail[1],
+      b: kvvFail[2],
+      n: kvvFail[3],
+    });
+  }
+
+  const kvvSoft = trimmed.match(/^检测到非法参数 HTTP 200 软着陆放行，核心 KVV 校验仅通过 (\d+)\/(\d+)，未通过 Kimi 供应商合规校验。$/);
+  if (kvvSoft) {
+    return tr("检测到非法参数 HTTP 200 软着陆放行，核心 KVV 校验仅通过 {a}/{b}，未通过 Kimi 供应商合规校验。", {
+      a: kvvSoft[1],
+      b: kvvSoft[2],
+    });
+  }
+
+  const kvvUnk = trimmed.match(/^有效核心 KVV 样本不足（(\d+) 项），上游限流或超时，暂无法判定。$/);
+  if (kvvUnk) {
+    return tr("有效核心 KVV 样本不足（{n} 项），上游限流或超时，暂无法判定。", { n: kvvUnk[1] });
+  }
+
   if (trimmed.includes("；") && !trimmed.includes("\n")) {
     const parts = trimmed.split("；");
     const mapped = parts.map((p) => translateError(p, tr));

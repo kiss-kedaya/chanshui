@@ -11,6 +11,7 @@ import {
   effectiveInjection,
   fingerprintState,
   formatSigAgeParts,
+  modelFamily,
   presentedTotal,
   probabilityVisible,
   thinkingHasFreshSignature,
@@ -420,7 +421,9 @@ export default function ResultCards({
   const integrity = v.integrity;
   const claude = (model || "").toLowerCase().startsWith("claude-");
   const deepseek = (model || "").toLowerCase().includes("deepseek");
+  const kimi = modelFamily(model || "") === "kimi";
   const dso = v.deepseek_official;
+  const kvv = v.kimi_kvv;
   const cache = v.cache;
   const conversationCache = Boolean(v.conversation && cache?.samples?.length);
   const cacheSamples = cache?.samples ?? [];
@@ -491,6 +494,9 @@ export default function ResultCards({
   const showDeepSeekOfficial =
     Boolean(dso) ||
     (deepseek && (!sectionSet || sectionSet.has("deepseek_official")) && loading);
+  const showKimiKVV =
+    Boolean(kvv) ||
+    (kimi && (!sectionSet || sectionSet.has("kimi_kvv")) && loading);
   const hasInflationProbe = Boolean(probes?.some((p) => p.id === "token_inflation"));
   const showTokenInflation =
     Boolean(inflation) ||
@@ -505,6 +511,7 @@ export default function ResultCards({
     showStrictness ||
     showClaudeDeep ||
     showDeepSeekOfficial ||
+    showKimiKVV ||
     showTokenInflation;
   const showIQ = wantSection("iq") || Boolean(q);
   const showVision = Boolean(vision) || (wantSection("vision") && loading);
@@ -1137,6 +1144,134 @@ export default function ResultCards({
                     />
                   )}
                   {dso.error ? <ErrorFold text={dso.error} compact /> : null}
+                </>
+              );
+            })()
+          )}
+        </section>
+      )}
+      {showKimiKVV && (
+        <section className="result-card">
+          <div className="rc-head">
+            <CardTitle
+              title="Kimi KVV 校验"
+              label="Kimi KVV 校验说明"
+              text={
+                kvv?.note
+                  ? tr(kvv.note)
+                  : tr("依据官方 MoonshotAI/Kimi-Vendor-Verifier（KVV）独立 API 校验套件，核验参数边界与 1P 不可变参数锁、128 字符工具名、Schema 正则防截断、异常工具请求拒收、tool_choice 约束、严格 json_schema、流式 Prompt Token 基准、思考与 stop 隔离及 K3 动态工具。")
+              }
+            />
+            <span className="rc-score">
+              <ScoreShare verdict={scored} part="kimi_kvv" />
+            </span>
+          </div>
+          {!kvv ? (
+            <ResultSkeleton label={loading ? tr("Kimi KVV 校验中…") : tr("暂无结果")} />
+          ) : kvv.error && !(kvv.checks?.length) ? (
+            <ErrorFold text={kvv.error} />
+          ) : (
+            (() => {
+              const statusMeta =
+                kvv.status === "verified"
+                  ? { label: "通过 KVV", cls: "good" }
+                  : kvv.status === "failed"
+                    ? { label: "未通过 KVV", cls: "bad" }
+                    : kvv.status === "suspicious"
+                      ? { label: "疑似异常", cls: "warn" }
+                      : { label: "证据不足", cls: "muted" };
+              const genLabel =
+                kvv.model_generation === "k3"
+                  ? "K3"
+                  : kvv.model_generation === "k2.5+"
+                    ? "K2.5+"
+                    : kvv.model_generation === "moonshot-v1"
+                      ? "Moonshot v1"
+                      : kvv.model_generation === "k2"
+                        ? "K2"
+                        : "";
+              const modeLabel =
+                kvv.vendor_mode === "official_1p"
+                  ? tr("1P 官方")
+                  : kvv.vendor_mode === "opensource_3p"
+                    ? tr("开源 3P")
+                    : "";
+              const ptText =
+                kvv.prompt_tokens_observed && kvv.prompt_tokens_expected
+                  ? `${kvv.prompt_tokens_observed} / ${kvv.prompt_tokens_expected}`
+                  : kvv.prompt_tokens_observed
+                    ? `${kvv.prompt_tokens_observed}`
+                    : "";
+              return (
+                <>
+                  <div className="metric-line">
+                    <strong className={statusMeta.cls}>{tr(statusMeta.label)}</strong>
+                    {kvv.hard_total > 0 && (
+                      <>
+                        <span>{tr("核心校验")}</span>
+                        <b className={"score-chip" + (kvv.hard_passed === 0 || kvv.softland_detected ? " is-zero" : "")}>
+                          {kvv.hard_passed} / {kvv.hard_total}
+                        </b>
+                      </>
+                    )}
+                  </div>
+                  {(genLabel || modeLabel || ptText) && (
+                    <div className="mini-stats">
+                      {genLabel && (
+                        <span>
+                          {tr("型号代数")} <b>{genLabel}</b>
+                        </span>
+                      )}
+                      {modeLabel && (
+                        <span>
+                          {tr("部署口径")} <b>{modeLabel}</b>
+                        </span>
+                      )}
+                      {ptText && (
+                        <span>
+                          {tr("分词实测")} <b>{ptText}</b>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <div className="check-list">
+                    {(kvv.checks ?? []).map((c) => {
+                      const stateCls = c.skipped
+                        ? "skip"
+                        : c.pass
+                          ? "ok"
+                          : c.soft
+                            ? "skip"
+                            : "no";
+                      const stateLabel = c.skipped
+                        ? tr("跳过")
+                        : c.pass
+                          ? tr("通过")
+                          : c.soft
+                            ? tr("参考")
+                            : tr("未通过");
+                      return (
+                        <span key={c.name} className="check-item" title={c.detail ? translateError(c.detail, tr) : ""}>
+                          <i>{tr(c.title || c.name)}</i>
+                          <b className={stateCls}>{stateLabel}</b>
+                        </span>
+                      );
+                    })}
+                  </div>
+                  {kvv.reason ? <p className="muted">{translateError(kvv.reason, tr)}</p> : null}
+                  {(kvv.checks ?? []).some((c) => Boolean(c.detail)) && (
+                    <Details
+                      label={tr("查看 KVV 校验明细")}
+                      value={(kvv.checks ?? [])
+                        .filter((c) => Boolean(c.detail))
+                        .map((c) => {
+                          const tag = c.skipped ? tr("跳过") : c.pass ? tr("通过") : c.soft ? tr("参考") : tr("未通过");
+                          return `${tr(c.title || c.name)} [${tag}]: ${translateError(c.detail || "", tr)}`;
+                        })
+                        .join("\n")}
+                    />
+                  )}
+                  {kvv.error ? <ErrorFold text={kvv.error} compact /> : null}
                 </>
               );
             })()

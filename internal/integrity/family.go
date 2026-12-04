@@ -20,7 +20,7 @@ func ModelFamily(model string) string {
 		return "deepseek"
 	case strings.HasPrefix(m, "grok"):
 		return "grok"
-	case strings.HasPrefix(m, "kimi"):
+	case strings.HasPrefix(m, "kimi") || strings.HasPrefix(m, "moonshot-") || strings.HasPrefix(m, "moonshot."):
 		return "kimi"
 	case strings.HasPrefix(m, "glm"):
 		return "glm"

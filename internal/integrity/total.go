@@ -48,6 +48,8 @@ var sectionWeight = map[string]int{
 	"forcecache": 5,
 	// DeepSeek official channel verification (runs automatically on deepseek-* models).
 	"deepseek_official": 10,
+	// Kimi Vendor Verifier (KVV) contract suite (runs automatically on kimi-* / moonshot-* models).
+	"kimi_kvv": 10,
 }
 
 // Compose rescales applicable weights so they sum to 100, then scores each

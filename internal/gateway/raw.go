@@ -346,10 +346,22 @@ func (c *Client) PostChatRaw(ctx context.Context, path string, body map[string]a
 				continue
 			}
 			var chunk struct {
-				Usage map[string]json.RawMessage `json:"usage"`
+				Usage   map[string]json.RawMessage `json:"usage"`
+				Choices []struct {
+					Usage map[string]json.RawMessage `json:"usage"`
+				} `json:"choices"`
 			}
-			if json.Unmarshal([]byte(data), &chunk) == nil && len(chunk.Usage) > 0 {
-				compatibleUsage(chunk.Usage, &m)
+			if json.Unmarshal([]byte(data), &chunk) == nil {
+				if len(chunk.Usage) > 0 {
+					compatibleUsage(chunk.Usage, &m)
+				} else {
+					for _, ch := range chunk.Choices {
+						if len(ch.Usage) > 0 {
+							compatibleUsage(ch.Usage, &m)
+							break
+						}
+					}
+				}
 			}
 		}
 		if m.UsagePresent || m.OutputTokens > 0 {

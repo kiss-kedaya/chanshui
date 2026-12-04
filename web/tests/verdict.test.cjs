@@ -538,3 +538,76 @@ test("stale ch.f21 timestamp overrides legacy two-signature pass in chips, deep 
   assert.deepEqual(formatSigAgeParts(7387110), { key: "约 {n} 天前", vars: { n: 85 } });
   assert.deepEqual(formatSigAgeParts(3540), { key: "约 {n} 分钟前", vars: { n: 59 } });
 });
+
+test("kimi_kvv chips and reportVerdict findings", () => {
+  const kimiChips = (...args) => plain(scope.exports.kimiChannelChips(...args));
+  const modelFamily = (...args) => scope.exports.modelFamily(...args);
+
+  assert.equal(modelFamily("kimi-k3.1-pro"), "kimi");
+  assert.equal(modelFamily("Pro/moonshotai/Kimi-K2.5"), "kimi");
+  assert.equal(modelFamily("moonshot-v1-128k"), "kimi");
+
+  const failedKVV = {
+    status: "failed",
+    verified: false,
+    model_generation: "k3",
+    vendor_mode: "opensource_3p",
+    passed: 4,
+    total: 10,
+    hard_passed: 4,
+    hard_total: 9,
+    softland_detected: true,
+    prompt_tokens_observed: 312,
+    prompt_tokens_expected: 91,
+    reason: "检测到非法参数 HTTP 200 软着陆放行，核心 KVV 校验仅通过 4/9，未通过 Kimi 供应商合规校验。",
+    checks: [
+      { name: "param_bounds", title: "参数边界校验", pass: false },
+      { name: "tool_name_128", title: "128 字符工具名", pass: false },
+      { name: "tool_schema_pattern", title: "Schema 正则保真", pass: false },
+      { name: "prompt_tokens", title: "Prompt Token 基准", pass: false },
+      { name: "response_format", title: "结构化输出合约", pass: true },
+    ],
+  };
+  const v = clean({ kimi_kvv: failedKVV });
+  const r = reportVerdict(v, "match");
+  assert.equal(r.level, "caution");
+  assert.equal(r.findings[0].tone, "bad");
+  assert.equal(r.findings[0].text, "检测到非法参数 HTTP 200 软着陆放行，未通过 Kimi KVV 校验");
+
+  const badChips = kimiChips(v);
+  assert.equal(chip(badChips, "kvv").value, "未通过");
+  assert.equal(chip(badChips, "kvv").state, "no");
+  assert.equal(chip(badChips, "mode").value, "开源 3P");
+  assert.equal(chip(badChips, "bounds").value, "200 软着陆");
+  assert.equal(chip(badChips, "pattern").value, "截断");
+  assert.equal(chip(badChips, "tokens").value, "偏离");
+
+  const okChips = kimiChips({
+    kimi_kvv: {
+      status: "verified",
+      verified: true,
+      model_generation: "k3",
+      vendor_mode: "official_1p",
+      passed: 10,
+      total: 10,
+      hard_passed: 9,
+      hard_total: 9,
+      prompt_tokens_observed: 91,
+      prompt_tokens_expected: 91,
+      reason: "核心 KVV 校验 9/9 全通过（1P 官方严格口径），符合 Moonshot Kimi Vendor Verifier API 合约标准。",
+      checks: [
+        { name: "param_bounds", title: "参数边界校验", pass: true },
+        { name: "tool_name_128", title: "128 字符工具名", pass: true },
+        { name: "tool_schema_pattern", title: "Schema 正则保真", pass: true },
+        { name: "prompt_tokens", title: "Prompt Token 基准", pass: true },
+        { name: "response_format", title: "结构化输出合约", pass: true },
+      ],
+    },
+  });
+  assert.equal(chip(okChips, "kvv").value, "通过");
+  assert.equal(chip(okChips, "kvv").state, "ok");
+  assert.equal(chip(okChips, "mode").value, "1P 官方");
+  assert.equal(chip(okChips, "pattern").value, "完整");
+  assert.equal(chip(okChips, "tokens").value, "命中");
+  assert.equal(chip(okChips, "schema").value, "合规");
+});

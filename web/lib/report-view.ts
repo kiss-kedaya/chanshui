@@ -28,14 +28,14 @@ export function probabilityVisible(probability: number): boolean {
 }
 
 export function modelFamily(model: string): string {
-  const m = model.trim().toLowerCase().replace(/^[^/]+\//, "");
+  const m = model.trim().toLowerCase().replace(/^.*\//, "");
   if (m.startsWith("claude")) return "claude";
   if (m.startsWith("gpt") || /^o[134](?:[.-]|$)/.test(m) || m.includes("chatgpt")) return "gpt";
   if (m.startsWith("gemini")) return "gemini";
   if (m.startsWith("deepseek")) return "deepseek";
   if (m.startsWith("grok")) return "grok";
   if (m.startsWith("glm")) return "glm";
-  if (m.startsWith("kimi")) return "kimi";
+  if (m.startsWith("kimi") || m.startsWith("moonshot-") || m.startsWith("moonshot.")) return "kimi";
   return "";
 }
 export function fingerprintFamily(family: string): string {
@@ -449,6 +449,22 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
       });
     }
   }
+  const kvv = v.kimi_kvv;
+  if (kvv && !kvv.error) {
+    if (kvv.softland_detected) {
+      add("bad", "检测到非法参数 HTTP 200 软着陆放行，未通过 Kimi KVV 校验");
+    } else if (kvv.status === "failed") {
+      add("bad", "Kimi KVV 校验未通过（核心 {a}/{b}），接口或模型偏离官方规范", {
+        a: kvv.hard_passed,
+        b: kvv.hard_total,
+      });
+    } else if (kvv.status === "suspicious") {
+      add("warn", "Kimi KVV 校验存在异常（核心 {a}/{b}），疑似实现偏离或代理改写", {
+        a: kvv.hard_passed,
+        b: kvv.hard_total,
+      });
+    }
+  }
   const ti = v.token_inflation;
   if (ti && !ti.error && ti.status === "inflated") {
     const fmt = (n: number | null | undefined) =>
@@ -473,6 +489,7 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
     deep: !!v.claude_deep?.error,
     forcecache: !!v.force_cache?.error,
     deepseek_official: !!v.deepseek_official?.error,
+    kimi_kvv: !!v.kimi_kvv?.error,
     iq: questions.length > 0 && questions.filter((q) => q.error).length * 2 > questions.length,
   };
   if (iq && typeof iq.score === "number" && iq.score <= 60 && !errored.iq) {
@@ -631,5 +648,54 @@ export function deepseekChannelChips(v: DetectVerdict): Chip[] {
     if (ns.skipped) push("search", "原生搜索", "不定", "unsure");
     else push("search", "原生搜索", ns.pass ? "支持" : "无", ns.pass ? "ok" : "info");
   }
+  return out;
+}
+
+export function kimiChannelChips(v: DetectVerdict): Chip[] {
+  const kvv = v.kimi_kvv;
+  if (!kvv || kvv.error) return [];
+  const checks = new Map((kvv.checks ?? []).map((c) => [c.name, c] as const));
+  const out: Chip[] = [];
+  const push = (key: string, label: string, value: string, state: ChipState) => out.push({ key, label, value, state });
+
+  if (kvv.status === "verified") push("kvv", "KVV 校验", "通过", "ok");
+  else if (kvv.status === "failed") push("kvv", "KVV 校验", "未通过", "no");
+  else if (kvv.status === "suspicious") push("kvv", "KVV 校验", "疑似异常", "warn");
+  else push("kvv", "KVV 校验", "不定", "unsure");
+
+  if (kvv.vendor_mode === "official_1p") push("mode", "部署口径", "1P 官方", "ok");
+  else if (kvv.vendor_mode === "opensource_3p") push("mode", "部署口径", "开源 3P", "info");
+
+  const pb = checks.get("param_bounds");
+  if (pb) {
+    if (pb.skipped) push("bounds", "参数边界", "不定", "unsure");
+    else if (kvv.softland_detected) push("bounds", "参数边界", "200 软着陆", "no");
+    else push("bounds", "参数边界", pb.pass ? "严格" : "异常", pb.pass ? "ok" : "no");
+  }
+
+  const t128 = checks.get("tool_name_128");
+  if (t128) {
+    if (t128.skipped) push("tool128", "128 字符工具名", "不定", "unsure");
+    else push("tool128", "128 字符工具名", t128.pass ? "通过" : "受限", t128.pass ? "ok" : t128.soft ? "info" : "no");
+  }
+
+  const pat = checks.get("tool_schema_pattern");
+  if (pat) {
+    if (pat.skipped) push("pattern", "正则保真", "不定", "unsure");
+    else push("pattern", "正则保真", pat.pass ? "完整" : "截断", pat.pass ? "ok" : "no");
+  }
+
+  const pt = checks.get("prompt_tokens");
+  if (pt) {
+    if (pt.skipped) push("tokens", "分词基准", "不定", "unsure");
+    else push("tokens", "分词基准", pt.pass ? "命中" : "偏离", pt.pass ? "ok" : "no");
+  }
+
+  const rf = checks.get("response_format");
+  if (rf) {
+    if (rf.skipped) push("schema", "结构化输出", "不定", "unsure");
+    else push("schema", "结构化输出", rf.pass ? "合规" : "异常", rf.pass ? "ok" : rf.soft ? "info" : "no");
+  }
+
   return out;
 }

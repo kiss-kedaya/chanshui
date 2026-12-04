@@ -157,6 +157,22 @@ func TestPublicAuditDeepSeekOfficialSectionGating(t *testing.T) {
 	}
 }
 
+func TestPublicAuditKimiKVVSectionGating(t *testing.T) {
+	s, up, _, _ := testSetup(t)
+	denied := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"gpt-5.4","timeout":10,"sections":["kimi_kvv"]}`, "203.0.113.32:1")
+	if denied.Code != 400 {
+		t.Fatalf("kimi_kvv-only non-kimi %d %s", denied.Code, denied.Body.String())
+	}
+	okKimi := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"moonshotai/kimi-k3","timeout":10,"sections":["kimi_kvv"]}`, "203.0.113.33:1")
+	if okKimi.Code != 202 {
+		t.Fatalf("kimi_kvv on kimi model %d %s", okKimi.Code, okKimi.Body.String())
+	}
+	okMoonshot := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"moonshot-v1-128k","timeout":10,"sections":["kimi_kvv"]}`, "203.0.113.34:1")
+	if okMoonshot.Code != 202 {
+		t.Fatalf("kimi_kvv on moonshot model %d %s", okMoonshot.Code, okMoonshot.Body.String())
+	}
+}
+
 func TestSiteStatsEndpointIncludesWebAndPublicAPIAndETag(t *testing.T) {
 	s, up, _, _ := testSetup(t)
 	now := time.Now().UTC().Format(time.RFC3339)
