@@ -30,6 +30,8 @@ type strictProbe struct {
 	body         string
 	keys         []string
 	answer       string
+	stopReason   string
+	contentCount int
 	id           string
 	usagePresent bool
 	usageKeys    []string
@@ -60,10 +62,7 @@ func (c *Client) ProbeStrictness(ctx context.Context, model string, timeoutSecon
 			}, timeoutSeconds)
 		},
 		func() strictOutcome {
-			return c.strictStatus(ctx, strictSpec{
-				name: "zero_max_tokens", title: "max_tokens=0",
-				body: map[string]any{"model": model, "max_tokens": 0, "messages": user},
-			}, timeoutSeconds)
+			return c.zeroMaxTokens(ctx, model, timeoutSeconds)
 		},
 		func() strictOutcome {
 			return c.strictStatus(ctx, strictSpec{
@@ -194,6 +193,46 @@ func (c *Client) strictStatus(ctx context.Context, spec strictSpec, timeoutSecon
 		return strictOutcome{check: check}
 	}
 	return strictOutcome{check: check, errBody: p.body}
+}
+
+// zeroMaxTokens verifies how the upstream handles max_tokens=0.
+// Current official Anthropic API returns HTTP 200 with content=[] and
+// stop_reason="max_tokens" (e.g. opus-5-5 / sonnet-4-6 / haiku-4-5-20251001),
+// while older/third-party official surfaces (such as Bedrock) may still return
+// HTTP 400. A lax relay that overrides max_tokens=0 with a positive default
+// returns HTTP 200 with generated content and still fails.
+func (c *Client) zeroMaxTokens(ctx context.Context, model string, timeoutSeconds int) strictOutcome {
+	check := StrictnessCheck{Name: "zero_max_tokens", Title: "max_tokens=0"}
+	p, err := c.strictPost(ctx, map[string]any{
+		"model": model, "max_tokens": 0,
+		"messages": []any{map[string]any{"role": "user", "content": "reply OK"}},
+	}, "", timeoutSeconds)
+	if err != nil {
+		check.Skipped = true
+		check.Detail = err.Error()
+		return strictOutcome{check: check}
+	}
+	check.Status = p.status
+	if strictUnstable(p.status) {
+		check.Skipped = true
+		check.Detail = fmt.Sprintf("上游不可用/限流（HTTP %d），按不定处理", p.status)
+		return strictOutcome{check: check}
+	}
+	if p.status == 400 {
+		check.Pass = true
+		return strictOutcome{check: check, errBody: p.body}
+	}
+	if p.status == 200 && p.stopReason == "max_tokens" && p.contentCount == 0 {
+		check.Pass = true
+		check.Detail = "HTTP 200 空内容（content=[]，stop_reason=max_tokens），符合现行官方行为"
+		return strictOutcome{check: check}
+	}
+	if p.status == 200 {
+		check.Detail = fmt.Sprintf("max_tokens=0 返回 HTTP 200 且生成内容（stop_reason=%s，blocks=%d），疑似网关覆盖 max_tokens", p.stopReason, p.contentCount)
+		return strictOutcome{check: check}
+	}
+	check.Detail = strings.TrimSpace(fmt.Sprintf("HTTP %d %s", p.status, clipText(p.body, 160)))
+	return strictOutcome{check: check}
 }
 
 func (c *Client) systemRole(ctx context.Context, model string, timeoutSeconds int) strictOutcome {
@@ -558,7 +597,7 @@ func (c *Client) betaDocs(ctx context.Context, model string, timeoutSeconds int)
 	}
 	lower := strings.ToLower(p.body)
 	switch {
-	case strings.Contains(lower, "docs.anthropic.com"):
+	case strings.Contains(lower, "platform.claude.com/docs") || strings.Contains(lower, "docs.claude.com") || strings.Contains(lower, "docs.anthropic.com"):
 		check.Pass = true
 	case strings.Contains(p.body, "***.***.com") || strings.Contains(p.body, "[redacted]"):
 		check.Detail = "报错里的官方文档域名被打码"
@@ -679,6 +718,7 @@ func (c *Client) strictPostPath(ctx context.Context, path string, body map[strin
 	out.body = string(payload)
 	var parsed struct {
 		ID          string                     `json:"id"`
+		StopReason  string                     `json:"stop_reason"`
 		InputTokens int                        `json:"input_tokens"`
 		Usage       map[string]json.RawMessage `json:"usage"`
 		Keys        map[string]json.RawMessage `json:"-"`
@@ -695,6 +735,8 @@ func (c *Client) strictPostPath(ctx context.Context, path string, body map[strin
 	}
 	if json.Unmarshal(payload, &parsed) == nil {
 		out.id = strings.TrimSpace(parsed.ID)
+		out.stopReason = strings.TrimSpace(parsed.StopReason)
+		out.contentCount = len(parsed.Content)
 		out.inputTokens = parsed.InputTokens
 		if parsed.Usage != nil {
 			out.usagePresent = true

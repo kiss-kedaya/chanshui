@@ -21,6 +21,7 @@ type Result struct {
 	InputTokens             int
 	OutputTokens            int
 	ThinkingTokens          int
+	ThinkingLen             int
 	CacheRead               int
 	CacheCreation5m         int
 	CacheCreation1h         int

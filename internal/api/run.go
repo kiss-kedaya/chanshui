@@ -136,6 +136,7 @@ func (a deepAdapter) PostMessagesRaw(ctx context.Context, body map[string]any, b
 		InputTokens:             raw.InputTokens,
 		OutputTokens:            raw.OutputTokens,
 		ThinkingTokens:          raw.ThinkingTokens,
+		ThinkingLen:             raw.ThinkingLen,
 		CacheRead:               raw.CacheRead,
 		CacheCreation5m:         raw.CacheCreation5m,
 		CacheCreation1h:         raw.CacheCreation1h,

@@ -281,3 +281,54 @@ func TestMeasureDeepSeekPromptCacheMissNotRejected(t *testing.T) {
 		t.Fatalf("pure cache-read should remain unreliable: %+v err=%v", rRead, err)
 	}
 }
+
+func TestClaudeNominalHaiku55AndLegacy(t *testing.T) {
+	cases := map[string]int{
+		"claude-haiku-5-5":          512,
+		"claude-haiku-5":            512,
+		"claude-opus-5-5":           512,
+		"claude-sonnet-5-5":         512,
+		"claude-haiku-4-5-20251001": 2048,
+		"claude-3-5-haiku-20241022": 2048,
+		"claude-sonnet-4-6":         1024,
+	}
+	for model, want := range cases {
+		if got := claudeNominal(model); got != want {
+			t.Errorf("claudeNominal(%q) = %d, want %d", model, got, want)
+		}
+	}
+
+	// Official claude-haiku-5-5 writes cache starting at 512 tokens; must report
+	// nominal=512, hidden=0, score=10 instead of false 1536 hidden injection.
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			System []struct {
+				Text string `json:"text"`
+			} `json:"system"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		n := 0
+		if len(body.System) > 0 {
+			n = len(body.System[0].Text)
+		}
+		toks := n / 4
+		usage := map[string]int{"input_tokens": toks + 11, "output_tokens": 1}
+		if toks >= 512 {
+			usage = map[string]int{"input_tokens": 11, "output_tokens": 1, "cache_creation_input_tokens": toks}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content":     []any{map[string]string{"type": "text", "text": "OK"}},
+			"usage":       usage,
+			"stop_reason": "end_turn",
+		})
+	}))
+	defer s.Close()
+	r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "claude-haiku-5-5")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if r.Nominal != 512 || r.Inj != 0 || r.Score == nil || *r.Score != 10 {
+		t.Fatalf("official claude-haiku-5-5 misclassified: %+v", r)
+	}
+}

@@ -187,3 +187,46 @@ func TestPostMessagesRawParsesCompactionAndAppliedEdits(t *testing.T) {
 		t.Fatalf("unexpected raw parsed fields: %+v", res)
 	}
 }
+
+func TestProbeStrictnessCurrentAnthropicPlatformLinkAndZeroMaxTokens200(t *testing.T) {
+	// Current official Anthropic behavior:
+	// 1. invalid anthropic-beta returns 400 pointing to platform.claude.com/docs
+	// 2. max_tokens=0 returns HTTP 200 with content=[] and stop_reason="max_tokens"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if r.Header.Get("anthropic-beta") == "invalid-beta-flag-9999" {
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected value(s) 'invalid-beta-flag-9999' for the 'anthropic-beta' header. Please consult our documentation at platform.claude.com/docs or try again without the header."}}`)
+			return
+		}
+		if mt, ok := body["max_tokens"].(float64); ok && mt == 0 {
+			w.WriteHeader(200)
+			fmt.Fprint(w, `{"id":"msg_01ZeroMax","type":"message","role":"assistant","content":[],"stop_reason":"max_tokens","usage":{"input_tokens":10,"output_tokens":0}}`)
+			return
+		}
+		w.WriteHeader(400)
+		fmt.Fprint(w, "invalid")
+	}))
+	defer up.Close()
+	client := Client{BaseURL: up.URL, Key: "k"}
+	betaCheck := client.betaDocs(context.Background(), "claude-opus-5-5", 10).check
+	if !betaCheck.Pass || betaCheck.Skipped {
+		t.Fatalf("platform.claude.com/docs should pass beta_docs_link: %+v", betaCheck)
+	}
+	zeroCheck := client.zeroMaxTokens(context.Background(), "claude-opus-5-5", 10).check
+	if !zeroCheck.Pass || zeroCheck.Skipped {
+		t.Fatalf("HTTP 200 empty content stop_reason=max_tokens should pass zero_max_tokens: %+v", zeroCheck)
+	}
+
+	// Lax relay that overrides max_tokens=0 and generates text must still fail.
+	lax := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		fmt.Fprint(w, `{"id":"msg_01Lax","type":"message","role":"assistant","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`)
+	}))
+	defer lax.Close()
+	laxZero := (&Client{BaseURL: lax.URL, Key: "k"}).zeroMaxTokens(context.Background(), "claude-opus-5-5", 10).check
+	if laxZero.Pass || laxZero.Skipped {
+		t.Fatalf("HTTP 200 with generated content on max_tokens=0 should fail: %+v", laxZero)
+	}
+}

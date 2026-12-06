@@ -84,15 +84,19 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 	return check
 }
 
-// effortScaling compares output_tokens under effort=low vs effort=high on the
-// same reasoning prompt to verify output_config.effort is honored rather than
-// silently stripped by a relay.
+// effortScaling compares thinking/output volume under effort=low vs effort=high
+// on a concise-answer reasoning prompt to verify output_config.effort is honored
+// rather than silently stripped by a relay.
+//
+// Using a concise final-answer prompt with a 4096-token budget prevents verbose
+// prose from saturating max_tokens on both levels (which previously caused
+// low=1536 vs high=1536 false failures even on official keys).
 func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "effort_scaling", Title: "effort 实效校验"}
-	prompt := "Explain step by step why there are infinitely many prime numbers, include Euclid's proof and two worked examples."
+	prompt := "Find the smallest positive integer n such that n ≡ 3 (mod 7), n ≡ 5 (mod 11), and n ≡ 8 (mod 13), then compute the sum of digits of n^2. Reply with ONLY the final integer and no explanation."
 	ask := func(level string) (Result, error) {
 		return c.PostMessagesRaw(ctx, map[string]any{
-			"model": model, "max_tokens": 1536,
+			"model": model, "max_tokens": 4096,
 			"thinking":      map[string]any{"type": "adaptive"},
 			"output_config": map[string]string{"effort": level},
 			"messages":      []any{map[string]any{"role": "user", "content": prompt}},
@@ -145,11 +149,39 @@ func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds i
 		check.Detail = "缺少有效 output_tokens，按不定处理"
 		return check
 	}
+	// Check dedicated thinking_tokens first when reported by the upstream.
+	if low.ThinkingTokens > 0 && high.ThinkingTokens > 0 {
+		tDelta := high.ThinkingTokens - low.ThinkingTokens
+		tRatio := float64(high.ThinkingTokens) / float64(low.ThinkingTokens)
+		if tDelta >= effortMinTokenDelta || (tDelta > 0 && tRatio >= effortMinRatio) {
+			check.Pass = true
+			check.Detail = fmt.Sprintf("thinking low=%d high=%d（总输出 %d→%d）tokens，effort 档位生效", low.ThinkingTokens, high.ThinkingTokens, low.OutputTokens, high.OutputTokens)
+			return check
+		}
+	}
+	// Check visible thinking block length scaling (e.g., adaptive thinking summaries).
+	if high.ThinkingLen > low.ThinkingLen {
+		lenDelta := high.ThinkingLen - low.ThinkingLen
+		lenScaled := (low.ThinkingLen == 0 && high.ThinkingLen >= 40) ||
+			(low.ThinkingLen > 0 && (lenDelta >= 80 || float64(high.ThinkingLen)/float64(low.ThinkingLen) >= effortMinRatio))
+		if lenScaled {
+			check.Pass = true
+			check.Detail = fmt.Sprintf("low=%d high=%d tokens（思考 %d→%d 字），effort 档位生效", low.OutputTokens, high.OutputTokens, low.ThinkingLen, high.ThinkingLen)
+			return check
+		}
+	}
 	delta := high.OutputTokens - low.OutputTokens
 	ratio := float64(high.OutputTokens) / float64(low.OutputTokens)
-	if delta >= effortMinTokenDelta || (delta > 0 && ratio >= effortMinRatio) {
+	if delta >= effortMinTokenDelta || (delta > 0 && ratio >= effortMinRatio) || (high.StopReason == "max_tokens" && low.StopReason != "max_tokens" && delta > 0) {
 		check.Pass = true
 		check.Detail = fmt.Sprintf("low=%d high=%d tokens，effort 档位生效", low.OutputTokens, high.OutputTokens)
+		return check
+	}
+	// If both levels saturated the max_tokens cap, output_tokens cannot distinguish
+	// effort; skip honestly rather than falsely accusing an official endpoint.
+	if low.StopReason == "max_tokens" && high.StopReason == "max_tokens" {
+		check.Skipped = true
+		check.Detail = fmt.Sprintf("low=%d high=%d tokens，高低档均触发 max_tokens 截断，按不定处理", low.OutputTokens, high.OutputTokens)
 		return check
 	}
 	check.Detail = fmt.Sprintf("low=%d high=%d tokens，高档未显著增加思考/输出", low.OutputTokens, high.OutputTokens)

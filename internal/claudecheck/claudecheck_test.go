@@ -407,6 +407,43 @@ func TestEffortScalingFailAndUnsupportedSkip(t *testing.T) {
 	if !skipped.Skipped || skipped.Pass {
 		t.Fatalf("unsupported model should skip effort_scaling: %+v", skipped)
 	}
+
+	// Both hitting max_tokens ceiling must skip instead of falsely failing.
+	capped := &fakeCaller{result: Result{Status: 200, OutputTokens: 4096, StopReason: "max_tokens"}}
+	capCheck := effortScaling(context.Background(), capped, "claude-opus-5-5", 10)
+	if !capCheck.Skipped || capCheck.Pass {
+		t.Fatalf("double max_tokens cap should skip effort_scaling: %+v", capCheck)
+	}
+
+	// ThinkingTokens scaling passes even when total output_tokens are close, and request uses max_tokens >= 4096.
+	var seenMax int
+	thinkingScaled := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		if m, ok := body["max_tokens"].(int); ok {
+			seenMax = m
+		}
+		oc, _ := body["output_config"].(map[string]string)
+		if oc["effort"] == "low" {
+			return Result{Status: 200, OutputTokens: 1480, ThinkingTokens: 120, StopReason: "end_turn"}, nil
+		}
+		return Result{Status: 200, OutputTokens: 1490, ThinkingTokens: 420, StopReason: "end_turn"}, nil
+	})
+	tCheck := effortScaling(context.Background(), thinkingScaled, "claude-opus-5-5", 10)
+	if !tCheck.Pass || tCheck.Skipped || seenMax < 4096 {
+		t.Fatalf("thinking_tokens scaling should pass with max_tokens>=4096: %+v seenMax=%d", tCheck, seenMax)
+	}
+
+	// ThinkingLen scaling passes when visible thinking summary grows substantially.
+	lenScaled := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		oc, _ := body["output_config"].(map[string]string)
+		if oc["effort"] == "low" {
+			return Result{Status: 200, OutputTokens: 400, ThinkingLen: 80, StopReason: "end_turn"}, nil
+		}
+		return Result{Status: 200, OutputTokens: 410, ThinkingLen: 320, StopReason: "end_turn"}, nil
+	})
+	lCheck := effortScaling(context.Background(), lenScaled, "claude-opus-5-5", 10)
+	if !lCheck.Pass || lCheck.Skipped {
+		t.Fatalf("thinking_len scaling should pass: %+v", lCheck)
+	}
 }
 
 func TestContextManagementSilentDropAndPDFTextExtraction(t *testing.T) {

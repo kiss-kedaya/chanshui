@@ -25,6 +25,7 @@ type RawResult struct {
 	InputTokens             int
 	OutputTokens            int
 	ThinkingTokens          int
+	ThinkingLen             int
 	Signature               string
 	CacheCreation5m         int
 	CacheCreation1h         int
@@ -98,6 +99,7 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 		Content []struct {
 			Type      string `json:"type"`
 			Text      string `json:"text"`
+			Thinking  string `json:"thinking"`
 			Signature string `json:"signature"`
 		} `json:"content"`
 		ContextManagement struct {
@@ -126,6 +128,9 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 			case "text":
 				out.Answer += block.Text
 			case "thinking", "redacted_thinking":
+				if block.Thinking != "" {
+					out.ThinkingLen += len([]rune(block.Thinking))
+				}
 				if block.Signature != "" {
 					out.Signature = block.Signature
 				}
@@ -254,6 +259,7 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 				out.Answer += event.Delta.Text
 			case "thinking_delta":
 				out.Answer += event.Delta.Thinking
+				out.ThinkingLen += len([]rune(event.Delta.Thinking))
 			case "signature_delta":
 				if event.Delta.Signature != "" {
 					out.Signature = event.Delta.Signature

@@ -243,11 +243,15 @@ func estimateClaudeVisibleInjection(points []Point, nominal int, hitFloor bool) 
 }
 
 func claudeNominal(model string) int {
-	m := strings.ToLower(model)
+	m := strings.ToLower(strings.TrimSpace(model))
+	isLegacy := strings.Contains(m, "-3-") || strings.Contains(m, "-3.") || strings.Contains(m, "-4-") || strings.Contains(m, "-4.")
 	if strings.Contains(m, "haiku") {
-		return 2048
+		if isLegacy {
+			return 2048
+		}
+		return 512
 	}
-	if strings.Contains(m, "-4-") || strings.Contains(m, "-4.") {
+	if isLegacy {
 		return 1024
 	}
 	return 512

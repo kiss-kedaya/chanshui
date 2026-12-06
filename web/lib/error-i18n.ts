@@ -151,8 +151,39 @@ export function translateError(text: string, tr: Translator): string {
   const effortOk = trimmed.match(/^low=(\d+) high=(\d+) tokens，effort 档位生效$/);
   if (effortOk) return tr("low={low} high={high} tokens，effort 档位生效", { low: effortOk[1], high: effortOk[2] });
 
+  const effortThinkOk = trimmed.match(/^thinking low=(\d+) high=(\d+)（总输出 (\d+)→(\d+)）tokens，effort 档位生效$/);
+  if (effortThinkOk) {
+    return tr("thinking low={low} high={high}（总输出 {oLow}→{oHigh}）tokens，effort 档位生效", {
+      low: effortThinkOk[1],
+      high: effortThinkOk[2],
+      oLow: effortThinkOk[3],
+      oHigh: effortThinkOk[4],
+    });
+  }
+
+  const effortLenOk = trimmed.match(/^low=(\d+) high=(\d+) tokens（思考 (\d+)→(\d+) 字），effort 档位生效$/);
+  if (effortLenOk) {
+    return tr("low={low} high={high} tokens（思考 {tLow}→{tHigh} 字），effort 档位生效", {
+      low: effortLenOk[1],
+      high: effortLenOk[2],
+      tLow: effortLenOk[3],
+      tHigh: effortLenOk[4],
+    });
+  }
+
+  const effortCap = trimmed.match(/^low=(\d+) high=(\d+) tokens，高低档均触发 max_tokens 截断，按不定处理$/);
+  if (effortCap) return tr("low={low} high={high} tokens，高低档均触发 max_tokens 截断，按不定处理", { low: effortCap[1], high: effortCap[2] });
+
   const effortFlat = trimmed.match(/^low=(\d+) high=(\d+) tokens，高档未显著增加思考\/输出$/);
   if (effortFlat) return tr("low={low} high={high} tokens，高档未显著增加思考/输出", { low: effortFlat[1], high: effortFlat[2] });
+
+  const zeroGen = trimmed.match(/^max_tokens=0 返回 HTTP 200 且生成内容（stop_reason=([^，]*)，blocks=(\d+)），疑似网关覆盖 max_tokens$/);
+  if (zeroGen) {
+    return tr("max_tokens=0 返回 HTTP 200 且生成内容（stop_reason={reason}，blocks={n}），疑似网关覆盖 max_tokens", {
+      reason: zeroGen[1] || "empty",
+      n: zeroGen[2],
+    });
+  }
 
   const cmCleared = trimmed.match(/^applied_edits=(\d+)，清理 (\d+) tokens（输入 (\d+)）$/);
   if (cmCleared) return tr("applied_edits={n}，清理 {cleared} tokens（输入 {inTok}）", { n: cmCleared[1], cleared: cmCleared[2], inTok: cmCleared[3] });
