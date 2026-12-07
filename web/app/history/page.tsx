@@ -31,6 +31,7 @@ function ReportBoot() {
           <span className="stage-input" />
           <span className="stage-button" />
         </div>
+        <h1 className="hero-title">{tr("全站检测报告")}</h1>
       </section>
       <ReportStage />
     </div>

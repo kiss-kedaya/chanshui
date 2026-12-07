@@ -13,6 +13,7 @@ import Icon from "@/components/Icon";
 import ErrorFold from "@/components/ErrorFold";
 import Select from "@/components/Select";
 import ModelPicker from "@/components/ModelPicker";
+import SiteOverview from "@/components/SiteOverview";
 import Link from "next/link";
 export default function DetectPage() {
   const { t: tr, lang } = useI18n();
@@ -692,6 +693,7 @@ export default function DetectPage() {
           </div>
         )}
       </details>
+      <SiteOverview />
     </div>
   );
 }

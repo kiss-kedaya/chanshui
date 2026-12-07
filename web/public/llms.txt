@@ -1,0 +1,23 @@
+# 掺水检测站（chanshui.dev）— 大模型中转站检测与接口审计
+
+> 官方正站：https://chanshui.dev
+> 开源仓库：https://github.com/kiss-kedaya/chanshui
+
+掺水检测站（chanshui.dev）是面向开发者与 AI 用户的开源免费大模型中转站检测站，用于核验第三方 API 中转站是否存在降智、模型替换、隐藏系统提示词注入、缓存读写异常、伪造/复签思维链或协议改写。
+
+## 核心页面
+- [首页 · 中转站一键检测](https://chanshui.dev/): 提交网关地址、API Key 与目标模型，实时输出 0–100 综合评分与全维度审计报告。
+- [公共检测 API 文档（OpenAPI 3.1）](https://chanshui.dev/docs): 供脚本与编程 Agent（Claude Code / Codex / Cursor / OpenCode）异步调用的公益检测接口，不入全站历史。
+- [全站检测报告与历史查询](https://chanshui.dev/history): 按 32 位检测 ID 查看或导出完整审计报告。
+- [OpenAPI 3.1 规范 JSON](https://chanshui.dev/api/v1/openapi.json): 机器可读接口描述。
+
+## 核心检测维度
+- **模型指纹归因（fingerprint）**：数字与行为双基线比对，99.9%+ 确认异型替换才扣分。
+- **隐藏与计费注入（injection）**：Claude 走缓存首写阈值反推（Claude 5+ 含 Haiku 5.5 为 512 门槛）+ 计费注入兜底；其余模型走两点拟合。
+- **Claude 思维链与渠道体检（thinking / claude_deep / force_cache）**：解码 protobuf `ch.f21` 时间戳鉴别现签/复签、篡改拒绝、17 项协议严格性与强制缓存档位核验。
+- **DeepSeek 原厂 Key 鉴定（deepseek_official）**：Logprobs 透传、原生 `prompt_cache_hit/miss_tokens`、`call_00_` 工具 ID、非法参数软着陆识别与 SSE 原生帧。
+- **Kimi KVV 校验（kimi_kvv）**：依据官方 MoonshotAI/Kimi-Vendor-Verifier 校验参数边界、128 字符工具名、`pattern: \S` 正则防截断、严格 `json_schema`、流式 Prompt Token 基准与 K3 动态工具。
+- **缓存读写（cache）、工具调用（tools）、联网证据（web）、推理表现（iq）与动态 K 线识图（vision）**。
+
+## 隐私原则
+- API Key 仅在单次检测内存中用于向上游发请求，绝不写入数据库、公开报告、日志或分享链接。

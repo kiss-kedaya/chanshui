@@ -1,10 +1,37 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "公共检测接口",
-  description: "掺水？公共检测 API。给 Agent 调用，每分钟 1 次，可指定板块。结果不进入全站检测历史。",
+  title: {
+    absolute: "公共中转站检测 API 文档与 OpenAPI 3.1｜掺水检测站（chanshui.dev）",
+  },
+  description:
+    "掺水检测站（chanshui.dev）免费公共中转站检测 API 文档（OpenAPI 3.1），支持脚本与编程 Agent 异步调用，涵盖指纹归因、注入大小、缓存读写、Claude 思维链、DeepSeek 原厂鉴定与 Kimi KVV 校验等 12 个检测板块。",
   alternates: { canonical: "https://chanshui.dev/docs" },
-  keywords: ["检测站", "中转站", "降智", "模型", "API", "模型检测"],
+  keywords: [
+    "中转站检测 API",
+    "检测站接口文档",
+    "掺水检测站 API",
+    "OpenAPI 3.1",
+    "大模型降智检测接口",
+    "DeepSeek 原厂鉴定 API",
+    "Kimi KVV API",
+  ],
+  openGraph: {
+    type: "website",
+    url: "https://chanshui.dev/docs",
+    siteName: "掺水检测站 · 中转站检测",
+    title: "公共中转站检测 API 文档与 OpenAPI 3.1｜掺水检测站（chanshui.dev）",
+    description:
+      "面向脚本与编程 Agent 的免费公共中转站检测 API，支持 12 个检测板块与 OpenAPI 3.1 规范，结果内存留存 24 小时不入全站历史。",
+    images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "掺水检测站公共 API 文档" }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "公共中转站检测 API 文档与 OpenAPI 3.1｜掺水检测站（chanshui.dev）",
+    description:
+      "面向脚本与编程 Agent 的免费公共中转站检测 API，支持 12 个检测板块与 OpenAPI 3.1 规范。",
+    images: ["/og-image.png"],
+  },
 };
 
 export default function DocsLayout({ children }: { children: React.ReactNode }) {

@@ -1,0 +1,21 @@
+{
+  "name": "掺水检测站 · 中转站检测与大模型审计",
+  "short_name": "掺水检测站",
+  "description": "开源免费的大模型中转站检测站（chanshui.dev）：支持降智检测、模型指纹归因、Claude 现签复签、DeepSeek 原厂鉴定与 Kimi KVV 校验。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f7f8",
+  "theme_color": "#111113",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

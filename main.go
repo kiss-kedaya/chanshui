@@ -49,6 +49,7 @@ func main() {
 	static := http.FileServer(http.Dir(*web))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			app.ServeHTTP(w, r)
 			return
 		}
@@ -57,11 +58,35 @@ func main() {
 		// Hashed assets never change, but a miss must not be cached: the
 		// browser or an edge would keep a transient 404 after the file lands.
 		cache := "no-store"
-		if strings.HasPrefix(r.URL.Path, "/_next/static/") {
-			cleaned := path.Clean(r.URL.Path)
+		cleaned := path.Clean(r.URL.Path)
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/_next/static/"):
 			if info, err := os.Stat(filepath.Join(*web, filepath.FromSlash(cleaned))); err == nil && info.Mode().IsRegular() {
 				cache = "public, max-age=31536000, immutable"
 			}
+		case cleaned == "/robots.txt" || cleaned == "/sitemap.xml" || cleaned == "/llms.txt" || cleaned == "/manifest.webmanifest":
+			if info, err := os.Stat(filepath.Join(*web, filepath.FromSlash(cleaned))); err == nil && info.Mode().IsRegular() {
+				cache = "public, max-age=3600"
+				if cleaned == "/manifest.webmanifest" {
+					w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+				}
+			}
+		case cleaned == "/favicon.ico" || cleaned == "/og-image.png" || cleaned == "/apple-touch-icon.png" || cleaned == "/icon-192.png" || cleaned == "/icon-512.png" || cleaned == "/icon.svg":
+			if info, err := os.Stat(filepath.Join(*web, filepath.FromSlash(cleaned))); err == nil && info.Mode().IsRegular() {
+				cache = "public, max-age=86400"
+			}
+		case cleaned == "/admin" || cleaned == "/admin.html":
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		case cleaned == "/" || cleaned == "/index.html" || cleaned == "/docs" || cleaned == "/docs.html" || cleaned == "/history" || cleaned == "/history.html":
+			cache = "public, no-cache, must-revalidate"
+			canon := "https://chanshui.dev/"
+			switch cleaned {
+			case "/docs", "/docs.html":
+				canon = "https://chanshui.dev/docs"
+			case "/history", "/history.html":
+				canon = "https://chanshui.dev/history"
+			}
+			w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"canonical\"", canon))
 		}
 		w.Header().Set("Cache-Control", cache)
 		if r.URL.Path == "/history" || r.URL.Path == "/admin" || r.URL.Path == "/docs" {
