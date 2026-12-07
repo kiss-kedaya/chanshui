@@ -171,3 +171,59 @@ func TestRunOfficialRelayWithoutSearchAndRotatedFingerprintStillOfficial(t *test
 		t.Fatalf("expected 5/5 hard checks passing, got %d/%d", v.HardPassed, v.HardTotal)
 	}
 }
+
+func TestRunOfficialRelayWithRewritten400AndFPProdFormat(t *testing.T) {
+	const fp = "fp_ffc7281d48_prod1017_fp8_kvcache"
+	c := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if path == "/tools/search" {
+			return RawResponse{Status: 404, Body: []byte(`not found`)}, nil
+		}
+		if temp, ok := body["temperature"].(int); ok && temp > 2 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"bad request"}}`)}, nil
+		}
+		if tp, ok := body["top_p"].(int); ok && tp > 1 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"bad request"}}`)}, nil
+		}
+		if n, ok := body["n"].(int); ok && n > 1 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"bad request"}}`)}, nil
+		}
+		if mt, ok := body["max_tokens"].(int); ok && mt == 0 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"bad request"}}`)}, nil
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			return RawResponse{
+				Status: 200,
+				SSEData: []string{
+					`{"id":"1","object":"chat.completion.chunk","system_fingerprint":"` + fp + `","choices":[{"index":0,"delta":{"content":"323"},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":2,"total_tokens":22,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":20}}`,
+					`[DONE]`,
+				},
+			}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{
+			"id": "1", "system_fingerprint": fp,
+			"choices": []any{map[string]any{
+				"message":  map[string]any{"content": "Paris"},
+				"logprobs": map[string]any{"content": []any{map[string]any{"token": "Paris", "logprob": 0.0, "bytes": []int{80}, "top_logprobs": []any{map[string]any{"token": "Paris", "logprob": 0.0}}}}},
+			}},
+			"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 1, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 20},
+		})}, nil
+	}}
+
+	v := Run(context.Background(), c, "deepseek-v4.1-flash", Options{ToolCallID: "call_00_AbCdEfGh12345678"}, 20)
+	if v.Status != "official" || v.Official == nil || !*v.Official {
+		t.Fatalf("official relay with rewritten 400 + fp_*_prod* should remain official: %+v", v)
+	}
+	if v.HardPassed != 5 || v.HardTotal != 5 {
+		t.Fatalf("expected 5/5 hard checks passing, got %d/%d (%+v)", v.HardPassed, v.HardTotal, v.Checks)
+	}
+
+	// Without static snapshot, fp_*_prod* passes as soft; garbage still hard-fails.
+	noSnap := evalSystemFingerprint(fp, "", RawResponse{Status: 200}, nil, RawResponse{Status: 200}, nil)
+	if !noSnap.Pass || !noSnap.Soft {
+		t.Fatalf("fp_*_prod* without snapshot should pass soft: %+v", noSnap)
+	}
+	badFP := evalSystemFingerprint("custom-proxy-fp", "", RawResponse{Status: 200}, nil, RawResponse{Status: 200}, nil)
+	if badFP.Pass || badFP.Soft {
+		t.Fatalf("non-official fingerprint must hard-fail: %+v", badFP)
+	}
+}

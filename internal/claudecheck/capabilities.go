@@ -16,8 +16,10 @@ const (
 )
 
 // structuredOutput verifies Anthropic JSON-schema structured output support
-// (structured-outputs-2025-11-13). Tries output_config.format first and falls
-// back once to top-level output_format for older beta implementations.
+// (GA via output_config.format without a beta header). Falls back without
+// effort when a legacy model rejects output_config.effort, and falls back once
+// to deprecated top-level output_format with structured-outputs-2025-11-13 for
+// older beta implementations.
 func structuredOutput(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "structured_output", Title: "结构化输出"}
 	schema := map[string]any{
@@ -34,20 +36,30 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 	}
 	msgs := []any{map[string]any{"role": "user", "content": "Compute 17 + 25 and respond strictly matching the JSON schema."}}
 	res, err := c.PostMessagesRaw(ctx, map[string]any{
-		"model": model, "max_tokens": 64,
-		"output_config": map[string]any{"format": schema},
+		"model": model, "max_tokens": 1024,
+		"output_config": map[string]any{"format": schema, "effort": "low"},
 		"messages":      msgs,
-	}, structuredBeta, timeoutSeconds)
+	}, "", timeoutSeconds)
 	if err != nil {
 		check.Skipped = true
 		check.Detail = err.Error()
 		return check
 	}
+	if res.Status == 400 && strings.Contains(strings.ToLower(res.Err), "effort") {
+		resNoEffort, errNoEffort := c.PostMessagesRaw(ctx, map[string]any{
+			"model": model, "max_tokens": 1024,
+			"output_config": map[string]any{"format": schema},
+			"messages":      msgs,
+		}, "", timeoutSeconds)
+		if errNoEffort == nil {
+			res = resNoEffort
+		}
+	}
 	if res.Status == 400 {
 		lower := strings.ToLower(res.Err)
 		if strings.Contains(lower, "output_config") || strings.Contains(lower, "extra inputs") || strings.Contains(lower, "format") {
 			res2, err2 := c.PostMessagesRaw(ctx, map[string]any{
-				"model": model, "max_tokens": 64,
+				"model": model, "max_tokens": 1024,
 				"output_format": schema,
 				"messages":      msgs,
 			}, structuredBeta, timeoutSeconds)
@@ -67,6 +79,16 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 		return check
 	}
 	raw := strings.TrimSpace(res.Answer)
+	if strings.EqualFold(res.StopReason, "refusal") {
+		check.Skipped = true
+		check.Detail = "上游触发内容拒绝（refusal），按不定处理"
+		return check
+	}
+	if strings.EqualFold(res.StopReason, "max_tokens") && raw == "" {
+		check.Skipped = true
+		check.Detail = "触发 max_tokens 截断且无正文输出，按不定处理"
+		return check
+	}
 	var out struct {
 		Status string `json:"status"`
 		Sum    int    `json:"sum"`
@@ -75,7 +97,7 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 		check.Detail = "返回非严格 JSON：" + clip(raw, 100)
 		return check
 	}
-	if out.Status != "ok" || out.Sum != 42 {
+	if !strings.EqualFold(out.Status, "ok") || out.Sum != 42 {
 		check.Detail = "JSON 内容不符合 schema：" + clip(raw, 100)
 		return check
 	}
@@ -85,22 +107,36 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 }
 
 // effortScaling compares thinking/output volume under effort=low vs effort=high
-// on a concise-answer reasoning prompt to verify output_config.effort is honored
-// rather than silently stripped by a relay.
+// on a multi-constraint reasoning prompt (with a compact summary answer) to
+// verify output_config.effort is honored rather than silently stripped by a
+// relay.
 //
-// Using a concise final-answer prompt with a 4096-token budget prevents verbose
-// prose from saturating max_tokens on both levels (which previously caused
-// low=1536 vs high=1536 false failures even on official keys).
+// Using a multi-step constraint problem with a 4096-token budget avoids both
+// 3-token non-thinking collapses (seen with trivial single-integer prompts) and
+// double max_tokens saturation (seen with open-ended essay prompts).
 func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "effort_scaling", Title: "effort 实效校验"}
-	prompt := "Find the smallest positive integer n such that n ≡ 3 (mod 7), n ≡ 5 (mod 11), and n ≡ 8 (mod 13), then compute the sum of digits of n^2. Reply with ONLY the final integer and no explanation."
+	prompt := "Five servers (A, B, C, D, E) must be assigned to five distinct maintenance windows (1 to 5) and five distinct engineers (P, Q, R, S, T). Constraints: (1) A is scheduled immediately before B, and neither uses window 5. (2) C is in an odd window later than D. (3) Engineer P cannot work on A or C, and works strictly earlier than Q. (4) R works on E, which is not adjacent to D in window order. (5) S works in window 2 or 4, and T does not work on B or D. (6) The server in window 3 is maintained by either Q or S. Find all valid assignments of (window -> server, engineer) and verify every constraint; end with a compact summary stating the total count of valid assignments and one complete assignment."
 	ask := func(level string) (Result, error) {
-		return c.PostMessagesRaw(ctx, map[string]any{
+		res, err := c.PostMessagesRaw(ctx, map[string]any{
 			"model": model, "max_tokens": 4096,
-			"thinking":      map[string]any{"type": "adaptive"},
+			"thinking":      map[string]any{"type": "adaptive", "display": "summarized"},
 			"output_config": map[string]string{"effort": level},
 			"messages":      []any{map[string]any{"role": "user", "content": prompt}},
-		}, effortBeta, timeoutSeconds)
+		}, "", timeoutSeconds)
+		lower := strings.ToLower(res.Err)
+		if err == nil && res.Status == 400 && strings.Contains(lower, "display") && !strings.Contains(lower, "effort") && !strings.Contains(lower, "output_config") {
+			res2, err2 := c.PostMessagesRaw(ctx, map[string]any{
+				"model": model, "max_tokens": 4096,
+				"thinking":      map[string]any{"type": "adaptive"},
+				"output_config": map[string]string{"effort": level},
+				"messages":      []any{map[string]any{"role": "user", "content": prompt}},
+			}, "", timeoutSeconds)
+			if err2 == nil {
+				return res2, nil
+			}
+		}
+		return res, err
 	}
 	low, err := ask("low")
 	if err != nil {
@@ -121,6 +157,12 @@ func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds i
 			return check
 		}
 		check.Detail = "HTTP " + fmt.Sprint(low.Status) + " " + clip(low.Err, 160)
+		return check
+	}
+	if strings.EqualFold(low.StopReason, "refusal") {
+		check.Status = low.Status
+		check.Skipped = true
+		check.Detail = "low 档触发内容拒绝（refusal），按不定处理"
 		return check
 	}
 	high, err := ask("high")
@@ -144,9 +186,21 @@ func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds i
 		check.Detail = "HTTP " + fmt.Sprint(high.Status) + " " + clip(high.Err, 160)
 		return check
 	}
+	if strings.EqualFold(high.StopReason, "refusal") {
+		check.Skipped = true
+		check.Detail = "high 档触发内容拒绝（refusal），按不定处理"
+		return check
+	}
 	if low.OutputTokens <= 0 || high.OutputTokens <= 0 {
 		check.Skipped = true
 		check.Detail = "缺少有效 output_tokens，按不定处理"
+		return check
+	}
+	if low.OutputTokens <= 10 && high.OutputTokens <= 10 &&
+		low.ThinkingTokens == 0 && high.ThinkingTokens == 0 &&
+		low.ThinkingLen == 0 && high.ThinkingLen == 0 {
+		check.Skipped = true
+		check.Detail = fmt.Sprintf("low=%d high=%d tokens（均未触发思考），样本过短按不定处理", low.OutputTokens, high.OutputTokens)
 		return check
 	}
 	// Check dedicated thinking_tokens first when reported by the upstream.
@@ -243,6 +297,7 @@ func contextManagement(ctx context.Context, c Caller, model string, timeoutSecon
 		return check
 	}
 	check.Status = res.Status
+	totalIn := res.InputTokens + res.CacheRead + res.CacheCreation5m + res.CacheCreation1h
 	switch {
 	case res.Status != 200 && unstable(res.Status):
 		check.Skipped = true
@@ -252,12 +307,12 @@ func contextManagement(ctx context.Context, c Caller, model string, timeoutSecon
 	case res.AppliedEdits >= 1:
 		check.Pass = true
 		if res.ClearedInputTokens > 0 {
-			check.Detail = fmt.Sprintf("applied_edits=%d，清理 %d tokens（输入 %d）", res.AppliedEdits, res.ClearedInputTokens, res.InputTokens)
+			check.Detail = fmt.Sprintf("applied_edits=%d，清理 %d tokens（输入 %d）", res.AppliedEdits, res.ClearedInputTokens, totalIn)
 		} else {
-			check.Detail = fmt.Sprintf("applied_edits=%d（输入 %d tokens）", res.AppliedEdits, res.InputTokens)
+			check.Detail = fmt.Sprintf("applied_edits=%d（输入 %d tokens）", res.AppliedEdits, totalIn)
 		}
 	default:
-		check.Detail = fmt.Sprintf("HTTP 200 但 applied_edits=0（输入 %d tokens），疑似静默失效", res.InputTokens)
+		check.Detail = fmt.Sprintf("HTTP 200 但 applied_edits=0（输入 %d tokens），疑似静默失效", totalIn)
 	}
 	return check
 }
@@ -290,20 +345,21 @@ func pdfBilling(ctx context.Context, c Caller, model string, timeoutSeconds int)
 		return check
 	}
 	check.Status = res.Status
+	totalIn := res.InputTokens + res.CacheRead + res.CacheCreation5m + res.CacheCreation1h
 	switch {
 	case res.Status != 200 && unstable(res.Status):
 		check.Skipped = true
 		check.Detail = "上游不可用/限流（HTTP " + fmt.Sprint(res.Status) + "），按不定处理"
 	case res.Status != 200:
 		check.Detail = "HTTP " + fmt.Sprint(res.Status) + " " + clip(res.Err, 160)
-	case res.InputTokens <= 0:
+	case totalIn <= 0:
 		check.Skipped = true
 		check.Detail = "缺少 input_tokens，按不定处理"
-	case res.InputTokens >= pdfMinPageTokens:
+	case totalIn >= pdfMinPageTokens:
 		check.Pass = true
-		check.Detail = fmt.Sprintf("input_tokens=%d（按页计费，符合官方基线）", res.InputTokens)
+		check.Detail = fmt.Sprintf("input_tokens=%d（按页计费，符合官方基线）", totalIn)
 	default:
-		check.Detail = fmt.Sprintf("input_tokens=%d 远低于单页基线，疑似 PDF 被抽成纯文本", res.InputTokens)
+		check.Detail = fmt.Sprintf("input_tokens=%d 远低于单页基线，疑似 PDF 被抽成纯文本", totalIn)
 	}
 	return check
 }

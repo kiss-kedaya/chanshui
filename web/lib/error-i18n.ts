@@ -94,6 +94,9 @@ export function translateError(text: string, tr: Translator): string {
   const unavail = trimmed.match(/^上游不可用\/限流（HTTP (\d+)），按不定处理$/);
   if (unavail) return tr("上游不可用/限流（HTTP {status}），按不定处理", { status: unavail[1] });
 
+  const authLimit = trimmed.match(/^上游鉴权\/账户\/风控受限（HTTP (\d+)），按不定处理$/);
+  if (authLimit) return tr("上游鉴权/账户/风控受限（HTTP {status}），按不定处理", { status: authLimit[1] });
+
   const httpUncertain = trimmed.match(/^HTTP (\d+)，按不定处理$/);
   if (httpUncertain) return tr("HTTP {status}，按不定处理", { status: httpUncertain[1] });
 
@@ -173,6 +176,9 @@ export function translateError(text: string, tr: Translator): string {
 
   const effortCap = trimmed.match(/^low=(\d+) high=(\d+) tokens，高低档均触发 max_tokens 截断，按不定处理$/);
   if (effortCap) return tr("low={low} high={high} tokens，高低档均触发 max_tokens 截断，按不定处理", { low: effortCap[1], high: effortCap[2] });
+
+  const effortShort = trimmed.match(/^low=(\d+) high=(\d+) tokens（均未触发思考），样本过短按不定处理$/);
+  if (effortShort) return tr("low={low} high={high} tokens（均未触发思考），样本过短按不定处理", { low: effortShort[1], high: effortShort[2] });
 
   const effortFlat = trimmed.match(/^low=(\d+) high=(\d+) tokens，高档未显著增加思考\/输出$/);
   if (effortFlat) return tr("low={low} high={high} tokens，高档未显著增加思考/输出", { low: effortFlat[1], high: effortFlat[2] });
@@ -367,6 +373,30 @@ export function translateError(text: string, tr: Translator): string {
   const kvvUnk = trimmed.match(/^有效核心 KVV 样本不足（(\d+) 项），上游限流或超时，暂无法判定。$/);
   if (kvvUnk) {
     return tr("有效核心 KVV 样本不足（{n} 项），上游限流或超时，暂无法判定。", { n: kvvUnk[1] });
+  }
+
+  const dsStrictRewritten = trimmed.match(/^严格拒绝非法参数（(\d+)\/(\d+) 返回 400，报错文本经网关改写）：([\s\S]+)$/);
+  if (dsStrictRewritten) {
+    return tr("严格拒绝非法参数（{ok}/{total} 返回 400，报错文本经网关改写）：{detail}", {
+      ok: dsStrictRewritten[1],
+      total: dsStrictRewritten[2],
+      detail: dsStrictRewritten[3],
+    });
+  }
+
+  const dsBadFp = trimmed.match(/^system_fingerprint 格式非官方 32 位 hex 或 fp_\*_prod\*：([\s\S]+)$/);
+  if (dsBadFp) {
+    return tr("system_fingerprint 格式非官方 32 位 hex 或 fp_*_prod*：{fp}", { fp: dsBadFp[1] });
+  }
+
+  const dsFpProd = trimmed.match(/^符合官方 fp_\*_prod\* 格式（([^，]+)，该型号暂无静态快照）$/);
+  if (dsFpProd) {
+    return tr("符合官方 fp_*_prod* 格式（{fp}，该型号暂无静态快照）", { fp: dsFpProd[1] });
+  }
+
+  const dsFpHex = trimmed.match(/^符合官方 32 位 hex 格式（([^，]+)，该型号暂无静态快照）$/);
+  if (dsFpHex) {
+    return tr("符合官方 32 位 hex 格式（{fp}，该型号暂无静态快照）", { fp: dsFpHex[1] });
   }
 
   if (trimmed.includes("；") && !trimmed.includes("\n")) {

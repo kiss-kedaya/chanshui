@@ -211,3 +211,64 @@ test("M1 CSS tokens, squircle exclusions, layout imports, pure-vector icon, and 
   assert.equal(fs.existsSync(path.join(__dirname, "../components/DocsLink.tsx")), false);
   assert.equal(fs.existsSync(path.join(__dirname, "../components/AuditGuide.tsx")), false);
 });
+
+test("Password inputs suppress native browser reveal/clear/autofill icons without selector invalidation", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../app/globals.css"), "utf8");
+
+  // Each vendor pseudo-element must live in its own rule block so an unknown
+  // pseudo-element in one engine (e.g. ::-ms-clear in Chromium Edge or ::-ms-reveal
+  // in Safari) never invalidates the sibling rule.
+  assert.match(
+    css,
+    /\.input-action > input::-ms-reveal,\s*input\[type="password"\]::-ms-reveal\s*\{[^}]*display:\s*none;/,
+  );
+  assert.match(
+    css,
+    /\.input-action > input::-ms-clear,\s*input\[type="password"\]::-ms-clear\s*\{[^}]*display:\s*none;/,
+  );
+  assert.match(
+    css,
+    /\.input-action > input::-webkit-credentials-auto-fill-button,\s*input\[type="password"\]::-webkit-credentials-auto-fill-button\s*\{[^}]*display:\s*none !important;/,
+  );
+
+  // Guard against accidentally combining distinct vendor pseudo-elements in one selector list
+  assert.doesNotMatch(css, /::-ms-reveal[^{}]*::-ms-clear|::-ms-clear[^{}]*::-ms-reveal/);
+  assert.doesNotMatch(
+    css,
+    /::-ms-reveal[^{}]*::-webkit-credentials-auto-fill-button|::-webkit-credentials-auto-fill-button[^{}]*::-ms-reveal/,
+  );
+  // Never hide ::-webkit-textfield-decoration-container (wraps the text editor in Blink)
+  assert.doesNotMatch(css, /::-webkit-textfield-decoration-container/);
+
+  // Verify every password input on / and /admin sits inside .input-action with a single custom eye toggle
+  const homeSrc = fs.readFileSync(path.join(__dirname, "../app/page.tsx"), "utf8");
+  const adminSrc = fs.readFileSync(path.join(__dirname, "../app/admin/page.tsx"), "utf8");
+
+  assert.match(
+    homeSrc,
+    /<div className="input-action">\s*<input[\s\S]*?id="api-key"[\s\S]*?type=\{showKey \? "text" : "password"\}[\s\S]*?autoComplete="off"[\s\S]*?autoCapitalize="off"[\s\S]*?autoCorrect="off"[\s\S]*?spellCheck=\{false\}[\s\S]*?<\/div>/,
+  );
+  assert.match(
+    adminSrc,
+    /<div className="input-action">\s*<input[\s\S]*?id="admin-token"[\s\S]*?type=\{show \? "text" : "password"\}[\s\S]*?autoComplete="current-password"[\s\S]*?spellCheck=\{false\}[\s\S]*?autoCapitalize="off"[\s\S]*?autoCorrect="off"[\s\S]*?<\/div>/,
+  );
+  assert.match(
+    adminSrc,
+    /<div className="input-action">\s*<input[\s\S]*?id="capture-key"[\s\S]*?type=\{showCaptureKey \? "text" : "password"\}[\s\S]*?autoComplete="off"[\s\S]*?autoCapitalize="off"[\s\S]*?autoCorrect="off"[\s\S]*?spellCheck=\{false\}[\s\S]*?<\/div>/,
+  );
+
+  // SSR render of / confirms exactly one eye toggle button inside #api-key's .input-action wrapper
+  const DetectPage = loadComponent("app/page.tsx", {
+    "next/navigation": { useRouter: () => ({ push: () => {} }) },
+    "next/link": {
+      default: ({ href, children, ...props }) =>
+        React.createElement("a", { href, ...props }, children),
+    },
+  }).default;
+  const html = renderToStaticMarkup(React.createElement(DetectPage));
+  const wrapMatch = html.match(/<div class="input-action">([\s\S]*?)<\/div>/);
+  assert.ok(wrapMatch, "DetectPage should render .input-action wrapper for #api-key");
+  assert.match(wrapMatch[1], /id="api-key"[^>]*type="password"/);
+  const buttons = wrapMatch[1].match(/<button\b/g) || [];
+  assert.equal(buttons.length, 1, "API Key .input-action should contain exactly one custom eye toggle button");
+});

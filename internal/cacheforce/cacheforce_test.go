@@ -74,3 +74,39 @@ func TestTierFlagsOnlyWhenNotForced(t *testing.T) {
 		t.Fatalf("forced upstream must not report tiers: %v %v", forced.Tier5m, forced.Tier1h)
 	}
 }
+
+type recordingCaller struct {
+	betas      []string
+	plainInput int
+	plainWrite int
+	plainRead  int
+}
+
+func (r *recordingCaller) PostMessagesRaw(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+	r.betas = append(r.betas, beta)
+	if _, ok := hasBlock(body); !ok {
+		return Result{Status: 200, InputTokens: r.plainInput, CacheCreation5m: r.plainWrite, CacheRead: r.plainRead}, nil
+	}
+	return Result{Status: 200, InputTokens: 2, CacheCreation5m: 7000}, nil
+}
+
+func TestNoDeprecatedExtendedCacheTTLBetaAndLargePlainInputForcedDetection(t *testing.T) {
+	// Live report 76f9034c508f8e1a4e3387cdc2fe9dd7: plain.Input=186, w5m=18384.
+	rec := &recordingCaller{plainInput: 186, plainWrite: 18384}
+	v := Run(context.Background(), rec, "claude-opus-5-5", 10)
+	if v.Forced == nil || !*v.Forced {
+		t.Fatalf("expected forced=true for input=186 w5m=18384, got %+v", v)
+	}
+	for i, b := range rec.betas {
+		if b != "" {
+			t.Fatalf("step %d sent deprecated beta %q, want empty", i, b)
+		}
+	}
+
+	// Balanced split (input=4000, w5m=4000) does not satisfy cached > input*4 -> stays ambiguous.
+	amb := &recordingCaller{plainInput: 4000, plainWrite: 4000}
+	vAmb := Run(context.Background(), amb, "claude-opus-5-5", 10)
+	if vAmb.Forced != nil {
+		t.Fatalf("expected ambiguous Forced==nil for input=4000 w5m=4000, got %+v", vAmb)
+	}
+}

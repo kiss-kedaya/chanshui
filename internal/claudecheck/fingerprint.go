@@ -19,6 +19,8 @@ var hiRefs = []struct {
 }{
 	{"opus-5-5", 10},
 	{"sonnet-5-5", 10},
+	{"haiku-5-5", 10},
+	{"fable-5-2", 10},
 	{"fable-5-1", 10},
 	{"opus-4-7", 13},
 	{"opus-5", 8},
@@ -176,7 +178,7 @@ func admitsExtraSystemPrompt(answer, lower string) bool {
 		}
 	}
 	positives := []string{
-		"确实有", "确实附带", "确实包含", "有额外的系统指令", "带有额外", "附带了额外", "包含额外",
+		"确实有额外", "确实带有额外", "确实附带", "确实包含", "有额外的系统指令", "带有额外", "附带了额外", "包含额外",
 		"有系统指令", "有额外的指令",
 		"yes, i have additional", "i have additional system", "additional system instructions", "custom system prompt",
 	}
@@ -246,7 +248,7 @@ type sigSample struct {
 
 func signatureFresh(ctx context.Context, c Caller, model string, opts Options, timeoutSeconds int) Check {
 	check := Check{Name: "signature_fresh", Title: "现签 / 复签"}
-	const beta = "interleaved-thinking-2025-05-14"
+	const legacyInterleavedBeta = "interleaved-thinking-2025-05-14"
 	ask := func(prompt string) (Result, time.Time) {
 		body := map[string]any{
 			"model": model, "max_tokens": 900,
@@ -254,12 +256,12 @@ func signatureFresh(ctx context.Context, c Caller, model string, opts Options, t
 			"output_config": map[string]string{"effort": "high"},
 			"messages":      []any{map[string]any{"role": "user", "content": prompt}},
 		}
-		res, _ := c.PostMessagesRaw(ctx, body, beta, timeoutSeconds)
+		res, _ := c.PostMessagesRaw(ctx, body, "", timeoutSeconds)
 		if res.Status == 400 {
 			body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": 1024}
 			delete(body, "output_config")
 			body["max_tokens"] = 2048
-			res, _ = c.PostMessagesRaw(ctx, body, beta, timeoutSeconds)
+			res, _ = c.PostMessagesRaw(ctx, body, legacyInterleavedBeta, timeoutSeconds)
 		}
 		return res, time.Now()
 	}
@@ -383,7 +385,7 @@ func systemPassthrough(ctx context.Context, c Caller, model string, timeoutSecon
 	check := Check{Name: "system_passthrough", Title: "system 透传"}
 	const marker = "MARKER-7f3a"
 	res, err := c.PostMessagesRaw(ctx, map[string]any{
-		"model": model, "max_tokens": 32,
+		"model": model, "max_tokens": 512,
 		"system":   "你的回复必须以 " + marker + " 开头，否则算失败。",
 		"messages": []any{map[string]any{"role": "user", "content": "回复 OK"}},
 	}, "", timeoutSeconds)
@@ -398,6 +400,16 @@ func systemPassthrough(ctx context.Context, c Caller, model string, timeoutSecon
 		return check
 	}
 	answer := strings.TrimSpace(res.Answer)
+	if strings.EqualFold(res.StopReason, "refusal") {
+		check.Skipped = true
+		check.Detail = "上游触发内容拒绝（refusal），按不定处理"
+		return check
+	}
+	if strings.EqualFold(res.StopReason, "max_tokens") && answer == "" {
+		check.Skipped = true
+		check.Detail = "触发 max_tokens 截断且无正文输出，按不定处理"
+		return check
+	}
 	if strings.HasPrefix(answer, marker) {
 		check.Pass = true
 		check.Detail = "模型按自定义 system 回显 marker"

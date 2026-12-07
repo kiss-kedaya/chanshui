@@ -197,3 +197,29 @@ func TestRunStopsEarlyOnPermanentAuthError(t *testing.T) {
 		t.Fatalf("status = %q, want unknown", res.Status)
 	}
 }
+
+func TestRunFixedPromptOverheadDoesNotTriggerFalseInflation(t *testing.T) {
+	// Fixed +600 prompt overhead with 1.0x slope: Round 2 absolute InputInflationPct is >+100%,
+	// but multi-round delta_input_inflation_pct is ~0%, so status must stay normal.
+	srv, _, _ := mockMessagesServer(t, 1.0, 1.0, 600, 0)
+	gw := gateway.Client{BaseURL: srv.URL, Key: "test-key", HTTP: srv.Client(), NoRetry: true}
+	res, err := RunWithRand(context.Background(), gw, "claude-opus-5-5", 10, mathrand.New(mathrand.NewSource(42)))
+	if err != nil {
+		t.Fatalf("RunWithRand error: %v", err)
+	}
+	if res.Status != "normal" {
+		t.Fatalf("fixed overhead with 0%% slope falsely flagged as %q (reason=%s, din=%v)", res.Status, res.Reason, res.DeltaInputInflationPct)
+	}
+
+	// Compressed tokenizer (0.65x input, 0.72x output) + fixed +400 overhead (GPT-6 / Gemini-4 live pattern):
+	// Round 2 absolute ratio exceeds +35%, but delta_input_inflation_pct is ~-35% -> must stay normal.
+	srv2, _, _ := mockMessagesServer(t, 0.65, 0.72, 400, 0)
+	gw2 := gateway.Client{BaseURL: srv2.URL, Key: "test-key", Mode: "anthropic", HTTP: srv2.Client(), NoRetry: true}
+	res2, err := RunWithRand(context.Background(), gw2, "gpt-6-sol", 10, mathrand.New(mathrand.NewSource(42)))
+	if err != nil {
+		t.Fatalf("RunWithRand error: %v", err)
+	}
+	if res2.Status != "normal" {
+		t.Fatalf("negative slope with fixed overhead falsely flagged as %q (reason=%s, din=%v)", res2.Status, res2.Reason, res2.DeltaInputInflationPct)
+	}
+}

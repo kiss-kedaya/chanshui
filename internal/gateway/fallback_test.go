@@ -36,8 +36,42 @@ func TestAutoTool400FallsBackToChat(t *testing.T) {
 	defer s.Close()
 	c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
 	m, err := c.CallMessages(context.Background(), CallRequest{Model: "claude-opus-5", Tools: []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}}, ForceTool: "audit_echo"})
-	if err != nil || m.Err != "" || m.Protocol != "chat" || len(m.ToolCalls) != 1 || messages != 1 || chat != 1 || !chatChoice {
+	if err != nil || m.Err != "" || m.Protocol != "chat" || len(m.ToolCalls) != 1 || messages != 2 || chat != 1 || chatChoice {
 		t.Fatalf("m=%+v err=%v messages=%d chat=%d chatChoice=%v", m, err, messages, chat, chatChoice)
+	}
+}
+
+func TestForcedTool400StaysOnMessagesInAutoMode(t *testing.T) {
+	var messages, chat int
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch r.URL.Path {
+		case "/v1/messages":
+			messages++
+			w.Header().Set("Content-Type", "application/json")
+			if _, forced := body["tool_choice"]; forced {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Forced tool use is not supported on this model"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content":     []any{map[string]any{"type": "tool_use", "id": "toolu_1", "name": "audit_echo", "input": map[string]any{"nonce": "n", "sum": 42}}},
+				"stop_reason": "tool_use",
+				"usage":       map[string]int{"input_tokens": 10, "output_tokens": 5},
+			})
+		case "/v1/chat/completions":
+			chat++
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer s.Close()
+	c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
+	m, err := c.CallMessages(context.Background(), CallRequest{Model: "claude-opus-5-5", Tools: []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}}, ForceTool: "audit_echo"})
+	if err != nil || m.Err != "" || m.Protocol != "messages" || len(m.ToolCalls) != 1 || messages != 2 || chat != 0 {
+		t.Fatalf("m=%+v err=%v messages=%d chat=%d", m, err, messages, chat)
 	}
 }
 
@@ -138,12 +172,16 @@ func TestResponsesAndChatStreaming(t *testing.T) {
 }
 
 func TestAnthropicAdaptiveThinking400RetriesWithoutThinking(t *testing.T) {
-	var thinkingSeen int
+	var thinkingTypes []string
+	var maxTokensSeen []float64
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if _, ok := body["thinking"]; ok {
-			thinkingSeen++
+		if th, ok := body["thinking"].(map[string]any); ok {
+			typ, _ := th["type"].(string)
+			thinkingTypes = append(thinkingTypes, typ)
+			mt, _ := body["max_tokens"].(float64)
+			maxTokensSeen = append(maxTokensSeen, mt)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"adaptive thinking is not supported on this model"}}`))
@@ -154,8 +192,49 @@ func TestAnthropicAdaptiveThinking400RetriesWithoutThinking(t *testing.T) {
 	}))
 	defer s.Close()
 	c := Client{BaseURL: s.URL, Mode: "anthropic", RetryDelay: time.Millisecond}
-	m, err := c.CallMessages(context.Background(), CallRequest{Model: "claude-opus-4-5", Thinking: &ThinkingConfig{Type: "adaptive", Display: "summarized"}})
-	if err != nil || m.Err != "" || thinkingSeen != 1 || m.Attempts != 2 || m.Answer != "ok" {
-		t.Fatalf("m=%+v err=%v thinking=%d", m, err, thinkingSeen)
+	m, err := c.CallMessages(context.Background(), CallRequest{Model: "claude-opus-4-5", MaxTokens: 64, Thinking: &ThinkingConfig{Type: "adaptive", Display: "summarized"}})
+	if err != nil || m.Err != "" || len(thinkingTypes) != 2 || thinkingTypes[0] != "adaptive" || thinkingTypes[1] != "enabled" || maxTokensSeen[1] < 2048 || m.Attempts != 3 || m.Answer != "ok" {
+		t.Fatalf("m=%+v err=%v types=%v maxTokens=%v", m, err, thinkingTypes, maxTokensSeen)
+	}
+}
+
+func TestAnthropicAdaptiveThinking400FallsBackToEnabledOnLegacy45(t *testing.T) {
+	var betas []string
+	var budgets []float64
+	var maxTokens []float64
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		betas = append(betas, r.Header.Get("anthropic-beta"))
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		th, _ := body["thinking"].(map[string]any)
+		mt, _ := body["max_tokens"].(float64)
+		maxTokens = append(maxTokens, mt)
+		if th != nil && th["type"] == "adaptive" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"adaptive thinking is not supported on claude-opus-4-5"}}`))
+			return
+		}
+		b, _ := th["budget_tokens"].(float64)
+		budgets = append(budgets, b)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": "ok"}}, "usage": map[string]any{"input_tokens": 3, "output_tokens": 1}})
+	}))
+	defer s.Close()
+	c := Client{BaseURL: s.URL, Mode: "anthropic", RetryDelay: time.Millisecond}
+	m, err := c.CallMessages(context.Background(), CallRequest{
+		Model: "claude-opus-4-5", MaxTokens: 256,
+		PriorUser: "q", PriorThinking: "t", PriorSignature: "sig",
+		Prompt:   "ok",
+		Thinking: &ThinkingConfig{Type: "adaptive"},
+	})
+	if err != nil || m.Err != "" || m.Attempts != 2 || m.Answer != "ok" {
+		t.Fatalf("m=%+v err=%v", m, err)
+	}
+	if len(budgets) != 1 || budgets[0] != 1024 || len(maxTokens) != 2 || maxTokens[1] != 2048 {
+		t.Fatalf("budgets=%v maxTokens=%v", budgets, maxTokens)
+	}
+	if betas[0] != "" || betas[1] != "interleaved-thinking-2025-05-14" {
+		t.Fatalf("betas=%v, want [\"\" \"interleaved-thinking-2025-05-14\"]", betas)
 	}
 }

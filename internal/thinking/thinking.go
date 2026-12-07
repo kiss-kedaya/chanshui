@@ -3,6 +3,7 @@ package thinking
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -199,9 +200,13 @@ func audit(ctx context.Context, c Caller, model, source, priorUser string, m Met
 			Messages: []Message{{Role: "user", Content: "Reply OK"}},
 		})
 		v.TemperatureError = clipText(tr.Err, 200)
+		lowerTempErr := strings.ToLower(tr.Err)
 		if tempErr == nil && tr.Status == 400 &&
-			strings.Contains(strings.ToLower(tr.Err), "temperature") &&
-			strings.Contains(strings.ToLower(tr.Err), "deprecated") {
+			strings.Contains(lowerTempErr, "temperature") &&
+			(strings.Contains(lowerTempErr, "deprecated") ||
+				strings.Contains(lowerTempErr, "not supported") ||
+				strings.Contains(lowerTempErr, "removed") ||
+				strings.Contains(lowerTempErr, "invalid")) {
 			v.TemperatureRejected = true
 			if !v.SigForged && !v.ReplayConfessed {
 				v.TemperatureScore = 2
@@ -262,25 +267,32 @@ func (v Verdict) evidenceSuffix() string {
 	}
 	if len(v.Strictness) > 0 {
 		passed := 0
+		tested := 0
 		failed := []string{}
 		for _, check := range v.Strictness {
+			if check.Skipped {
+				continue
+			}
+			tested++
 			if check.Pass {
 				passed++
 			} else {
 				failed = append(failed, check.Name)
 			}
 		}
-		part := fmt.Sprintf("协议严格性 %d/%d", passed, len(v.Strictness))
-		if len(failed) > 0 {
-			shown := failed
-			suffix := ""
-			if len(shown) > 3 {
-				suffix = fmt.Sprintf(" 等 %d 项", len(shown))
-				shown = shown[:3]
+		if tested > 0 {
+			part := fmt.Sprintf("协议严格性 %d/%d", passed, tested)
+			if len(failed) > 0 {
+				shown := failed
+				suffix := ""
+				if len(shown) > 3 {
+					suffix = fmt.Sprintf(" 等 %d 项", len(shown))
+					shown = shown[:3]
+				}
+				part += "（未拒绝：" + strings.Join(shown, "、") + suffix + "）"
 			}
-			part += "（未拒绝：" + strings.Join(shown, "、") + suffix + "）"
+			parts = append(parts, part)
 		}
-		parts = append(parts, part)
 	}
 	return strings.Join(parts, "；")
 }
@@ -338,13 +350,13 @@ func thinkingReason(v Verdict) string {
 }
 
 // bedrockRejection classifies a bad-signature 400 from an AWS Bedrock style
-// upstream. The official Anthropic API quotes a request id instead of the
-// Bedrock runtime keywords.
+// upstream. Official Anthropic errors also carry request_id, so require
+// Bedrock-specific markers rather than matching generic "request id".
 func bedrockRejection(errText string) (bool, string) {
 	lower := strings.ToLower(errText)
-	hit := strings.Contains(lower, "request id") ||
-		strings.Contains(lower, "validationexception") ||
-		strings.Contains(lower, "bedrock runtime")
+	hit := strings.Contains(lower, "validationexception") ||
+		strings.Contains(lower, "bedrock runtime") ||
+		strings.Contains(lower, "x-amzn-requestid")
 	detail := clipText(errText, 200)
 	if !hit {
 		detail = "拒签但报错里没有 Bedrock 关键字：" + detail
@@ -418,12 +430,18 @@ func tamperSignature(s string) string {
 		}
 		return false
 	}
-	for i := len(b) / 2; i < len(b); i++ {
+	limit := len(b)
+	if strings.Count(s, ".") == 1 {
+		if dot := strings.IndexByte(s, '.'); dot > 0 {
+			limit = dot
+		}
+	}
+	for i := limit / 2; i < limit; i++ {
 		if flip(i) {
 			return string(b)
 		}
 	}
-	for i := len(b) - 1; i >= 0; i-- {
+	for i := limit - 1; i >= 0; i-- {
 		if flip(i) {
 			return string(b)
 		}
@@ -482,13 +500,7 @@ func allDigits(s string) bool {
 	return s != ""
 }
 
-func decodeSignature(signature string) []byte {
-	s := strings.Map(func(r rune) rune {
-		if r == ' ' || r == '\n' || r == '\r' || r == '\t' {
-			return -1
-		}
-		return r
-	}, strings.TrimSpace(signature))
+func decodeBase64Any(s string) []byte {
 	if s == "" {
 		return nil
 	}
@@ -501,6 +513,53 @@ func decodeSignature(signature string) []byte {
 		buf, err := enc.DecodeString(s)
 		if err == nil && len(buf) > 0 {
 			return buf
+		}
+	}
+	return nil
+}
+
+func isProviderMetadataJSON(raw []byte) bool {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || len(obj) == 0 {
+		return false
+	}
+	for _, key := range []string{"endpoint_slug", "provider", "provider_name", "model_slug", "route"} {
+		if _, ok := obj[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func decodeSignature(signature string) []byte {
+	s := strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\n' || r == '\r' || r == '\t' {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(signature))
+	if s == "" {
+		return nil
+	}
+	if buf := decodeBase64Any(s); len(buf) > 0 {
+		return buf
+	}
+	// OpenRouter and compatible routers append ".<base64/base64url JSON>" routing
+	// metadata (e.g. {"endpoint_slug":...}) to the Anthropic protobuf signature.
+	// Strip the suffix only when it decodes to a provider-metadata JSON object
+	// AND the prefix decodes to valid protobuf.
+	if strings.Count(s, ".") == 1 {
+		prefix, suffix, _ := strings.Cut(s, ".")
+		if meta := decodeBase64Any(suffix); len(meta) > 0 && isProviderMetadataJSON(meta) {
+			if raw := decodeBase64Any(prefix); len(raw) > 0 {
+				probe := raw
+				if inner := decodeNestedBase64(raw); inner != nil {
+					probe = inner
+				}
+				if _, ok := parseProtoFields(probe); ok {
+					return raw
+				}
+			}
 		}
 	}
 	return nil

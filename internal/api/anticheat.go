@@ -269,27 +269,57 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 	}
 
 	// Cross-sample consecutive identical integer sequence check (>= 25 contiguous
-	// integers with >= 15 distinct values excludes natural 6-10 leading overlaps
-	// and non-numeric markup noise).
+	// integers with >= 15 distinct values). Models with deprecated temperature
+	// (e.g. opus-5-5 / fable-5-2) can naturally lock onto a shared low-entropy
+	// continuation mid-stream during genuine slow runs, so require corroborating
+	// replay evidence before zeroing the fingerprint score: identical from index
+	// 0, abnormally fast (<3s) latency, or identical output length across
+	// differing expected_count values.
 	bestRun := 0
 	bestDistinct := 0
-	bestPair := ""
+	bestCorrobRun := 0
+	bestCorrobDistinct := 0
+	bestCorrobPair := ""
 	for i := 0; i < len(valid); i++ {
 		for j := i + 1; j < len(valid); j++ {
-			run, distinct := longestCommonNumericRun(valid[i].nums, valid[j].nums)
+			run, distinct, startA, startB := longestCommonNumericRun(valid[i].nums, valid[j].nums)
 			if run > bestRun || (run == bestRun && distinct > bestDistinct) {
 				bestRun = run
 				bestDistinct = distinct
-				bestPair = valid[i].ev.ID + " 与 " + valid[j].ev.ID
+			}
+			if run < 25 || distinct < 15 {
+				continue
+			}
+			fromZero := startA == 0 && startB == 0
+			if !fromZero {
+				pLen, pDistinct := commonNumericPrefix(valid[i].nums, valid[j].nums)
+				fromZero = pLen >= 25 && pDistinct >= 15
+			}
+			fast := (valid[i].ev.Ms > 0 && valid[i].ev.Ms < 3000) || (valid[j].ev.Ms > 0 && valid[j].ev.Ms < 3000)
+			countI := valid[i].ev.ParsedCount
+			if countI == 0 {
+				countI = len(valid[i].nums)
+			}
+			countJ := valid[j].ev.ParsedCount
+			if countJ == 0 {
+				countJ = len(valid[j].nums)
+			}
+			sameLenDiffExp := countI == countJ &&
+				valid[i].ev.ExpectedCount > 0 && valid[j].ev.ExpectedCount > 0 &&
+				valid[i].ev.ExpectedCount != valid[j].ev.ExpectedCount
+			if (fromZero || fast || sameLenDiffExp) && (run > bestCorrobRun || (run == bestCorrobRun && distinct > bestCorrobDistinct)) {
+				bestCorrobRun = run
+				bestCorrobDistinct = distinct
+				bestCorrobPair = valid[i].ev.ID + " 与 " + valid[j].ev.ID
 			}
 		}
 	}
-	if bestRun >= 25 && bestDistinct >= 15 {
+	if bestCorrobRun >= 25 && bestCorrobDistinct >= 15 {
 		add(
 			"fp_static_replay",
 			"fingerprint",
 			"数字指纹跨样本静态数组回放",
-			fmt.Sprintf("%s 出现连续 %d 个完全相同的数字片段（含 %d 个不同值），属于预置数组或切片回放。", bestPair, bestRun, bestDistinct),
+			fmt.Sprintf("%s 出现连续 %d 个完全相同的数字片段（含 %d 个不同值），属于预置数组或切片回放。", bestCorrobPair, bestCorrobRun, bestCorrobDistinct),
 		)
 	}
 
@@ -335,13 +365,14 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 	}
 }
 
-func longestCommonNumericRun(a, b []int) (bestLen int, bestDistinct int) {
+func longestCommonNumericRun(a, b []int) (bestLen, bestDistinct, startA, startB int) {
 	if len(a) == 0 || len(b) == 0 {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
 	prev := make([]int, len(b)+1)
 	cur := make([]int, len(b)+1)
 	bestEndA := 0
+	bestEndB := 0
 	for i := 1; i <= len(a); i++ {
 		for j := 1; j <= len(b); j++ {
 			if a[i-1] == b[j-1] {
@@ -349,6 +380,7 @@ func longestCommonNumericRun(a, b []int) (bestLen int, bestDistinct int) {
 				if cur[j] > bestLen {
 					bestLen = cur[j]
 					bestEndA = i
+					bestEndB = j
 				}
 			} else {
 				cur[j] = 0
@@ -357,13 +389,33 @@ func longestCommonNumericRun(a, b []int) (bestLen int, bestDistinct int) {
 		prev, cur = cur, prev
 	}
 	if bestLen == 0 {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
+	startA = bestEndA - bestLen
+	startB = bestEndB - bestLen
 	seen := make(map[int]struct{}, bestLen)
-	for _, v := range a[bestEndA-bestLen : bestEndA] {
+	for _, v := range a[startA:bestEndA] {
 		seen[v] = struct{}{}
 	}
-	return bestLen, len(seen)
+	return bestLen, len(seen), startA, startB
+}
+
+func commonNumericPrefix(a, b []int) (prefixLen, distinct int) {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	for prefixLen < n && a[prefixLen] == b[prefixLen] {
+		prefixLen++
+	}
+	if prefixLen == 0 {
+		return 0, 0
+	}
+	seen := make(map[int]struct{}, prefixLen)
+	for _, v := range a[:prefixLen] {
+		seen[v] = struct{}{}
+	}
+	return prefixLen, len(seen)
 }
 
 func isZeroTokenReported(m acMetrics) bool {

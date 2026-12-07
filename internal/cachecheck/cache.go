@@ -306,9 +306,12 @@ type Collection struct {
 }
 
 func prefixSentences(model string) int {
-	// Sonnet and Opus cache from 1024 tokens. Haiku caches from 2048.
-	// One prefix above both thresholds keeps the six-turn chain comparable.
-	_ = model
+	// Opus 4.6 / Opus 4.5 / Haiku 4.5 require 4,096 tokens to activate prompt
+	// caching; 360 sentences (~4,600+ tokens on older tokenizers) clears 4,096.
+	// Models with <=2,048 minimum clear their threshold with 170 sentences.
+	if gateway.IsClaude(model) && gateway.ClaudeMinCacheTokens(model) >= 4096 {
+		return 360
+	}
 	return 170
 }
 
@@ -404,7 +407,7 @@ func Collect(ctx context.Context, c gateway.Client, model string, timeout int) (
 		q := gateway.CallRequest{
 			Model:          model,
 			Prompt:         prompt,
-			MaxTokens:      64,
+			MaxTokens:      512,
 			TimeoutSeconds: timeout,
 			Validate:       validateSample,
 			System:         []gateway.SystemBlock{{Text: systemText}},

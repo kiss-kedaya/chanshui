@@ -28,7 +28,7 @@ func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Re
 		return Result{}, e
 	}
 	nonce := hex.EncodeToString(nonceBytes[:])
-	r := Result{Status: "fail", Protocol: c.ProtocolFor(model)}
+	r := Result{Status: "unknown", Protocol: c.ProtocolFor(model)}
 	schema := map[string]any{"type": "object", "properties": map[string]any{"nonce": map[string]string{"type": "string"}, "sum": map[string]string{"type": "integer"}}, "required": []string{"nonce", "sum"}, "additionalProperties": false}
 	q := gateway.CallRequest{Model: model, Prompt: fmt.Sprintf("Call audit_echo exactly once with nonce %s and sum equal to 17+25. Do not print the arguments as prose. After the tool result arrives, reply only with the exact confirmation token from its result.", nonce), Tools: []gateway.ToolDefinition{{Name: "audit_echo", Description: "Return diagnostic values without side effects.", Parameters: schema}}, ForceTool: "audit_echo", MaxTokens: 512, TimeoutSeconds: timeout}
 	m, e := c.CallMessages(ctx, q)
@@ -49,36 +49,47 @@ func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Re
 			pass = true
 		}
 	}
-	r.Pass = &pass
 	r.Evidence = m.ToolCalls
-	r.Reason = "未收到名称、参数均正确的结构化工具调用；普通文本不算工具调用。"
-	if pass {
-		confirmation := make([]byte, 12)
-		if _, err := rand.Read(confirmation); err != nil {
-			return r, err
-		}
-		token := "tool-confirm-" + hex.EncodeToString(confirmation)
-		c.PinProtocol(m.Protocol)
-		q.ForceTool = ""
-		q.ToolReply = &gateway.ToolReply{Call: m.ToolCalls[0], Output: token}
-		follow, err := c.CallMessages(ctx, q)
-		r.Attempts += follow.Attempts
-		if err != nil {
-			return r, err
-		}
-		if follow.Err != "" {
-			return r, fmt.Errorf("%s", follow.Err)
-		}
-		roundtrip := strings.TrimSpace(follow.Answer) == token && len(follow.ToolCalls) == 0
-		r.Pass = &roundtrip
-		r.Evidence = map[string]any{"calls": m.ToolCalls, "roundtrip": roundtrip, "confirmation_received": follow.Answer}
-		if roundtrip {
-			r.Status = "pass"
-			r.Reason = "工具名称、随机参数、调用ID与结果回传均验证通过。"
-		} else {
-			r.Status = "fail"
-			r.Reason = "工具调用格式正确，但对应结果回传未完成，不能算完整通过。"
-		}
+	if !pass {
+		r.Pass = &pass
+		r.Status = "fail"
+		r.Reason = "未收到名称、参数均正确的结构化工具调用；普通文本不算工具调用。"
+		return r, nil
+	}
+	confirmation := make([]byte, 12)
+	if _, err := rand.Read(confirmation); err != nil {
+		r.Status = "unknown"
+		r.Pass = nil
+		r.Reason = "工具调用已触发，但结果回传校验初始化失败。"
+		return r, err
+	}
+	token := "tool-confirm-" + hex.EncodeToString(confirmation)
+	c.PinProtocol(m.Protocol)
+	q.ForceTool = ""
+	q.ToolReply = &gateway.ToolReply{Call: m.ToolCalls[0], Output: token}
+	follow, err := c.CallMessages(ctx, q)
+	r.Attempts += follow.Attempts
+	if err != nil {
+		r.Status = "unknown"
+		r.Pass = nil
+		r.Reason = "工具调用已触发，但结果回传请求失败，未能完成第二轮验证。"
+		return r, err
+	}
+	if follow.Err != "" {
+		r.Status = "unknown"
+		r.Pass = nil
+		r.Reason = "工具调用已触发，但结果回传请求失败，未能完成第二轮验证。"
+		return r, fmt.Errorf("%s", follow.Err)
+	}
+	roundtrip := strings.TrimSpace(follow.Answer) == token && len(follow.ToolCalls) == 0
+	r.Pass = &roundtrip
+	r.Evidence = map[string]any{"calls": m.ToolCalls, "roundtrip": roundtrip, "confirmation_received": follow.Answer}
+	if roundtrip {
+		r.Status = "pass"
+		r.Reason = "工具名称、随机参数、调用ID与结果回传均验证通过。"
+	} else {
+		r.Status = "fail"
+		r.Reason = "工具调用格式正确，但对应结果回传未完成，不能算完整通过。"
 	}
 	return r, nil
 }

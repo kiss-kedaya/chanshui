@@ -147,16 +147,21 @@ func measureClaudeThreshold(ctx context.Context, gw gateway.Client, model string
 		points = append(points, Point{N: len(text), Input: m.InputTokens, Total: m.InputTokens + write + m.CacheRead, Write: write})
 		return write, nil
 	}
-	lo, hi := 0, 200
-	if nominal >= 2048 {
+	lo, hi, maxHi := 0, 200, 2400
+	if nominal >= 4096 {
+		hi, maxHi = 1500, 4800
+	} else if nominal >= 2048 {
 		hi = 600
 	}
 	wrote, err := probe(hi)
 	if err != nil {
 		return r, err
 	}
-	for wrote == 0 && hi < 2400 {
+	for wrote == 0 && hi < maxHi {
 		lo, hi = hi, hi*2
+		if hi > maxHi {
+			hi = maxHi
+		}
 		wrote, err = probe(hi)
 		if err != nil {
 			return r, err
@@ -243,18 +248,7 @@ func estimateClaudeVisibleInjection(points []Point, nominal int, hitFloor bool) 
 }
 
 func claudeNominal(model string) int {
-	m := strings.ToLower(strings.TrimSpace(model))
-	isLegacy := strings.Contains(m, "-3-") || strings.Contains(m, "-3.") || strings.Contains(m, "-4-") || strings.Contains(m, "-4.")
-	if strings.Contains(m, "haiku") {
-		if isLegacy {
-			return 2048
-		}
-		return 512
-	}
-	if isLegacy {
-		return 1024
-	}
-	return 512
+	return gateway.ClaudeMinCacheTokens(model)
 }
 
 func fit(points []Point) (float64, int) {

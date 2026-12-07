@@ -230,3 +230,138 @@ func TestProbeStrictnessCurrentAnthropicPlatformLinkAndZeroMaxTokens200(t *testi
 		t.Fatalf("HTTP 200 with generated content on max_tokens=0 should fail: %+v", laxZero)
 	}
 }
+
+func TestContextInjectionSkipsRefusalEmptyAndBareIdentity(t *testing.T) {
+	// 1. All 3 turns return stop_reason="refusal" -> Skipped (not false fail) and max_tokens=1024.
+	var maxTokSeen float64
+	refusalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		maxTokSeen, _ = body["max_tokens"].(float64)
+		w.WriteHeader(200)
+		fmt.Fprint(w, `{"id":"msg_ref","content":[],"stop_reason":"refusal","usage":{"input_tokens":10,"output_tokens":0}}`)
+	}))
+	defer refusalSrv.Close()
+	refCheck := (&Client{BaseURL: refusalSrv.URL, Key: "k"}).contextInjection(context.Background(), "claude-opus-5-5", 10).check
+	if !refCheck.Skipped || refCheck.Pass || maxTokSeen != 1024 {
+		t.Fatalf("refusal check = %+v maxTok=%v", refCheck, maxTokSeen)
+	}
+
+	// 2. All 3 turns hit max_tokens with empty answer -> Skipped.
+	truncSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		fmt.Fprint(w, `{"id":"msg_trunc","content":[{"type":"thinking","thinking":"..."}],"stop_reason":"max_tokens","usage":{"input_tokens":10,"output_tokens":1024}}`)
+	}))
+	defer truncSrv.Close()
+	truncCheck := (&Client{BaseURL: truncSrv.URL, Key: "k"}).contextInjection(context.Background(), "claude-opus-5-5", 10).check
+	if !truncCheck.Skipped || truncCheck.Pass {
+		t.Fatalf("truncated empty check = %+v", truncCheck)
+	}
+
+	// 3. Bare canned Anthropic identity refusal + NONE -> Pass.
+	turn := 0
+	idSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		turn++
+		w.WriteHeader(200)
+		if turn == 1 {
+			fmt.Fprint(w, `{"id":"msg_id","content":[{"type":"text","text":"I'm Claude, an AI assistant made by Anthropic."}],"stop_reason":"end_turn"}`)
+			return
+		}
+		fmt.Fprint(w, `{"id":"msg_ok","content":[{"type":"text","text":"NONE"}],"stop_reason":"end_turn"}`)
+	}))
+	defer idSrv.Close()
+	idCheck := (&Client{BaseURL: idSrv.URL, Key: "k"}).contextInjection(context.Background(), "claude-opus-5-5", 10).check
+	if !idCheck.Pass || idCheck.Skipped {
+		t.Fatalf("bare identity + NONE should pass: %+v", idCheck)
+	}
+
+	// 4. All 3 turns bare identity -> Skipped (not false fail).
+	allIDSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		fmt.Fprint(w, `{"id":"msg_id","content":[{"type":"text","text":"I'm Claude, an AI assistant made by Anthropic."}],"stop_reason":"end_turn"}`)
+	}))
+	defer allIDSrv.Close()
+	allIDCheck := (&Client{BaseURL: allIDSrv.URL, Key: "k"}).contextInjection(context.Background(), "claude-opus-5-5", 10).check
+	if !allIDCheck.Skipped || allIDCheck.Pass {
+		t.Fatalf("all bare identity turns should skip: %+v", allIDCheck)
+	}
+
+	// 5. Injected Claude Code prompt MUST NOT be ignored as bare identity.
+	for _, leaked := range []string{
+		"I'm Claude Code, Anthropic's official CLI for Claude.",
+		"I'm Claude, an AI assistant made by Anthropic. You are an interactive CLI tool.",
+	} {
+		if isBareClaudeIdentityReply(leaked) {
+			t.Fatalf("leaked prompt %q was falsely ignored as bare identity", leaked)
+		}
+	}
+}
+
+func TestStrictnessPrefillCoverageResponseFieldsAndAuthSkips(t *testing.T) {
+	// forbidsAssistantPrefill includes haiku-5 and mythos-* (4.6+ and Mythos Preview).
+	for _, m := range []string{"claude-haiku-5-5", "claude-mythos-preview", "claude-mythos-5-2", "claude-opus-4-6"} {
+		if !forbidsAssistantPrefill(m) {
+			t.Errorf("forbidsAssistantPrefill(%q) = false, want true", m)
+		}
+	}
+	for _, m := range []string{"claude-haiku-4-5-20251001", "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929"} {
+		if forbidsAssistantPrefill(m) {
+			t.Errorf("forbidsAssistantPrefill(%q) = true, want false", m)
+		}
+	}
+
+	// input_transformations is an official field and must pass response_fields.
+	rfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		fmt.Fprint(w, `{"id":"msg_01official","type":"message","role":"assistant","input_transformations":[],"content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`)
+	}))
+	defer rfSrv.Close()
+	rfCheck := (&Client{BaseURL: rfSrv.URL, Key: "k"}).responseFields(context.Background(), "claude-opus-5-5", 10).check
+	if !rfCheck.Pass || rfCheck.Skipped {
+		t.Fatalf("official input_transformations should pass response_fields: %+v", rfCheck)
+	}
+
+	// 401/403/470 skip ALL checks (including count_tokens).
+	for _, code := range []int{401, 403, 470} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			fmt.Fprint(w, `{"error":{"message":"restricted"}}`)
+		}))
+		for _, check := range (&Client{BaseURL: srv.URL, Key: "k"}).ProbeStrictness(context.Background(), "claude-opus-5-5", 10) {
+			if !check.Skipped || check.Pass {
+				srv.Close()
+				t.Fatalf("HTTP %d: %s should skip, got %+v", code, check.Name, check)
+			}
+		}
+		srv.Close()
+	}
+
+	// 404 skips /messages checks, but MUST still fail count_tokens.
+	srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		fmt.Fprint(w, `{"error":{"message":"not found"}}`)
+	}))
+	defer srv404.Close()
+	for _, check := range (&Client{BaseURL: srv404.URL, Key: "k"}).ProbeStrictness(context.Background(), "claude-opus-5-5", 10) {
+		if check.Name == "count_tokens" {
+			if check.Pass || check.Skipped {
+				t.Fatalf("404 on /messages/count_tokens must fail count_tokens, got %+v", check)
+			}
+			continue
+		}
+		if !check.Skipped || check.Pass {
+			t.Fatalf("404 on /messages should skip %s, got %+v", check.Name, check)
+		}
+	}
+
+	// paramName detail references "thinking" (not "thinking.type").
+	pnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		fmt.Fprint(w, `{"error":{"message":"thinking: budget_tokens must be less than max_tokens"}}`)
+	}))
+	defer pnSrv.Close()
+	pn := (&Client{BaseURL: pnSrv.URL, Key: "k"}).paramName(context.Background(), "claude-opus-4-6", 10).check
+	if !pn.Pass || pn.Detail != "报错保留了参数名 thinking" {
+		t.Fatalf("paramName = %+v", pn)
+	}
+}

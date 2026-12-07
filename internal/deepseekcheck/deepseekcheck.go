@@ -61,6 +61,7 @@ type Verdict struct {
 
 var (
 	hex32Re      = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	fpProdRe     = regexp.MustCompile(`^fp_[0-9a-f]{8,16}_prod[0-9a-z_]+$`)
 	officialIDRe = regexp.MustCompile(`^call_\d{1,2}_[A-Za-z0-9_-]{8,}$`)
 	requestIDRe  = regexp.MustCompile(`request_id:\s*[0-9a-fA-F-]{16,}`)
 )
@@ -551,6 +552,12 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 		c.Detail = fmt.Sprintf("严格拒绝非法参数（%d/%d 命中官方 400 口径）：%s", strictOK, answered, strings.Join(notes, "；"))
 		return c, false
 	}
+	if strictOK == answered && answered >= 3 && err500Count == 0 {
+		c.Status = 400
+		c.Pass = true
+		c.Detail = fmt.Sprintf("严格拒绝非法参数（%d/%d 返回 400，报错文本经网关改写）：%s", strictOK, answered, strings.Join(notes, "；"))
+		return c, false
+	}
 	c.Status = 400
 	if err500Count > 0 {
 		c.Status = 500
@@ -634,15 +641,21 @@ func evalSystemFingerprint(observed, expected string, lpRes RawResponse, lpErr e
 		c.Detail = "响应缺失 system_fingerprint（官方固定返回 32 位十六进制哈希）"
 		return c
 	}
-	if !hex32Re.MatchString(observed) {
+	isHex32 := hex32Re.MatchString(observed)
+	isFPProd := fpProdRe.MatchString(observed)
+	if !isHex32 && !isFPProd {
 		c.Pass = false
-		c.Detail = fmt.Sprintf("system_fingerprint 格式非官方 32 位 hex：%s", observed)
+		c.Detail = fmt.Sprintf("system_fingerprint 格式非官方 32 位 hex 或 fp_*_prod*：%s", observed)
 		return c
 	}
 	if expected == "" {
 		c.Pass = true
 		c.Soft = true
-		c.Detail = fmt.Sprintf("符合官方 32 位 hex 格式（%s，该型号暂无静态快照）", observed)
+		if isFPProd {
+			c.Detail = fmt.Sprintf("符合官方 fp_*_prod* 格式（%s，该型号暂无静态快照）", observed)
+		} else {
+			c.Detail = fmt.Sprintf("符合官方 32 位 hex 格式（%s，该型号暂无静态快照）", observed)
+		}
 		return c
 	}
 	if observed == expected {

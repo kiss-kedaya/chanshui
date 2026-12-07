@@ -166,7 +166,7 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 	// payload level, so only follow field1 when it looks like a full channel.
 	if ch := lastBytes(middle, 1); ch != nil {
 		if cf, ok := parseProtoFields(ch); ok {
-			if len(cf) >= 6 || hasIntField(cf, 21) || hasIntField(cf, 2) {
+			if len(cf) >= 6 || hasIntField(cf, 21) || hasIntField(cf, 2) || hasBytesLen(cf, 5, 64) {
 				fields = cf
 				followedChannel = true
 			}
@@ -210,12 +210,17 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 	}
 	// Genuine Anthropic v0 (e.g. claude-opus-4-8, proto3 omits outer f1=0) and
 	// v2 (e.g. claude-opus-5 / AWS Bedrock, outer f1=2) envelopes combine a
-	// structured channel header (64B SHA-512 f5, role f8, UUID/account f11,
-	// Unix timestamp f21) with standard AEAD fields (12B + 12B nonces, 48B MAC,
-	// ciphertext). Hand-crafted synthetic envelopes miss these wire types/sizes.
+	// structured channel header (64B SHA-512 f5, role f8, UUID/account f11, and
+	// optional Unix timestamp f21 on Aug-2026+ key versions) with standard AEAD
+	// fields (12B + 12B nonces, 48B MAC, ciphertext). Hand-crafted synthetic
+	// envelopes miss these wire types/sizes.
 	validLegacyEnvelope := (a.Version == 0 || a.Version == 2) &&
 		followedChannel && middleHasValidAEAD && headerHasRole &&
-		hasBytesLen(fields, 5, 64) && hasBytesMinLen(fields, 11, 8) && a.HasTimestamp
+		hasBytesLen(fields, 5, 64) && hasBytesMinLen(fields, 11, 8)
+
+	// Genuine AWS Bedrock encrypted thinking envelopes carry mid.f1 == 3 with
+	// five 16-byte metadata/key fields and a ciphertext payload.
+	validBedrockEnvelope := isBedrockEnvelope(middle)
 
 	a.Complete = validLegacyEnvelope
 	if !a.Complete {
@@ -234,7 +239,7 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 	// 3. Mixed channel+AEAD envelopes that fail real Anthropic v0/v2 wire-type
 	//    and cryptographic field-size checks (e.g. varint f5/f8/f11) are forged.
 	if (a.Version == 4 && a.HasTimestamp) ||
-		(a.Version != 4 && a.Version != 2 && a.Version != 0 && outerHasField3) ||
+		(!validBedrockEnvelope && a.Version != 4 && a.Version != 2 && a.Version != 0 && outerHasField3) ||
 		(!validLegacyEnvelope && followedChannel && middleHasEnvelope && (a.HasTimestamp || channelHasModelName)) ||
 		(!validLegacyEnvelope && a.Version == 0 && outerHasField3 && (a.HasTimestamp || channelHasModelName)) {
 		a.Forged = true
@@ -244,6 +249,17 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 	}
 
 	if !a.HasTimestamp {
+		if validLegacyEnvelope {
+			a.Authentic = true
+			return a, fmt.Sprintf("标准信封（无时间戳，密文 %d 字节）", a.CipherLen)
+		}
+		if validBedrockEnvelope {
+			a.Authentic = true
+			if a.Infra == "" {
+				a.Infra = "infra_aws"
+			}
+			return a, fmt.Sprintf("标准信封（Bedrock，密文 %d 字节）", a.CipherLen)
+		}
 		if a.Version == 4 && (a.CipherLen >= 200 || (middleHasValidAEAD && headerHasRole)) {
 			a.Authentic = true
 			return a, fmt.Sprintf("标准信封（无时间戳，密文 %d 字节）", a.CipherLen)
@@ -386,4 +402,21 @@ func lastBytes(fields []protoField, num int) []byte {
 		}
 	}
 	return out
+}
+
+func isBedrockEnvelope(middle []protoField) bool {
+	hasMidF1Three := false
+	sixteenByteFields := 0
+	hasCipher := false
+	for _, f := range middle {
+		switch {
+		case f.Num == 1 && f.Wire == 0 && f.Int == 3:
+			hasMidF1Three = true
+		case f.Wire == 2 && len(f.Data) == 16:
+			sixteenByteFields++
+		case f.Wire == 2 && len(f.Data) >= 64:
+			hasCipher = true
+		}
+	}
+	return hasMidF1Three && sixteenByteFields >= 5 && hasCipher
 }

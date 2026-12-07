@@ -24,9 +24,15 @@ func TestBetaHeaderMergesWithoutDropping(t *testing.T) {
 		{"already present is not duplicated",
 			CallRequest{Betas: []string{" " + thinkingDisplayUpdatesBeta + " "}, Thinking: &ThinkingConfig{Type: "adaptive", Display: "updates"}},
 			thinkingDisplayUpdatesBeta},
-		{"comma list from caller is split",
-			CallRequest{Betas: []string{"a-1, b-2"}, PriorSignature: "sig"},
+		{"comma list from caller is split with enabled thinking",
+			CallRequest{Betas: []string{"a-1, b-2"}, PriorSignature: "sig", Thinking: &ThinkingConfig{Type: "enabled", BudgetTokens: 1024}},
 			"a-1,b-2,interleaved-thinking-2025-05-14"},
+		{"adaptive thinking does not add interleaved beta",
+			CallRequest{Betas: []string{"a-1, b-2"}, PriorSignature: "sig", Thinking: &ThinkingConfig{Type: "adaptive"}},
+			"a-1,b-2"},
+		{"nil thinking does not add interleaved beta",
+			CallRequest{PriorSignature: "sig"},
+			""},
 	}
 	for _, tc := range cases {
 		if got := betaHeader(tc.req); got != tc.want {

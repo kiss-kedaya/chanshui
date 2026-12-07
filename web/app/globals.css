@@ -1799,6 +1799,30 @@ code {
 .input-action > input {
   padding-right: 47px;
 }
+/* Suppress native browser password-reveal / clear / autofill icons inside
+   custom-toggle inputs. Keep each vendor pseudo-element in its own rule so
+   an unknown pseudo-element never invalidates the whole selector list. */
+.input-action > input::-ms-reveal,
+input[type="password"]::-ms-reveal {
+  display: none;
+}
+.input-action > input::-ms-clear,
+input[type="password"]::-ms-clear {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.input-action > input::-webkit-credentials-auto-fill-button,
+input[type="password"]::-webkit-credentials-auto-fill-button {
+  visibility: hidden;
+  display: none !important;
+  pointer-events: none;
+  position: absolute;
+  right: 0;
+  width: 0;
+  height: 0;
+  margin: 0;
+}
 .input-action > button {
   position: absolute;
   right: 5px;

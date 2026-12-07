@@ -284,13 +284,39 @@ func TestMeasureDeepSeekPromptCacheMissNotRejected(t *testing.T) {
 
 func TestClaudeNominalHaiku55AndLegacy(t *testing.T) {
 	cases := map[string]int{
-		"claude-haiku-5-5":          512,
-		"claude-haiku-5":            512,
-		"claude-opus-5-5":           512,
-		"claude-sonnet-5-5":         512,
-		"claude-haiku-4-5-20251001": 2048,
+		// 4096-token minimum models
+		"claude-opus-4-6":           4096,
+		"claude-opus-4-6-20260205":  4096,
+		"anthropic/claude-opus-4.6": 4096,
+		"claude-opus-4-5-20251101":  4096,
+		"claude-haiku-4-5-20251001": 4096,
+		// 2048-token minimum models
+		"claude-opus-4-7":           2048,
+		"claude-mythos-preview":     2048,
 		"claude-3-5-haiku-20241022": 2048,
-		"claude-sonnet-4-6":         1024,
+		"claude-3-haiku-20240307":   2048,
+		// 1024-token minimum models
+		"claude-opus-4-8":            1024,
+		"claude-sonnet-5":            1024,
+		"claude-sonnet-5-20260701":   1024,
+		"claude-sonnet-4-6":          1024,
+		"claude-sonnet-4-5-20250929": 1024,
+		"claude-sonnet-4-20250514":   1024,
+		"claude-opus-4-1-20250805":   1024,
+		"claude-opus-4-20250514":     1024,
+		"claude-3-7-sonnet-20250219": 1024,
+		"claude-3-5-sonnet-20241022": 1024,
+		// 512-token minimum models (5+ default)
+		"claude-fable-5":           512,
+		"claude-fable-5-2":         512,
+		"claude-mythos-5":          512,
+		"claude-mythos-5-2":        512,
+		"claude-opus-5":            512,
+		"claude-opus-5-5":          512,
+		"claude-sonnet-5-5":        512,
+		"claude-sonnet-5-5-202609": 512,
+		"claude-haiku-5-5":         512,
+		"claude-haiku-5":           512,
 	}
 	for model, want := range cases {
 		if got := claudeNominal(model); got != want {
@@ -330,5 +356,49 @@ func TestClaudeNominalHaiku55AndLegacy(t *testing.T) {
 	}
 	if r.Nominal != 512 || r.Inj != 0 || r.Score == nil || *r.Score != 10 {
 		t.Fatalf("official claude-haiku-5-5 misclassified: %+v", r)
+	}
+}
+
+func TestMeasureClaude4096ThresholdEstablishesWrite(t *testing.T) {
+	// Simulate an older tokenizer (~10 chars/token on repeated phrases) with
+	// official 4096-token minimum: requires hi to start at 1500 and double past
+	// 2400 (up to 4800) to establish the first cache write cleanly.
+	maxN := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			System []struct {
+				Text string `json:"text"`
+			} `json:"system"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		n := 0
+		if len(body.System) > 0 {
+			n = len(body.System[0].Text)
+		}
+		if n > maxN {
+			maxN = n
+		}
+		toks := n / 10
+		usage := map[string]int{"input_tokens": toks + 11, "output_tokens": 1}
+		if toks >= 4096 {
+			usage = map[string]int{"input_tokens": 11, "output_tokens": 1, "cache_creation_input_tokens": toks}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content":     []any{map[string]string{"type": "text", "text": "OK"}},
+			"usage":       usage,
+			"stop_reason": "end_turn",
+		})
+	}))
+	defer s.Close()
+	r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "claude-opus-4-6")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if r.Nominal != 4096 || !r.Reliable || r.Inj != 0 || r.Score == nil || *r.Score != 10 {
+		t.Fatalf("official claude-opus-4-6 misclassified: %+v", r)
+	}
+	if maxN < 40960 {
+		t.Fatalf("maxN = %d, expected doubling beyond 2400 reps to clear 4096 threshold", maxN)
 	}
 }

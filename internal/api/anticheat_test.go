@@ -170,6 +170,69 @@ func TestAntiCheatZeroFalsePositives(t *testing.T) {
 	}
 }
 
+func TestAntiCheatSlowExactLengthMidStreamOverlapNotPenalized(t *testing.T) {
+	// Genuine opus-5-5 / fable-5-2 (deprecated temperature) slow runs:
+	// differing initial numbers, exact expected_count == parsed_count, >15s latency,
+	// converging mid-stream onto 150 identical numbers must NOT trigger fp_static_replay.
+	sharedMid := seqNumbersDistinct(777, 150)
+	v := Verdict{
+		Fingerprint: map[string]any{
+			"basis": "numeric", "family": "claude", "top_model": "claude-opus-5-5", "top_prob": 0.9999, "used_outputs": 3,
+			"evidence": []map[string]any{
+				{"id": "numeric-1", "expected_count": 304, "parsed_count": 304, "answer": seqNumbersDistinct(11, 40) + ", " + sharedMid + ", " + seqNumbersDistinct(21, 114), "ms": 18500},
+				{"id": "numeric-2", "expected_count": 318, "parsed_count": 318, "answer": seqNumbersDistinct(33, 55) + ", " + sharedMid + ", " + seqNumbersDistinct(44, 113), "ms": 24100},
+				{"id": "numeric-3", "expected_count": 341, "parsed_count": 341, "answer": seqNumbersDistinct(55, 70) + ", " + sharedMid + ", " + seqNumbersDistinct(66, 121), "ms": 31200},
+			},
+		},
+	}
+	if ac := evaluateAntiCheat(v, "claude-opus-5-5"); ac != nil {
+		t.Fatalf("slow exact-length mid-stream overlap must not trigger anticheat: %+v", ac)
+	}
+}
+
+func TestAntiCheatStaticReplayStillCaughtWithCorroboration(t *testing.T) {
+	shared := seqNumbersDistinct(888, 120)
+
+	// 1. Slow run identical from index 0 -> caught.
+	fromZero := Verdict{
+		Fingerprint: map[string]any{
+			"basis": "numeric", "evidence": []map[string]any{
+				{"id": "numeric-1", "expected_count": 304, "parsed_count": 304, "answer": shared + ", " + seqNumbersDistinct(1, 184), "ms": 16000},
+				{"id": "numeric-2", "expected_count": 318, "parsed_count": 318, "answer": shared + ", " + seqNumbersDistinct(2, 198), "ms": 18000},
+			},
+		},
+	}
+	if ac := evaluateAntiCheat(fromZero, "claude-opus-5-5"); ac == nil || !ac.Detected {
+		t.Fatalf("index-0 static replay must still be caught: %+v", ac)
+	}
+
+	// 2. Mid-stream overlap with abnormally fast (<3s) latency -> caught.
+	fastMid := Verdict{
+		Fingerprint: map[string]any{
+			"basis": "numeric", "evidence": []map[string]any{
+				{"id": "numeric-1", "expected_count": 304, "parsed_count": 304, "answer": seqNumbersDistinct(11, 40) + ", " + shared + ", " + seqNumbersDistinct(12, 144), "ms": 1900},
+				{"id": "numeric-2", "expected_count": 318, "parsed_count": 318, "answer": seqNumbersDistinct(22, 50) + ", " + shared + ", " + seqNumbersDistinct(23, 148), "ms": 18000},
+			},
+		},
+	}
+	if ac := evaluateAntiCheat(fastMid, "claude-opus-5-5"); ac == nil || !ac.Detected {
+		t.Fatalf("fast <3s mid-stream replay must still be caught: %+v", ac)
+	}
+
+	// 3. Slow mid-stream overlap with identical output length across differing expected_count -> caught.
+	sameLen := Verdict{
+		Fingerprint: map[string]any{
+			"basis": "numeric", "evidence": []map[string]any{
+				{"id": "numeric-1", "expected_count": 304, "parsed_count": 300, "answer": seqNumbersDistinct(11, 40) + ", " + shared + ", " + seqNumbersDistinct(12, 140), "ms": 15000},
+				{"id": "numeric-2", "expected_count": 340, "parsed_count": 300, "answer": seqNumbersDistinct(22, 50) + ", " + shared + ", " + seqNumbersDistinct(23, 130), "ms": 16000},
+			},
+		},
+	}
+	if ac := evaluateAntiCheat(sameLen, "claude-opus-5-5"); ac == nil || !ac.Detected {
+		t.Fatalf("same-length differing expected_count replay must still be caught: %+v", ac)
+	}
+}
+
 type countingFailTransport struct {
 	calls atomic.Int32
 }

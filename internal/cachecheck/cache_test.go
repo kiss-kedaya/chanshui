@@ -443,3 +443,20 @@ func TestReadOnlyZeroReadIsZeroNotUnknown(t *testing.T) {
 		t.Fatal("zero read invented a write baseline")
 	}
 }
+
+func TestPrefixSentencesMatchesModelMinimums(t *testing.T) {
+	for _, m := range []string{"claude-opus-4-6", "claude-opus-4-5-20251101", "claude-haiku-4-5-20251001"} {
+		n := prefixSentences(m)
+		if n < 360 {
+			t.Errorf("prefixSentences(%q) = %d, want >= 360", m, n)
+		}
+		if text := cacheSystemText(n); len(text) < 20000 {
+			t.Errorf("cacheSystemText(%d) len = %d, want >= 20000 for 4096-min model %q", n, len(text), m)
+		}
+	}
+	for _, m := range []string{"claude-opus-4-7", "claude-opus-4-8", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-preview", "gpt-6-sol"} {
+		if n := prefixSentences(m); n != 170 {
+			t.Errorf("prefixSentences(%q) = %d, want 170", m, n)
+		}
+	}
+}

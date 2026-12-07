@@ -74,6 +74,46 @@ func TestNetworkNeedsSearchEvidence(t *testing.T) {
 		t.Fatal(r, e)
 	}
 }
+
+func TestToolsTurn2ErrorReturnsUnknownAndNilPass(t *testing.T) {
+	calls := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body map[string]any
+		if e := json.NewDecoder(r.Body).Decode(&body); e != nil {
+			t.Fatal(e)
+		}
+		msgs, _ := body["messages"].([]any)
+		if len(msgs) >= 3 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"turn 2 failed"}}`))
+			return
+		}
+		prompt := msgs[0].(map[string]any)["content"].(string)
+		start := strings.Index(prompt, "nonce ") + 6
+		nonce := strings.Fields(prompt[start:])[0]
+		args := map[string]any{"nonce": nonce, "sum": 42}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content": []any{map[string]any{"type": "tool_use", "id": "call_turn1", "name": "audit_echo", "input": args}},
+			"usage":   map[string]int{"input_tokens": 10},
+		})
+	}))
+	defer s.Close()
+
+	res, err := Tools(context.Background(), gateway.Client{BaseURL: s.URL, Mode: "anthropic", NoRetry: true}, "claude-opus-5-5", 10)
+	if err == nil {
+		t.Fatalf("expected error on turn-2 failure, got nil (res=%+v)", res)
+	}
+	if res.Status != "unknown" || res.Pass != nil {
+		t.Fatalf("turn-2 error must return status=unknown and pass=nil, got status=%q pass=%v", res.Status, res.Pass)
+	}
+	if strings.Contains(res.Reason, "未收到名称、参数均正确的结构化工具调用") {
+		t.Fatalf("turn-2 error leaked turn-1 fail reason: %q", res.Reason)
+	}
+	if !strings.Contains(res.Reason, "结果回传") {
+		t.Fatalf("expected roundtrip-error reason, got %q", res.Reason)
+	}
+}
 func respondToolRoundtrip(t *testing.T, w http.ResponseWriter, body map[string]any, mode string) bool {
 	var items []any
 	if mode == "openai" {

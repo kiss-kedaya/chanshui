@@ -50,7 +50,9 @@ type Verdict struct {
 
 const bodyTokens = 8000
 const cacheBeta5m = ""
-const cacheBeta1h = "extended-cache-ttl-2025-04-11"
+
+// 1h cache TTL is GA and no longer needs extended-cache-ttl-2025-04-11.
+const cacheBeta1h = ""
 
 // Run measures forced cache writes. Each stage sends the same unique body
 // twice: the first request shows whether the upstream writes cache on its own,
@@ -95,11 +97,12 @@ func Run(ctx context.Context, c Caller, model string, timeoutSeconds int) Verdic
 		}
 	}
 	plain := v.Steps[0]
-	if plain.Input <= 16 && (plain.Write5m+plain.Write1h+plain.Read) >= bodyTokens/4 {
+	plainCached := plain.Write5m + plain.Write1h + plain.Read
+	if plainCached >= bodyTokens/4 && plainCached > plain.Input*4 {
 		forced := true
 		v.Forced = &forced
 		v.Conclusion = "强制写缓存：没带 cache_control 也被记成 cache write/read"
-	} else if plain.Write5m+plain.Write1h+plain.Read == 0 && plain.Input >= bodyTokens/2 {
+	} else if plainCached == 0 && plain.Input >= bodyTokens/2 {
 		forced := false
 		v.Forced = &forced
 		v.Conclusion = "透传：第 1 步不写不读"

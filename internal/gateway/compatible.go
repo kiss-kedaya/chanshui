@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics, error) {
@@ -264,32 +265,65 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 		m.InputTokens = 0
 	}
 	var outputDetails struct {
-		Thinking  int `json:"thinking_tokens"`
-		Reasoning int `json:"reasoning_tokens"`
+		Thinking      int `json:"thinking_tokens"`
+		Reasoning     int `json:"reasoning_tokens"`
+		ThoughtsCamel int `json:"thoughtsTokenCount"`
+		ThoughtsSnake int `json:"thoughts_token_count"`
 	}
 	outputRaw := u["output_tokens_details"]
 	if outputRaw == nil {
 		outputRaw = u["completion_tokens_details"]
 	}
 	if json.Unmarshal(outputRaw, &outputDetails) == nil {
-		m.ThinkingTokens = outputDetails.Thinking
-		if outputDetails.Reasoning > m.ThinkingTokens {
-			m.ThinkingTokens = outputDetails.Reasoning
+		for _, v := range []int{outputDetails.Thinking, outputDetails.Reasoning, outputDetails.ThoughtsCamel, outputDetails.ThoughtsSnake} {
+			if v > m.ThinkingTokens {
+				m.ThinkingTokens = v
+			}
+		}
+	}
+	for _, key := range []string{"thoughtsTokenCount", "thoughts_token_count", "reasoning_tokens", "thinking_tokens"} {
+		if present(u[key]) {
+			if v := readInt(key); v > m.ThinkingTokens {
+				m.ThinkingTokens = v
+			}
 		}
 	}
 }
+
+func extractReasoningText(reasoningContent string, reasoning json.RawMessage) string {
+	if reasoningContent != "" {
+		return reasoningContent
+	}
+	if len(reasoning) == 0 || string(reasoning) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(reasoning, &s) == nil {
+		return s
+	}
+	return ""
+}
+
 func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 	extractToolEvidence(raw, protocol, m)
 	var d struct {
-		Error  json.RawMessage
-		Status string
-		Usage  map[string]json.RawMessage
+		Error         json.RawMessage
+		Status        string
+		Usage         map[string]json.RawMessage
+		UsageMetadata *struct {
+			ThoughtsTokenCount int `json:"thoughtsTokenCount"`
+		} `json:"usageMetadata"`
 		Output []struct {
 			Type    string
 			Content []struct{ Type, Text string }
+			Summary []struct{ Type, Text string }
 		}
 		Choices []struct {
-			Message      struct{ Content string }
+			Message struct {
+				Content          string          `json:"content"`
+				ReasoningContent string          `json:"reasoning_content"`
+				Reasoning        json.RawMessage `json:"reasoning"`
+			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		}
 	}
@@ -300,17 +334,29 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 		return fmt.Errorf("upstream error")
 	}
 	compatibleUsage(d.Usage, m)
+	if d.UsageMetadata != nil && d.UsageMetadata.ThoughtsTokenCount > m.ThinkingTokens {
+		m.ThinkingTokens = d.UsageMetadata.ThoughtsTokenCount
+	}
 	if protocol == "responses" {
 		if d.Output == nil {
 			return fmt.Errorf("missing response output")
 		}
 		for _, o := range d.Output {
+			if o.Type == "reasoning" {
+				for _, s := range o.Summary {
+					m.ThinkingText += s.Text
+				}
+			}
 			for _, b := range o.Content {
-				if b.Type == "output_text" {
+				switch b.Type {
+				case "output_text":
 					m.Answer += b.Text
+				case "reasoning_text", "summary_text":
+					m.ThinkingText += b.Text
 				}
 			}
 		}
+		m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
 		m.StopReason = "end_turn"
 		if d.Status == "incomplete" {
 			m.StopReason = "max_tokens"
@@ -320,6 +366,10 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 			return fmt.Errorf("missing choices")
 		}
 		m.Answer = d.Choices[0].Message.Content
+		if rt := extractReasoningText(d.Choices[0].Message.ReasoningContent, d.Choices[0].Message.Reasoning); rt != "" {
+			m.ThinkingText = rt
+			m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
+		}
 		m.StopReason = d.Choices[0].FinishReason
 		if m.StopReason == "length" {
 			m.StopReason = "max_tokens"
@@ -342,13 +392,20 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 			return nil
 		}
 		var d struct {
-			Type     string
-			Delta    string
-			Response json.RawMessage
-			Usage    map[string]json.RawMessage
-			Error    json.RawMessage
-			Choices  []struct {
-				Delta        struct{ Content string }
+			Type          string
+			Delta         string
+			Response      json.RawMessage
+			Usage         map[string]json.RawMessage
+			UsageMetadata *struct {
+				ThoughtsTokenCount int `json:"thoughtsTokenCount"`
+			} `json:"usageMetadata"`
+			Error   json.RawMessage
+			Choices []struct {
+				Delta struct {
+					Content          string          `json:"content"`
+					ReasoningContent string          `json:"reasoning_content"`
+					Reasoning        json.RawMessage `json:"reasoning"`
+				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			}
 		}
@@ -358,20 +415,36 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 		if d.Type == "error" || d.Type == "response.failed" || len(d.Error) > 0 {
 			return fmt.Errorf("upstream stream error")
 		}
+		if d.UsageMetadata != nil && d.UsageMetadata.ThoughtsTokenCount > m.ThinkingTokens {
+			m.ThinkingTokens = d.UsageMetadata.ThoughtsTokenCount
+		}
 		if protocol == "responses" {
 			switch d.Type {
 			case "response.output_text.delta":
 				m.Answer += d.Delta
+			case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+				m.ThinkingText += d.Delta
+				m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
 			case "response.completed", "response.incomplete":
+				prevThinking := m.ThinkingText
 				m.Answer = ""
+				m.ThinkingText = ""
 				if err := parseCompatibleJSON(d.Response, protocol, m); err != nil {
 					return err
+				}
+				if m.ThinkingText == "" && prevThinking != "" {
+					m.ThinkingText = prevThinking
+					m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
 				}
 				m.StreamComplete = true
 			}
 		} else {
 			for _, c := range d.Choices {
 				m.Answer += c.Delta.Content
+				if rt := extractReasoningText(c.Delta.ReasoningContent, c.Delta.Reasoning); rt != "" {
+					m.ThinkingText += rt
+					m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
+				}
 				if c.FinishReason != nil {
 					m.StopReason = *c.FinishReason
 					if m.StopReason == "length" {

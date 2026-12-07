@@ -39,3 +39,132 @@ func TestOpaqueSignatureIsNotParseFailure(t *testing.T) {
 		t.Fatalf("class = %q", class)
 	}
 }
+
+func buildLegacyNoTimestampSig(version int, keyVer uint64, model string) string {
+	ch := []byte{}
+	ch = append(ch, pbInt(1, keyVer)...)
+	ch = append(ch, pbInt(3, 2)...)
+	ch = append(ch, pbBytes(5, make([]byte, 64))...)
+	ch = append(ch, pbBytes(6, []byte(model))...)
+	ch = append(ch, pbInt(7, 0)...)
+	ch = append(ch, pbBytes(8, []byte("thinking"))...)
+	ch = append(ch, pbBytes(11, []byte("afc703df-16ec-49f1-821c-3f02a3b4c5d6"))...)
+	container := pbBytes(1, ch)
+	container = append(container, pbBytes(2, make([]byte, 12))...)
+	container = append(container, pbBytes(3, make([]byte, 12))...)
+	container = append(container, pbBytes(4, make([]byte, 48))...)
+	container = append(container, pbBytes(5, make([]byte, 240))...)
+	var outer []byte
+	if version > 0 {
+		outer = append(outer, pbInt(1, uint64(version))...)
+	}
+	outer = append(outer, pbBytes(2, container)...)
+	outer = append(outer, pbInt(3, 1)...)
+	return base64.StdEncoding.EncodeToString(outer)
+}
+
+func TestLegacyEnvelopeWithoutTimestampIsAuthentic(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		ver    int
+		keyVer uint64
+		model  string
+	}{
+		{0, 15, "claude-opus-4-8"},
+		{2, 16, "claude-opus-5"},
+	} {
+		sig := buildLegacyNoTimestampSig(tc.ver, tc.keyVer, tc.model)
+		info := InspectSignature(sig, now)
+		if info.Forged || !info.Authentic || info.HasTimestamp {
+			t.Fatalf("v%d keyVer=%d pre-Aug-2026 envelope should be authentic without forgery: %+v", tc.ver, tc.keyVer, info)
+		}
+		if !strings.HasPrefix(info.Class, "标准信封") {
+			t.Fatalf("v%d class = %q, want 标准信封...", tc.ver, info.Class)
+		}
+	}
+}
+
+func TestBedrockMidF1ThreeEnvelopeIsAuthentic(t *testing.T) {
+	mid := pbInt(1, 3)
+	for f := 2; f <= 6; f++ {
+		mid = append(mid, pbBytes(f, make([]byte, 16))...)
+	}
+	mid = append(mid, pbBytes(7, make([]byte, 8668))...)
+	outer := pbBytes(2, mid)
+	sig := base64.StdEncoding.EncodeToString(outer)
+
+	info := InspectSignature(sig, time.Now())
+	if info.Forged || !info.Authentic || info.HasTimestamp {
+		t.Fatalf("Bedrock mid.f1=3 envelope must be authentic and not forged: %+v", info)
+	}
+	if info.Infra != "infra_aws" || info.CipherLen != 8668 || !strings.Contains(info.Class, "Bedrock") {
+		t.Fatalf("unexpected Bedrock info: %+v", info)
+	}
+}
+
+func TestOpenRouterDotMetadataSuffixSupportedAndStrict(t *testing.T) {
+	v4 := validV4Signature("thinking")
+	meta := base64.RawURLEncoding.EncodeToString([]byte(`{"endpoint_slug":"anthropic/claude-opus-5-5"}`))
+	openRouterSig := v4 + "." + meta
+
+	info := InspectSignature(openRouterSig, time.Now())
+	if info.Forged || !info.Authentic || !strings.HasPrefix(info.Class, "标准信封") {
+		t.Fatalf("OpenRouter .endpoint_slug signature should inspect cleanly: %+v", info)
+	}
+
+	tampered := tamperSignature(openRouterSig)
+	tPrefix, tSuffix, ok := strings.Cut(tampered, ".")
+	if !ok || tSuffix != meta || tPrefix == v4 {
+		t.Fatalf("tamperSignature must tamper protobuf prefix while preserving metadata suffix: got suffixMatch=%v prefixChanged=%v", tSuffix == meta, tPrefix != v4)
+	}
+
+	// Non-protobuf prefix with valid metadata suffix must still be rejected.
+	badPrefix := base64.StdEncoding.EncodeToString([]byte{0x00, 0x00, 0xff}) + "." + meta
+	if badInfo := InspectSignature(badPrefix, time.Now()); badInfo.Authentic {
+		t.Fatalf("non-protobuf prefix with metadata suffix must not be authentic: %+v", badInfo)
+	}
+
+	// Arbitrary JSON without provider metadata keys must not be stripped.
+	nonMeta := v4 + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"foo":"bar"}`))
+	if nonMetaInfo := InspectSignature(nonMeta, time.Now()); nonMetaInfo.Authentic {
+		t.Fatalf("non-metadata JSON suffix must not be accepted: %+v", nonMetaInfo)
+	}
+
+	// Multi-dot JWT-style tokens must not be accepted.
+	if jwtInfo := InspectSignature(v4+"."+meta+".extra", time.Now()); jwtInfo.Authentic {
+		t.Fatalf("multi-dot signature must not be accepted: %+v", jwtInfo)
+	}
+}
+
+func TestV4WithTimestampStillForgedAndStaleF21StillNotFresh(t *testing.T) {
+	now := time.Now()
+	// Exact hybrid structure of real-world proxy forger (ab477389 / cf762e72): v4 + ch.f21.
+	ch := []byte{}
+	ch = append(ch, pbInt(1, 20)...)
+	ch = append(ch, pbInt(3, 2)...)
+	ch = append(ch, pbInt(7, 1)...)
+	ch = append(ch, pbBytes(6, []byte("claude-opus-5-5"))...)
+	ch = append(ch, pbBytes(8, []byte("thinking"))...)
+	ch = append(ch, pbBytes(11, []byte("msg_011ChkjuAZHd4ssZdtKhNmSW"))...)
+	ch = append(ch, pbInt(21, uint64(now.Unix()-2))...)
+	mid := pbBytes(1, ch)
+	mid = append(mid, pbBytes(2, make([]byte, 12))...)
+	mid = append(mid, pbBytes(3, make([]byte, 12))...)
+	mid = append(mid, pbBytes(4, make([]byte, 48))...)
+	mid = append(mid, pbBytes(5, make([]byte, 765))...)
+	outer := append(pbInt(1, 4), pbBytes(2, mid)...)
+	outer = append(outer, pbInt(3, 1)...)
+	forgedV4 := base64.StdEncoding.EncodeToString(outer)
+
+	fInfo := InspectSignature(forgedV4, now)
+	if !fInfo.Forged || fInfo.Authentic || fInfo.Fresh {
+		t.Fatalf("v4+f21 hybrid envelope MUST stay Forged=true: %+v", fInfo)
+	}
+
+	// Stale legacy v0/v2 envelope with ch.f21 > 300s old MUST stay Fresh=false, Stale=true, Authentic=false.
+	staleLegacy := validLegacyAnthropicSignature(0, "claude-opus-4-8", now.Unix()-3600)
+	sInfo := InspectSignature(staleLegacy, now)
+	if sInfo.Fresh || !sInfo.Stale || sInfo.Authentic || sInfo.Forged {
+		t.Fatalf("stale ch.f21 (>300s) MUST stay Fresh=false Stale=true Authentic=false: %+v", sInfo)
+	}
+}

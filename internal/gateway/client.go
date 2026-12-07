@@ -100,7 +100,7 @@ func betaHeader(req CallRequest) string {
 	for _, b := range req.Betas {
 		add(b)
 	}
-	if req.PriorSignature != "" {
+	if req.PriorSignature != "" && req.Thinking != nil && req.Thinking.Type == "enabled" {
 		add("interleaved-thinking-2025-05-14")
 	}
 	if req.Thinking != nil && req.Thinking.Display == "updates" {
@@ -507,17 +507,20 @@ func parseMessagesBody(raw []byte, m *Metrics) error {
 		}
 		return err
 	}
+	var thinkBlocks []thinkingBlock
 	for _, b := range resp.Content {
 		m.Blocks = append(m.Blocks, b.Type)
 		switch b.Type {
 		case "thinking":
-			m.ThinkingText += b.Thinking
-			m.Signature += b.Signature
-			m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
-			m.SigLen = len(m.Signature)
+			thinkBlocks = append(thinkBlocks, thinkingBlock{thinking: b.Thinking, signature: b.Signature})
 		case "text":
 			m.Answer += b.Text
 		}
+	}
+	if len(thinkBlocks) > 0 {
+		m.ThinkingText, m.Signature = selectThinkingBlock(thinkBlocks)
+		m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
+		m.SigLen = len(m.Signature)
 	}
 	m.StopReason = resp.StopReason
 	if resp.StopDetails != nil {
@@ -541,6 +544,45 @@ func parseMessagesBody(raw []byte, m *Metrics) error {
 		m.ThinkingTokens = resp.Usage.OutputTokensDetails.ThinkingTokens
 	}
 	return nil
+}
+
+type thinkingBlock struct {
+	thinking  string
+	signature string
+}
+
+// selectThinkingBlock picks one intact (thinking, signature) pair from one or
+// more thinking blocks without concatenating distinct signatures together.
+// Signed blocks always outrank unsigned ones; ties prefer longer thinking text,
+// then longer signature, then earlier appearance.
+func selectThinkingBlock(blocks []thinkingBlock) (thinking, signature string) {
+	bestIdx := -1
+	for i, b := range blocks {
+		if b.thinking == "" && b.signature == "" {
+			continue
+		}
+		if bestIdx < 0 {
+			bestIdx = i
+			continue
+		}
+		best := blocks[bestIdx]
+		bSigned := b.signature != ""
+		bestSigned := best.signature != ""
+		if bSigned && !bestSigned {
+			bestIdx = i
+			continue
+		}
+		if bSigned != bestSigned {
+			continue
+		}
+		if len(b.thinking) > len(best.thinking) || (len(b.thinking) == len(best.thinking) && len(b.signature) > len(best.signature)) {
+			bestIdx = i
+		}
+	}
+	if bestIdx < 0 {
+		return "", ""
+	}
+	return blocks[bestIdx].thinking, blocks[bestIdx].signature
 }
 
 func firstNonEmpty(vals ...string) string {

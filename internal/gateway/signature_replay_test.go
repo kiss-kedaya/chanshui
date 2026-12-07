@@ -38,8 +38,8 @@ func TestReplayThinkingBlockOmitsThinkingConfig(t *testing.T) {
 	if body.Thinking != nil {
 		t.Fatalf("replay must not send thinking config: %+v", body.Thinking)
 	}
-	if beta != "interleaved-thinking-2025-05-14" {
-		t.Fatalf("replay beta=%q", beta)
+	if beta != "" {
+		t.Fatalf("replay without enabled thinking must not send interleaved beta: got %q", beta)
 	}
 	if len(body.Messages) != 3 {
 		t.Fatalf("messages=%d", len(body.Messages))

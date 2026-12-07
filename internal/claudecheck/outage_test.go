@@ -33,3 +33,19 @@ func TestBehaviorInjectionSkipsWhenAllRejected(t *testing.T) {
 		t.Fatalf("check = %+v", check)
 	}
 }
+
+func TestAccountAndRouteErrorsAreSkipped(t *testing.T) {
+	for _, code := range []int{401, 403, 404, 470} {
+		v, _ := Run(context.Background(), downCaller{status: code}, "claude-opus-5-5", "sig", "prior", 10)
+		for _, name := range []string{
+			"hi_usage", "injection", "signature_fresh", "system_passthrough",
+			"structured_output", "effort_scaling", "context_management", "pdf_billing",
+			"thinking_binding", "context_compact",
+		} {
+			check := findCheck(v.Checks, name)
+			if !check.Skipped || check.Pass {
+				t.Fatalf("HTTP %d: %s should be skipped, got %+v", code, name, check)
+			}
+		}
+	}
+}

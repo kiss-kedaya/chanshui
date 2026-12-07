@@ -18,8 +18,9 @@ type RawResult struct {
 	Answer     string
 	StopReason string
 	Transforms []string
-	// HasInputTransformations reports whether the upstream sent the field at
-	// all; official Anthropic does not, so absence must not read as "dropped".
+	// HasInputTransformations reports whether the upstream sent the
+	// input_transformations field (emitted under thinking-binding-controls beta,
+	// as [] when nothing was transformed).
 	HasInputTransformations bool
 	Fields                  []string
 	InputTokens             int
@@ -79,21 +80,9 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 		return out, nil
 	}
 	var parsed struct {
-		StopReason string `json:"stop_reason"`
-		Usage      struct {
-			InputTokens        int `json:"input_tokens"`
-			OutputTokens       int `json:"output_tokens"`
-			CacheReadInput     int `json:"cache_read_input_tokens"`
-			CacheCreationInput int `json:"cache_creation_input_tokens"`
-			CacheCreation      struct {
-				Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
-				Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
-			} `json:"cache_creation"`
-			OutputTokensDetails struct {
-				ThinkingTokens int `json:"thinking_tokens"`
-			} `json:"output_tokens_details"`
-		} `json:"usage"`
-		Error struct {
+		StopReason string   `json:"stop_reason"`
+		Usage      rawUsage `json:"usage"`
+		Error      struct {
 			Message string `json:"message"`
 		} `json:"error"`
 		Content []struct {
@@ -113,16 +102,9 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 	}
 	if err := json.Unmarshal(payload, &parsed); err == nil {
 		out.StopReason = parsed.StopReason
-		out.InputTokens = parsed.Usage.InputTokens
-		out.OutputTokens = parsed.Usage.OutputTokens
-		out.ThinkingTokens = parsed.Usage.OutputTokensDetails.ThinkingTokens
-		out.CacheRead = parsed.Usage.CacheReadInput
-		out.CacheCreation5m = parsed.Usage.CacheCreation.Ephemeral5m
-		out.CacheCreation1h = parsed.Usage.CacheCreation.Ephemeral1h
-		if parsed.Usage.CacheCreationInput > out.CacheCreation5m+out.CacheCreation1h {
-			out.CacheCreation5m = parsed.Usage.CacheCreationInput - out.CacheCreation1h
-		}
+		applyRawUsage(parsed.Usage, &out)
 		out.Err = strings.TrimSpace(parsed.Error.Message)
+		var thinkBlocks []thinkingBlock
 		for _, block := range parsed.Content {
 			switch block.Type {
 			case "text":
@@ -131,28 +113,19 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 				if block.Thinking != "" {
 					out.ThinkingLen += len([]rune(block.Thinking))
 				}
-				if block.Signature != "" {
-					out.Signature = block.Signature
-				}
+				thinkBlocks = append(thinkBlocks, thinkingBlock{thinking: block.Thinking, signature: block.Signature})
 			case "compaction":
 				out.HasCompaction = true
 			}
+		}
+		if len(thinkBlocks) > 0 {
+			_, out.Signature = selectThinkingBlock(thinkBlocks)
 		}
 		out.AppliedEdits = len(parsed.ContextManagement.AppliedEdits)
 		for _, ed := range parsed.ContextManagement.AppliedEdits {
 			out.ClearedInputTokens += ed.ClearedInputTokens
 		}
-		if len(parsed.InputTransformations) > 0 && string(parsed.InputTransformations) != "null" {
-			out.HasInputTransformations = true
-			var transforms []struct {
-				Type string `json:"type"`
-			}
-			if json.Unmarshal(parsed.InputTransformations, &transforms) == nil {
-				for _, t := range transforms {
-					out.Transforms = append(out.Transforms, t.Type)
-				}
-			}
-		}
+		applyInputTransformations(parsed.InputTransformations, &out)
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(payload, &fields) == nil {
 			for key := range fields {
@@ -169,15 +142,119 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 	return out, nil
 }
 
+type rawCacheCreation struct {
+	Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
+	Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
+}
+
+type rawUsageIteration struct {
+	Type               string            `json:"type"`
+	InputTokens        int               `json:"input_tokens"`
+	OutputTokens       int               `json:"output_tokens"`
+	CacheReadInput     int               `json:"cache_read_input_tokens"`
+	CacheCreationInput int               `json:"cache_creation_input_tokens"`
+	CacheCreation      *rawCacheCreation `json:"cache_creation"`
+}
+
 type rawUsage struct {
-	InputTokens        int `json:"input_tokens"`
-	OutputTokens       int `json:"output_tokens"`
-	CacheReadInput     int `json:"cache_read_input_tokens"`
-	CacheCreationInput int `json:"cache_creation_input_tokens"`
-	CacheCreation      struct {
-		Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
-		Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
-	} `json:"cache_creation"`
+	InputTokens         int               `json:"input_tokens"`
+	OutputTokens        int               `json:"output_tokens"`
+	CacheReadInput      int               `json:"cache_read_input_tokens"`
+	CacheCreationInput  int               `json:"cache_creation_input_tokens"`
+	CacheCreation       *rawCacheCreation `json:"cache_creation"`
+	OutputTokensDetails struct {
+		ThinkingTokens int `json:"thinking_tokens"`
+	} `json:"output_tokens_details"`
+	Iterations []rawUsageIteration `json:"iterations"`
+}
+
+func applyRawUsage(usage rawUsage, out *RawResult) {
+	in := usage.InputTokens
+	outTok := usage.OutputTokens
+	read := usage.CacheReadInput
+	var c5, c1 int
+	hasBreakdown := false
+	if usage.CacheCreation != nil {
+		c5 = usage.CacheCreation.Ephemeral5m
+		c1 = usage.CacheCreation.Ephemeral1h
+		hasBreakdown = c5 > 0 || c1 > 0
+	}
+	createTotal := usage.CacheCreationInput
+	// Compaction responses can report top-level input_tokens=0 while billing
+	// per-iteration counts inside usage.iterations.
+	if len(usage.Iterations) > 0 && in == 0 {
+		var iterIn, iterOut, iterRead, iter5m, iter1h int
+		for _, it := range usage.Iterations {
+			iterIn += it.InputTokens
+			iterOut += it.OutputTokens
+			iterRead += it.CacheReadInput
+			var ic5, ic1 int
+			if it.CacheCreation != nil {
+				ic5 = it.CacheCreation.Ephemeral5m
+				ic1 = it.CacheCreation.Ephemeral1h
+			}
+			if it.CacheCreationInput > ic5+ic1 {
+				ic5 = it.CacheCreationInput - ic1
+			}
+			iter5m += ic5
+			iter1h += ic1
+		}
+		if iterIn > 0 {
+			in = iterIn
+		}
+		if outTok == 0 && iterOut > 0 {
+			outTok = iterOut
+		}
+		if read == 0 && iterRead > 0 {
+			read = iterRead
+		}
+		if !hasBreakdown && createTotal == 0 && (iter5m > 0 || iter1h > 0) {
+			c5, c1 = iter5m, iter1h
+			hasBreakdown = true
+		}
+	}
+	if in > 0 {
+		out.InputTokens = in
+	}
+	if outTok > 0 {
+		out.OutputTokens = outTok
+	}
+	if usage.OutputTokensDetails.ThinkingTokens > 0 {
+		out.ThinkingTokens = usage.OutputTokensDetails.ThinkingTokens
+	}
+	if read > 0 {
+		out.CacheRead = read
+	}
+	if hasBreakdown {
+		out.CacheCreation5m = c5
+		out.CacheCreation1h = c1
+	}
+	if createTotal > out.CacheCreation5m+out.CacheCreation1h {
+		out.CacheCreation5m = createTotal - out.CacheCreation1h
+	}
+}
+
+func applyInputTransformations(raw json.RawMessage, out *RawResult) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return
+	}
+	out.HasInputTransformations = true
+	var transforms []struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &transforms) == nil {
+		seen := make(map[string]bool, len(out.Transforms))
+		for _, existing := range out.Transforms {
+			seen[existing] = true
+		}
+		for _, t := range transforms {
+			if t.Type != "" && !seen[t.Type] {
+				seen[t.Type] = true
+				out.Transforms = append(out.Transforms, t.Type)
+			}
+		}
+	}
 }
 
 func wantsStream(body map[string]any) bool {
@@ -188,25 +265,16 @@ func wantsStream(body map[string]any) bool {
 // parseSSEUsage walks Stream events. Usage and cache counters arrive in
 // message_start / message_delta; text and signatures arrive as deltas.
 func parseSSEUsage(payload []byte, out *RawResult) {
-	apply := func(usage rawUsage) {
-		if usage.InputTokens > 0 {
-			out.InputTokens = usage.InputTokens
+	thinkingByIdx := map[int]*thinkingBlock{}
+	var thinkingOrder []int
+	getThinking := func(idx int) *thinkingBlock {
+		tb, ok := thinkingByIdx[idx]
+		if !ok {
+			tb = &thinkingBlock{}
+			thinkingByIdx[idx] = tb
+			thinkingOrder = append(thinkingOrder, idx)
 		}
-		if usage.OutputTokens > 0 {
-			out.OutputTokens = usage.OutputTokens
-		}
-		if usage.CacheReadInput > 0 {
-			out.CacheRead = usage.CacheReadInput
-		}
-		if usage.CacheCreation.Ephemeral5m > 0 {
-			out.CacheCreation5m = usage.CacheCreation.Ephemeral5m
-		}
-		if usage.CacheCreation.Ephemeral1h > 0 {
-			out.CacheCreation1h = usage.CacheCreation.Ephemeral1h
-		}
-		if usage.CacheCreationInput > out.CacheCreation5m+out.CacheCreation1h {
-			out.CacheCreation5m = usage.CacheCreationInput - out.CacheCreation1h
-		}
+		return tb
 	}
 	for _, line := range strings.Split(string(payload), "\n") {
 		line = strings.TrimSpace(line)
@@ -218,19 +286,24 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 			continue
 		}
 		var event struct {
+			Index   int    `json:"index"`
 			Type    string `json:"type"`
 			Message struct {
-				Usage rawUsage `json:"usage"`
+				Usage                rawUsage        `json:"usage"`
+				InputTransformations json.RawMessage `json:"input_transformations"`
 			} `json:"message"`
 			ContentBlock struct {
-				Type string `json:"type"`
+				Type      string `json:"type"`
+				Thinking  string `json:"thinking"`
+				Signature string `json:"signature"`
 			} `json:"content_block"`
 			Delta struct {
-				Type       string `json:"type"`
-				Text       string `json:"text"`
-				Thinking   string `json:"thinking"`
-				Signature  string `json:"signature"`
-				StopReason string `json:"stop_reason"`
+				Type                 string          `json:"type"`
+				Text                 string          `json:"text"`
+				Thinking             string          `json:"thinking"`
+				Signature            string          `json:"signature"`
+				StopReason           string          `json:"stop_reason"`
+				InputTransformations json.RawMessage `json:"input_transformations"`
 			} `json:"delta"`
 			ContextManagement struct {
 				AppliedEdits []struct {
@@ -238,8 +311,9 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 					ClearedInputTokens int    `json:"cleared_input_tokens"`
 				} `json:"applied_edits"`
 			} `json:"context_management"`
-			Usage rawUsage `json:"usage"`
-			Error struct {
+			InputTransformations json.RawMessage `json:"input_transformations"`
+			Usage                rawUsage        `json:"usage"`
+			Error                struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
@@ -248,25 +322,40 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 		}
 		switch event.Type {
 		case "message_start":
-			apply(event.Message.Usage)
+			applyRawUsage(event.Message.Usage, out)
+			applyInputTransformations(event.Message.InputTransformations, out)
 		case "content_block_start":
-			if event.ContentBlock.Type == "compaction" {
+			switch event.ContentBlock.Type {
+			case "compaction":
 				out.HasCompaction = true
+			case "thinking", "redacted_thinking":
+				tb := getThinking(event.Index)
+				if event.ContentBlock.Thinking != "" {
+					tb.thinking += event.ContentBlock.Thinking
+					out.ThinkingLen += len([]rune(event.ContentBlock.Thinking))
+				}
+				if event.ContentBlock.Signature != "" {
+					tb.signature += event.ContentBlock.Signature
+				}
 			}
 		case "content_block_delta":
 			switch event.Delta.Type {
 			case "text_delta":
 				out.Answer += event.Delta.Text
 			case "thinking_delta":
-				out.Answer += event.Delta.Thinking
-				out.ThinkingLen += len([]rune(event.Delta.Thinking))
+				if event.Delta.Thinking != "" {
+					getThinking(event.Index).thinking += event.Delta.Thinking
+					out.ThinkingLen += len([]rune(event.Delta.Thinking))
+				}
 			case "signature_delta":
 				if event.Delta.Signature != "" {
-					out.Signature = event.Delta.Signature
+					getThinking(event.Index).signature += event.Delta.Signature
 				}
 			}
 		case "message_delta":
-			apply(event.Usage)
+			applyRawUsage(event.Usage, out)
+			applyInputTransformations(event.InputTransformations, out)
+			applyInputTransformations(event.Delta.InputTransformations, out)
 			if event.Delta.StopReason != "" {
 				out.StopReason = event.Delta.StopReason
 			}
@@ -281,6 +370,13 @@ func parseSSEUsage(payload []byte, out *RawResult) {
 		case "error":
 			out.Err = strings.TrimSpace(event.Error.Message)
 		}
+	}
+	if len(thinkingOrder) > 0 {
+		ordered := make([]thinkingBlock, 0, len(thinkingOrder))
+		for _, idx := range thinkingOrder {
+			ordered = append(ordered, *thinkingByIdx[idx])
+		}
+		_, out.Signature = selectThinkingBlock(ordered)
 	}
 }
 

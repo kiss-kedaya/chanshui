@@ -323,6 +323,8 @@ export default function DetectPage() {
                   type={showKey ? "text" : "password"}
                   placeholder={tr("输入密钥")}
                   autoComplete="off"
+                  autoCapitalize="off"
+                  autoCorrect="off"
                   value={key}
                   onChange={(e) => {
                     setKey(e.target.value);

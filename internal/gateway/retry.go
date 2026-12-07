@@ -25,6 +25,64 @@ func IsClaude(model string) bool {
 	return strings.HasPrefix(modelWithoutProvider(model), "claude-")
 }
 
+// ClaudeMinCacheTokens returns the official Anthropic minimum prompt-caching
+// token threshold for a Claude model:
+//   - 4096: Opus 4.6, Opus 4.5, Haiku 4.5
+//   - 2048: Opus 4.7, Mythos Preview, legacy 3.5/3 Haiku
+//   - 1024: Opus 4.8, Sonnet 5 (exact, not 5.5), Sonnet 4.6/4.5/4, Opus 4.1/4, legacy 3.*
+//   - 512:  Fable 5*, Mythos 5*, Opus 5/5.5, Sonnet 5.5, Haiku 5.5 (default for 5+)
+func ClaudeMinCacheTokens(model string) int {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndexByte(m, '/'); i >= 0 {
+		m = m[i+1:]
+	}
+	m = strings.ReplaceAll(m, ".", "-")
+	switch {
+	case strings.Contains(m, "opus-4-6"), strings.Contains(m, "4-6-opus"),
+		strings.Contains(m, "opus-4-5"), strings.Contains(m, "4-5-opus"),
+		strings.Contains(m, "haiku-4-5"), strings.Contains(m, "4-5-haiku"):
+		return 4096
+	case strings.Contains(m, "opus-4-7"), strings.Contains(m, "4-7-opus"),
+		strings.Contains(m, "mythos-preview"),
+		strings.Contains(m, "3-5-haiku"), strings.Contains(m, "3-haiku"),
+		strings.Contains(m, "haiku-3-5"), strings.Contains(m, "haiku-3"):
+		return 2048
+	case strings.Contains(m, "opus-4-8"), strings.Contains(m, "4-8-opus"),
+		isExactSonnet5(m),
+		strings.Contains(m, "sonnet-4"), strings.Contains(m, "4-6-sonnet"), strings.Contains(m, "4-5-sonnet"),
+		strings.Contains(m, "opus-4"),
+		strings.Contains(m, "claude-3-"), strings.HasPrefix(m, "3-"):
+		return 1024
+	default:
+		return 512
+	}
+}
+
+func isExactSonnet5(m string) bool {
+	idx := strings.Index(m, "sonnet-5")
+	if idx < 0 {
+		return false
+	}
+	rest := m[idx+len("sonnet-5"):]
+	if rest == "" || rest[0] == '@' || rest[0] == ':' {
+		return true
+	}
+	if rest[0] != '-' {
+		return false
+	}
+	tail := rest[1:]
+	if tail == "" {
+		return true
+	}
+	// Minor version suffix such as "-5" ("sonnet-5-5") or "-1" ("sonnet-5-1")
+	// is a 5.x model (512 threshold), whereas a date/variant suffix such as
+	// "-20260701" or "-thinking" is still exact sonnet-5 (1024 threshold).
+	if tail[0] >= '0' && tail[0] <= '9' && (len(tail) == 1 || tail[1] == '-' || tail[1] == '@' || tail[1] == ':') {
+		return false
+	}
+	return true
+}
+
 // IsDeepSeek gates DeepSeek's default-on thinking. reasoning_effort=none is
 // the one value that produced an answer without burning max_tokens.
 func IsDeepSeek(model string) bool {
@@ -62,6 +120,7 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 	// 不指定，而不是把整条探针判成失败。
 	effortUsed := ""
 	effortFallback := false
+	triedEnabledThinking := false
 	autoEffort := q.Effort == "" && !q.SuppressDefaultEffort && c.DefaultEffort != ""
 	if autoEffort {
 		q.Effort = c.DefaultEffort
@@ -103,17 +162,43 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 			break
 		}
 		adapted := false
+		lowerErr := strings.ToLower(m.Err)
 		// Correct a stream-only endpoint on the same path before considering
 		// tool compatibility. This also applies to explicitly selected protocols.
 		if (m.Status == 400 || m.Status == 422) && !q.Stream && requiresStream(m.Err) {
 			q.Stream = true
 			adapted = true
-		} else if (c.Mode == "" || c.Mode == "auto") && q.protocolOverride == "" {
+		}
+		// Some gateways and newer Claude models (Opus 5.5 / Sonnet 5.5 / Fable 5.1+)
+		// reject forced tool selection even though they accept the declared tool.
+		// Drop ForceTool on the current protocol BEFORE falling back to chat so
+		// /v1/messages models stay on /v1/messages.
+		forceWasSet := q.ForceTool != ""
+		if !adapted && (m.Status == 400 || m.Status == 422) && forceWasSet {
+			q.ForceTool = ""
+			adapted = true
+		}
+		if !adapted && (c.Mode == "" || c.Mode == "auto") && q.protocolOverride == "" {
 			baseProtocol := c.ProtocolFor(q.Model)
 			unsupportedPath := m.Status == 404 || m.Status == 405
 			toolCompatibility := m.Status == 400 && (len(q.Tools) > 0 || q.WebSearch)
 			if (baseProtocol == "responses" && unsupportedPath) || ((baseProtocol == "responses" || baseProtocol == "messages") && toolCompatibility) {
 				q.protocolOverride = "chat"
+				adapted = true
+			}
+		}
+		// 老 Claude（如 4.5 系列）不接受 adaptive thinking：先回退一次到
+		// enabled（budget_tokens=1024, max_tokens>=2048），仍被拒再丢掉 thinking。
+		if !adapted && q.Thinking != nil && (m.Status == 400 || m.Status == 422) && strings.Contains(lowerErr, "thinking") {
+			if q.Thinking.Type == "adaptive" && !triedEnabledThinking && strings.Contains(lowerErr, "adaptive") {
+				triedEnabledThinking = true
+				q.Thinking = &ThinkingConfig{Type: "enabled", BudgetTokens: 1024}
+				if q.MaxTokens < 2048 {
+					q.MaxTokens = 2048
+				}
+				adapted = true
+			} else {
+				q.Thinking = nil
 				adapted = true
 			}
 		}
@@ -124,19 +209,6 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 		if !adapted && (autoEffort || q.Effort == "none" || q.Effort == "high") && q.Effort != "" && (m.Status == 400 || m.Status == 422) {
 			q.Effort = ""
 			effortFallback = true
-			adapted = true
-		}
-		// 老 Claude（如 opus-4-5）不接受 adaptive thinking；丢掉该字段再试一次。
-		if !adapted && q.Thinking != nil && (m.Status == 400 || m.Status == 422) && strings.Contains(strings.ToLower(m.Err), "thinking") {
-			q.Thinking = nil
-			adapted = true
-		}
-		// Some gateways reject forced tool selection even though they accept the
-		// declared tool. One retry may proceed without the selector; this avoids
-		// spending all four attempts on identical deterministic parameter errors.
-		forceWasSet := q.ForceTool != ""
-		if (m.Status == 400 || m.Status == 422) && forceWasSet && !adapted {
-			q.ForceTool = ""
 			adapted = true
 		}
 		// Retrying authentication, billing or unchanged parameter/path errors

@@ -20,6 +20,17 @@ func parseStream(body io.Reader, m *Metrics) error {
 		fallback json.RawMessage
 	}
 	tools := map[int]*toolBuffer{}
+	thinkingByIdx := map[int]*thinkingBlock{}
+	var thinkingOrder []int
+	getThinking := func(idx int) *thinkingBlock {
+		tb, ok := thinkingByIdx[idx]
+		if !ok {
+			tb = &thinkingBlock{}
+			thinkingByIdx[idx] = tb
+			thinkingOrder = append(thinkingOrder, idx)
+		}
+		return tb
+	}
 	flush := func() error {
 		if len(parts) == 0 {
 			return nil
@@ -43,6 +54,10 @@ func parseStream(body io.Reader, m *Metrics) error {
 				Type, Text, Thinking, Signature string
 				PartialJSON                     string `json:"partial_json"`
 				StopReason                      string `json:"stop_reason"`
+				StopDetails                     *struct {
+					Type     string `json:"type"`
+					Category string `json:"category"`
+				} `json:"stop_details"`
 			}
 			Usage map[string]json.RawMessage
 			Error *apiErrorInner
@@ -58,15 +73,21 @@ func parseStream(body io.Reader, m *Metrics) error {
 		case "content_block_start":
 			m.Blocks = append(m.Blocks, e.ContentBlock.Type)
 			m.Answer += e.ContentBlock.Text
-			m.ThinkingText += e.ContentBlock.Thinking
-			m.Signature += e.ContentBlock.Signature
+			if e.ContentBlock.Type == "thinking" || e.ContentBlock.Thinking != "" || e.ContentBlock.Signature != "" {
+				tb := getThinking(e.Index)
+				tb.thinking += e.ContentBlock.Thinking
+				tb.signature += e.ContentBlock.Signature
+			}
 			if e.ContentBlock.Type == "tool_use" {
 				tools[e.Index] = &toolBuffer{id: e.ContentBlock.ID, name: e.ContentBlock.Name, fallback: e.ContentBlock.Input}
 			}
 		case "content_block_delta":
 			m.Answer += e.Delta.Text
-			m.ThinkingText += e.Delta.Thinking
-			m.Signature += e.Delta.Signature
+			if e.Delta.Type == "thinking_delta" || e.Delta.Type == "signature_delta" || e.Delta.Thinking != "" || e.Delta.Signature != "" {
+				tb := getThinking(e.Index)
+				tb.thinking += e.Delta.Thinking
+				tb.signature += e.Delta.Signature
+			}
 			if e.Delta.Type == "input_json_delta" {
 				if tool := tools[e.Index]; tool != nil {
 					tool.args.WriteString(e.Delta.PartialJSON)
@@ -84,7 +105,16 @@ func parseStream(body io.Reader, m *Metrics) error {
 				delete(tools, e.Index)
 			}
 		case "message_delta":
-			m.StopReason = e.Delta.StopReason
+			if e.Delta.StopReason != "" {
+				m.StopReason = e.Delta.StopReason
+			}
+			if e.Delta.StopDetails != nil {
+				if e.Delta.StopDetails.Category != "" {
+					m.RefusalCategory = e.Delta.StopDetails.Category
+				} else if e.Delta.StopDetails.Type == "refusal" {
+					m.RefusalCategory = "refusal"
+				}
+			}
 		case "message_stop":
 			m.StreamComplete = true
 		case "error":
@@ -155,6 +185,13 @@ func parseStream(body io.Reader, m *Metrics) error {
 				}
 				m.ThinkingTokens = d.Thinking
 			}
+		}
+		if len(thinkingOrder) > 0 {
+			ordered := make([]thinkingBlock, 0, len(thinkingOrder))
+			for _, idx := range thinkingOrder {
+				ordered = append(ordered, *thinkingByIdx[idx])
+			}
+			m.ThinkingText, m.Signature = selectThinkingBlock(ordered)
 		}
 		m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
 		m.SigLen = len(m.Signature)
