@@ -169,28 +169,29 @@ func weatherTool(name string) map[string]any {
 //  7. response_format     (tests/k3_features/test_response_format: strict json_schema conformance + bogus type rejected)
 //  8. prompt_tokens       (tests/prompt_tokens: stream usage.prompt_tokens vs KVV K3 groundtruth / K2 sanity)
 //  9. thinking_stop       (tests/k3_features/test_stop: stop sequence isolates content from reasoning & no <think> leak)
+//
 // 10. k3_dynamic_tools    (tests/k3_features/test_dynamic_tools: system messages[].tools callable on K3)
 func Run(ctx context.Context, client Client, model string, timeoutSeconds int) Verdict {
 	gen := DetectGeneration(model)
 	sem := make(chan struct{}, 4)
 
 	var (
-		boundsCheck     Check
-		softland        bool
-		immutableCheck  Check
-		immutMode       string
-		tool128Check    Check
-		tool128ID       string
-		patternCheck    Check
-		rejectCheck     Check
-		noneCheck       Check
-		rfCheck         Check
-		ptCheck         Check
-		ptObs           int
-		ptExp           int
-		ptMode          string
-		stopCheck       Check
-		dynToolsCheck   Check
+		boundsCheck    Check
+		softland       bool
+		immutableCheck Check
+		immutMode      string
+		tool128Check   Check
+		tool128ID      string
+		patternCheck   Check
+		rejectCheck    Check
+		noneCheck      Check
+		rfCheck        Check
+		ptCheck        Check
+		ptObs          int
+		ptExp          int
+		ptMode         string
+		stopCheck      Check
+		dynToolsCheck  Check
 	)
 
 	var wg sync.WaitGroup

@@ -28,11 +28,11 @@ type Result struct {
 	CacheCreation5m         int
 	CacheCreation1h         int
 	Signature               string
-	HasCompaction      bool
-	AppliedEdits       int
-	ClearedInputTokens int
-	TextChunkLens      []int
-	TextChunkTimesMs   []int64
+	HasCompaction           bool
+	AppliedEdits            int
+	ClearedInputTokens      int
+	TextChunkLens           []int
+	TextChunkTimesMs        []int64
 }
 
 // Caller posts one Messages body with an optional beta header.

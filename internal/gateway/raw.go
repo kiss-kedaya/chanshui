@@ -32,9 +32,9 @@ type RawResult struct {
 	CacheCreation5m         int
 	CacheCreation1h         int
 	CacheRead               int
-	HasCompaction      bool
-	AppliedEdits       int
-	ClearedInputTokens int
+	HasCompaction           bool
+	AppliedEdits            int
+	ClearedInputTokens      int
 	// TextChunkLens and TextChunkTimesMs record rune lengths and relative arrival
 	// timestamps (ms since request start) of non-empty SSE text_delta frames.
 	TextChunkLens    []int

@@ -17,15 +17,15 @@ func TestProviderQualifiedProtocol(t *testing.T) {
 		}
 	}
 	for model, want := range map[string]bool{
-		"kimi-k3":                             true,
-		"kimi-k3.1-pro":                       true,
-		"moonshotai/kimi-k2.5":                true,
-		"Pro/moonshotai/Kimi-K2-Thinking":     true,
-		"moonshot-v1-32k":                     true,
-		"bedrock/moonshot.kimi-k2-thinking":   true,
-		"deepseek-v4-pro":                     false,
-		"claude-opus-5":                       false,
-		"gpt-6":                               false,
+		"kimi-k3":                           true,
+		"kimi-k3.1-pro":                     true,
+		"moonshotai/kimi-k2.5":              true,
+		"Pro/moonshotai/Kimi-K2-Thinking":   true,
+		"moonshot-v1-32k":                   true,
+		"bedrock/moonshot.kimi-k2-thinking": true,
+		"deepseek-v4-pro":                   false,
+		"claude-opus-5":                     false,
+		"gpt-6":                             false,
 	} {
 		if got := IsKimi(model); got != want {
 			t.Errorf("IsKimi(%s) = %v, want %v", model, got, want)

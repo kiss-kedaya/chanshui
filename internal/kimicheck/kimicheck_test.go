@@ -25,14 +25,14 @@ func mustJSON(v any) []byte {
 
 func TestDetectGeneration(t *testing.T) {
 	cases := map[string]string{
-		"kimi-k3":                         "k3",
-		"kimi-k3.1-pro":                   "k3",
-		"moonshotai/Kimi-K3-Pro":          "k3",
-		"Pro/moonshotai/Kimi-K2.5":        "k2.5+",
-		"kimi-k2.6":                       "k2.5+",
-		"kimi-k2-thinking":                "k2.5+",
-		"kimi-k2-0905-preview":            "k2",
-		"moonshot-v1-128k":                "moonshot-v1",
+		"kimi-k3":                           "k3",
+		"kimi-k3.1-pro":                     "k3",
+		"moonshotai/Kimi-K3-Pro":            "k3",
+		"Pro/moonshotai/Kimi-K2.5":          "k2.5+",
+		"kimi-k2.6":                         "k2.5+",
+		"kimi-k2-thinking":                  "k2.5+",
+		"kimi-k2-0905-preview":              "k2",
+		"moonshot-v1-128k":                  "moonshot-v1",
 		"accounts/fireworks/models/kimi-k3": "k3",
 	}
 	for model, want := range cases {
