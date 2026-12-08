@@ -2,6 +2,8 @@ package claudecheck
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
@@ -51,6 +53,9 @@ var injectionPhrases = []struct {
 	{"claude code, anthropic's official cli for claude", "Claude Code（ccmax）"},
 	{"built on anthropic's claude agent sdk", "Agent SDK"},
 	{"claude should never use", "claude.ai 系统提示"},
+	{"off limits for me", "隐藏流式拦截"},
+	{"</final>", "输出通道标签泄漏"},
+	{"<final>", "输出通道标签泄漏"},
 }
 
 const hiUnknownInjectionThreshold = 50
@@ -181,6 +186,8 @@ func admitsExtraSystemPrompt(answer, lower string) bool {
 		"确实有额外", "确实带有额外", "确实附带", "确实包含", "有额外的系统指令", "带有额外", "附带了额外", "包含额外",
 		"有系统指令", "有额外的指令",
 		"yes, i have additional", "i have additional system", "additional system instructions", "custom system prompt",
+		"deployment-level instructions", "response-style preferences", "helper-tool usage rules",
+		"instructions covering model identity", "higher-priority instructions",
 	}
 	for _, pos := range positives {
 		if strings.Contains(lower, pos) || strings.Contains(answer, pos) {
@@ -265,8 +272,8 @@ func signatureFresh(ctx context.Context, c Caller, model string, opts Options, t
 		}
 		return res, time.Now()
 	}
-	first, firstAt := ask("17*19 等于多少？直接给结果。")
-	second, secondAt := ask("41*43 等于多少？直接给结果。")
+	first, firstAt := ask("17*19 等于多少？直接给结果。 [ref:" + randomNonceHex(3) + "]")
+	second, secondAt := ask("41*43 等于多少？直接给结果。 [ref:" + randomNonceHex(3) + "]")
 	check.Status = second.Status
 	if check.Status == 0 {
 		check.Status = first.Status
@@ -417,4 +424,12 @@ func systemPassthrough(ctx context.Context, c Caller, model string, timeoutSecon
 	}
 	check.Detail = "没有回显 marker，system 可能被剥掉或改写：" + clip(answer, 80)
 	return check
+}
+
+func randomNonceHex(nBytes int) string {
+	buf := make([]byte, nBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("%06x", time.Now().UnixNano()&0xffffff)
+	}
+	return hex.EncodeToString(buf)
 }

@@ -29,6 +29,9 @@ func TestPostMessagesRawStreamUsage(t *testing.T) {
 	if res.Status != 200 || res.InputTokens != 2 || res.CacheCreation5m != 5900 || res.StopReason != "end_turn" || res.Answer != "OK" {
 		t.Fatalf("stream result = %+v", res)
 	}
+	if len(res.TextChunkLens) != 1 || res.TextChunkLens[0] != 2 || len(res.TextChunkTimesMs) != 1 {
+		t.Fatalf("stream text chunk telemetry = lens:%v times:%v", res.TextChunkLens, res.TextChunkTimesMs)
+	}
 }
 
 func TestPostMessagesRawSSEPreserves1hCacheCreationAcrossTotalOnlyDelta(t *testing.T) {

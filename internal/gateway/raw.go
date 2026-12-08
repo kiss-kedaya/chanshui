@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -31,9 +32,13 @@ type RawResult struct {
 	CacheCreation5m         int
 	CacheCreation1h         int
 	CacheRead               int
-	HasCompaction           bool
-	AppliedEdits            int
-	ClearedInputTokens      int
+	HasCompaction      bool
+	AppliedEdits       int
+	ClearedInputTokens int
+	// TextChunkLens and TextChunkTimesMs record rune lengths and relative arrival
+	// timestamps (ms since request start) of non-empty SSE text_delta frames.
+	TextChunkLens    []int
+	TextChunkTimesMs []int64
 }
 
 // PostMessagesRaw POSTs an arbitrary Messages body. The deep checks need
@@ -65,6 +70,7 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 	if beta != "" {
 		req.Header.Set("anthropic-beta", beta)
 	}
+	reqStart := time.Now()
 	resp, err := c.http().Do(req)
 	if err != nil {
 		return out, fmt.Errorf("%s", Redact(err.Error()))
@@ -73,12 +79,12 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 	defer func() {
 		c.recordUsage(out.InputTokens, out.OutputTokens, out.CacheRead, out.CacheCreation5m+out.CacheCreation1h)
 	}()
-	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	out.Status = resp.StatusCode
 	if out.Status == 200 && wantsStream(body) {
-		parseSSEUsage(payload, &out)
+		parseSSEStream(io.LimitReader(resp.Body, 8<<20), reqStart, &out)
 		return out, nil
 	}
+	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	var parsed struct {
 		StopReason string   `json:"stop_reason"`
 		Usage      rawUsage `json:"usage"`
@@ -262,121 +268,148 @@ func wantsStream(body map[string]any) bool {
 	return stream
 }
 
-// parseSSEUsage walks Stream events. Usage and cache counters arrive in
+// parseSSEStream incrementally scans SSE lines so chunk arrival timestamps can
+// be measured accurately alongside usage, text, and thinking signatures.
+func parseSSEStream(r io.Reader, reqStart time.Time, out *RawResult) {
+	thinkingByIdx := map[int]*thinkingBlock{}
+	var thinkingOrder []int
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
+	for scanner.Scan() {
+		applySSELine(scanner.Text(), time.Since(reqStart).Milliseconds(), true, out, thinkingByIdx, &thinkingOrder)
+	}
+	finalizeSSEThinking(thinkingByIdx, thinkingOrder, out)
+}
+
+// parseSSEUsage walks buffered Stream events. Usage and cache counters arrive in
 // message_start / message_delta; text and signatures arrive as deltas.
 func parseSSEUsage(payload []byte, out *RawResult) {
 	thinkingByIdx := map[int]*thinkingBlock{}
 	var thinkingOrder []int
-	getThinking := func(idx int) *thinkingBlock {
-		tb, ok := thinkingByIdx[idx]
-		if !ok {
-			tb = &thinkingBlock{}
-			thinkingByIdx[idx] = tb
-			thinkingOrder = append(thinkingOrder, idx)
-		}
-		return tb
-	}
 	for _, line := range strings.Split(string(payload), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
-		var event struct {
-			Index   int    `json:"index"`
-			Type    string `json:"type"`
-			Message struct {
-				Usage                rawUsage        `json:"usage"`
-				InputTransformations json.RawMessage `json:"input_transformations"`
-			} `json:"message"`
-			ContentBlock struct {
-				Type      string `json:"type"`
-				Thinking  string `json:"thinking"`
-				Signature string `json:"signature"`
-			} `json:"content_block"`
-			Delta struct {
-				Type                 string          `json:"type"`
-				Text                 string          `json:"text"`
-				Thinking             string          `json:"thinking"`
-				Signature            string          `json:"signature"`
-				StopReason           string          `json:"stop_reason"`
-				InputTransformations json.RawMessage `json:"input_transformations"`
-			} `json:"delta"`
-			ContextManagement struct {
-				AppliedEdits []struct {
-					Type               string `json:"type"`
-					ClearedInputTokens int    `json:"cleared_input_tokens"`
-				} `json:"applied_edits"`
-			} `json:"context_management"`
-			InputTransformations json.RawMessage `json:"input_transformations"`
-			Usage                rawUsage        `json:"usage"`
-			Error                struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal([]byte(data), &event) != nil {
-			continue
-		}
-		switch event.Type {
-		case "message_start":
-			applyRawUsage(event.Message.Usage, out)
-			applyInputTransformations(event.Message.InputTransformations, out)
-		case "content_block_start":
-			switch event.ContentBlock.Type {
-			case "compaction":
-				out.HasCompaction = true
-			case "thinking", "redacted_thinking":
-				tb := getThinking(event.Index)
-				if event.ContentBlock.Thinking != "" {
-					tb.thinking += event.ContentBlock.Thinking
-					out.ThinkingLen += len([]rune(event.ContentBlock.Thinking))
-				}
-				if event.ContentBlock.Signature != "" {
-					tb.signature += event.ContentBlock.Signature
-				}
-			}
-		case "content_block_delta":
-			switch event.Delta.Type {
-			case "text_delta":
-				out.Answer += event.Delta.Text
-			case "thinking_delta":
-				if event.Delta.Thinking != "" {
-					getThinking(event.Index).thinking += event.Delta.Thinking
-					out.ThinkingLen += len([]rune(event.Delta.Thinking))
-				}
-			case "signature_delta":
-				if event.Delta.Signature != "" {
-					getThinking(event.Index).signature += event.Delta.Signature
-				}
-			}
-		case "message_delta":
-			applyRawUsage(event.Usage, out)
-			applyInputTransformations(event.InputTransformations, out)
-			applyInputTransformations(event.Delta.InputTransformations, out)
-			if event.Delta.StopReason != "" {
-				out.StopReason = event.Delta.StopReason
-			}
-			if len(event.ContextManagement.AppliedEdits) > 0 {
-				out.AppliedEdits = len(event.ContextManagement.AppliedEdits)
-				cleared := 0
-				for _, ed := range event.ContextManagement.AppliedEdits {
-					cleared += ed.ClearedInputTokens
-				}
-				out.ClearedInputTokens = cleared
-			}
-		case "error":
-			out.Err = strings.TrimSpace(event.Error.Message)
-		}
+		applySSELine(line, 0, false, out, thinkingByIdx, &thinkingOrder)
 	}
+	finalizeSSEThinking(thinkingByIdx, thinkingOrder, out)
+}
+
+func finalizeSSEThinking(thinkingByIdx map[int]*thinkingBlock, thinkingOrder []int, out *RawResult) {
 	if len(thinkingOrder) > 0 {
 		ordered := make([]thinkingBlock, 0, len(thinkingOrder))
 		for _, idx := range thinkingOrder {
 			ordered = append(ordered, *thinkingByIdx[idx])
 		}
 		_, out.Signature = selectThinkingBlock(ordered)
+	}
+}
+
+func applySSELine(line string, elapsedMs int64, recordTime bool, out *RawResult, thinkingByIdx map[int]*thinkingBlock, thinkingOrder *[]int) {
+	getThinking := func(idx int) *thinkingBlock {
+		tb, ok := thinkingByIdx[idx]
+		if !ok {
+			tb = &thinkingBlock{}
+			thinkingByIdx[idx] = tb
+			*thinkingOrder = append(*thinkingOrder, idx)
+		}
+		return tb
+	}
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "data:") {
+		return
+	}
+	data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if data == "" || data == "[DONE]" {
+		return
+	}
+	var event struct {
+		Index   int    `json:"index"`
+		Type    string `json:"type"`
+		Message struct {
+			Usage                rawUsage        `json:"usage"`
+			InputTransformations json.RawMessage `json:"input_transformations"`
+		} `json:"message"`
+		ContentBlock struct {
+			Type      string `json:"type"`
+			Thinking  string `json:"thinking"`
+			Signature string `json:"signature"`
+		} `json:"content_block"`
+		Delta struct {
+			Type                 string          `json:"type"`
+			Text                 string          `json:"text"`
+			Thinking             string          `json:"thinking"`
+			Signature            string          `json:"signature"`
+			StopReason           string          `json:"stop_reason"`
+			InputTransformations json.RawMessage `json:"input_transformations"`
+		} `json:"delta"`
+		ContextManagement struct {
+			AppliedEdits []struct {
+				Type               string `json:"type"`
+				ClearedInputTokens int    `json:"cleared_input_tokens"`
+			} `json:"applied_edits"`
+		} `json:"context_management"`
+		InputTransformations json.RawMessage `json:"input_transformations"`
+		Usage                rawUsage        `json:"usage"`
+		Error                struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(data), &event) != nil {
+		return
+	}
+	switch event.Type {
+	case "message_start":
+		applyRawUsage(event.Message.Usage, out)
+		applyInputTransformations(event.Message.InputTransformations, out)
+	case "content_block_start":
+		switch event.ContentBlock.Type {
+		case "compaction":
+			out.HasCompaction = true
+		case "thinking", "redacted_thinking":
+			tb := getThinking(event.Index)
+			if event.ContentBlock.Thinking != "" {
+				tb.thinking += event.ContentBlock.Thinking
+				out.ThinkingLen += len([]rune(event.ContentBlock.Thinking))
+			}
+			if event.ContentBlock.Signature != "" {
+				tb.signature += event.ContentBlock.Signature
+			}
+		}
+	case "content_block_delta":
+		switch event.Delta.Type {
+		case "text_delta":
+			if event.Delta.Text != "" {
+				out.Answer += event.Delta.Text
+				out.TextChunkLens = append(out.TextChunkLens, len([]rune(event.Delta.Text)))
+				if recordTime {
+					out.TextChunkTimesMs = append(out.TextChunkTimesMs, elapsedMs)
+				}
+			}
+		case "thinking_delta":
+			if event.Delta.Thinking != "" {
+				getThinking(event.Index).thinking += event.Delta.Thinking
+				out.ThinkingLen += len([]rune(event.Delta.Thinking))
+			}
+		case "signature_delta":
+			if event.Delta.Signature != "" {
+				getThinking(event.Index).signature += event.Delta.Signature
+			}
+		}
+	case "message_delta":
+		applyRawUsage(event.Usage, out)
+		applyInputTransformations(event.InputTransformations, out)
+		applyInputTransformations(event.Delta.InputTransformations, out)
+		if event.Delta.StopReason != "" {
+			out.StopReason = event.Delta.StopReason
+		}
+		if len(event.ContextManagement.AppliedEdits) > 0 {
+			out.AppliedEdits = len(event.ContextManagement.AppliedEdits)
+			cleared := 0
+			for _, ed := range event.ContextManagement.AppliedEdits {
+				cleared += ed.ClearedInputTokens
+			}
+			out.ClearedInputTokens = cleared
+		}
+	case "error":
+		out.Err = strings.TrimSpace(event.Error.Message)
 	}
 }
 

@@ -28,9 +28,11 @@ type Result struct {
 	CacheCreation5m         int
 	CacheCreation1h         int
 	Signature               string
-	HasCompaction           bool
-	AppliedEdits            int
-	ClearedInputTokens      int
+	HasCompaction      bool
+	AppliedEdits       int
+	ClearedInputTokens int
+	TextChunkLens      []int
+	TextChunkTimesMs   []int64
 }
 
 // Caller posts one Messages body with an optional beta header.
@@ -83,11 +85,14 @@ func Run(ctx context.Context, c Caller, model, signature, priorUser string, time
 // RunWithOptions executes all deep Claude checks with bounded concurrency while
 // preserving deterministic check order.
 func RunWithOptions(ctx context.Context, c Caller, model string, opts Options, timeoutSeconds int) (Verdict, error) {
-	v := Verdict{Note: "深度体检跑渠道指纹（hi 用量、行为注入、现签/复签、system 透传）加高级能力与 beta 项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩）。签名解码和协议严格性在常规检测里。"}
+	v := Verdict{Note: "深度体检跑渠道指纹（hi 用量、行为注入、现签/复签、system 透传）、反伪造专项（思维链正文绑定、流式分片真实性、1..355 劫持探测）及高级能力与 beta 项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩）。签名解码和协议严格性在常规检测里。"}
 	tasks := []func() Check{
 		func() Check { return hiUsage(ctx, c, model, timeoutSeconds) },
 		func() Check { return behaviorInjection(ctx, c, model, timeoutSeconds) },
 		func() Check { return signatureFresh(ctx, c, model, opts, timeoutSeconds) },
+		func() Check { return thinkingTextBinding(ctx, c, model, opts, timeoutSeconds) },
+		func() Check { return sseChunkIntegrity(ctx, c, model, timeoutSeconds) },
+		func() Check { return canaryRangeHijack(ctx, c, model, timeoutSeconds) },
 		func() Check { return systemPassthrough(ctx, c, model, timeoutSeconds) },
 		func() Check { return structuredOutput(ctx, c, model, timeoutSeconds) },
 		func() Check { return effortScaling(ctx, c, model, timeoutSeconds) },

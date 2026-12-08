@@ -726,6 +726,22 @@ export const getBankStats = (signal?: AbortSignal) =>
   request<BankStats>("/api/bank/stats", undefined, undefined, signal);
 export const getSiteStats = (signal?: AbortSignal) =>
   request<SiteStats>("/api/stats", undefined, undefined, signal);
+export interface ReleaseItem {
+  tag: string;
+  title: string;
+  published_at: string;
+  date: string;
+  url: string;
+  items: string[];
+}
+export interface ReleasesResponse {
+  source: "github" | "bundled" | string;
+  repo_url: string;
+  fetched_at: string;
+  releases: ReleaseItem[];
+}
+export const getReleases = (signal?: AbortSignal) =>
+  request<ReleasesResponse>("/api/releases", undefined, undefined, signal);
 export const getHistory = (limit = 10, before?: number, signal?: AbortSignal) =>
   request<HistorySummary[]>(
     "/api/history?limit=" + limit + (before ? "&before=" + before : ""),

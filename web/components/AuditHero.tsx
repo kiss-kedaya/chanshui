@@ -1,13 +1,21 @@
 "use client";
 import AnimatedNumber from "@/components/AnimatedNumber";
 import Icon from "@/components/Icon";
-import { SiteStats } from "@/lib/api";
+import { ReleaseItem, SiteStats } from "@/lib/api";
 import { formatLocaleNumber, useI18n } from "@/lib/i18n";
+import { formatShortReleaseDate, localizeReleaseItems, useReleases } from "@/lib/releases";
 import { useSiteStats } from "@/lib/site-stats";
 
-export default function AuditHero({ initialStats }: { initialStats?: SiteStats } = {}) {
-  const { t: tr, locale } = useI18n();
+export default function AuditHero({
+  initialStats,
+  initialReleases,
+}: {
+  initialStats?: SiteStats;
+  initialReleases?: ReleaseItem[];
+} = {}) {
+  const { t: tr, lang, locale } = useI18n();
   const stats = useSiteStats(initialStats);
+  const releases = useReleases(initialReleases);
   const points = [
     ["01", "模型指纹"],
     ["02", "隐藏注入"],
@@ -110,6 +118,53 @@ export default function AuditHero({ initialStats }: { initialStats?: SiteStats }
               )}
             </span>
           </div>
+        </div>
+        <div className="hero-changelog" aria-label={tr("检测能力更新日志")}>
+          <div className="hero-changelog-head">
+            <span className="hero-changelog-title">
+              <Icon name="clock" width="13" height="13" />
+              <span>{tr("更新日志")}</span>
+            </span>
+            <a
+              className="hero-changelog-all"
+              href="https://github.com/kiss-kedaya/chanshui/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>{tr("全部版本")}</span>
+              <Icon name="arrow" width="11" height="11" />
+            </a>
+          </div>
+          <ol className="hero-timeline" tabIndex={0} aria-label={tr("检测能力更新日志")}>
+            {releases.map((rel, idx) => (
+              <li
+                key={rel.tag}
+                className={"hero-tl-item" + (idx === 0 ? " is-latest" : "")}
+              >
+                <div className="hero-tl-meta">
+                  <a
+                    className="hero-tl-tag"
+                    href={rel.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {rel.tag}
+                  </a>
+                  {rel.date && (
+                    <time className="hero-tl-date" dateTime={rel.date}>
+                      {formatShortReleaseDate(rel.date)}
+                    </time>
+                  )}
+                  {idx === 0 && <span className="hero-tl-new">NEW</span>}
+                </div>
+                <ul className="hero-tl-bullets">
+                  {localizeReleaseItems(rel, lang).map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ol>
         </div>
       </div>
       <div className="hero-foot-meta">

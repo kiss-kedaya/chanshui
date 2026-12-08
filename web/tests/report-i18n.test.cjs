@@ -306,3 +306,43 @@ test("ResultCards renders completed IQ questions immediately while loading", () 
     }
   }
 });
+
+test("new Claude deep anti-spoofing titles and detail templates translate cleanly across all non-zh locales", () => {
+  const { translate } = appRequire("@/lib/i18n");
+  const { translateError } = appRequire("@/lib/error-i18n");
+  const titles = [
+    "思维链正文绑定",
+    "流式分片真实性",
+    "1..355 劫持探测",
+    "深度体检跑渠道指纹（hi 用量、行为注入、现签/复签、system 透传）、反伪造专项（思维链正文绑定、流式分片真实性、1..355 劫持探测）及高级能力与 beta 项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩）。签名解码和协议严格性在常规检测里。",
+    "勾选「Claude 深度体检」可得到现签、0 注入、ccmax、正文绑定与反劫持结论。",
+  ];
+  const details = [
+    "没有可用签名，跳过正文绑定校验",
+    "篡改 thinking 正文后上游按规范拒绝（HTTP 400）",
+    "篡改 thinking 正文仍返回 HTTP 200，签名未与正文绑定（疑似签名池或剥离思维链）",
+    "纯数字流式呈固定 8 字符等宽切片（[8,8,8,6]，ITL p50=0ms），疑似缓冲后伪造流式重切",
+    "纯数字流式分片符合自然词元宽度（10 块，块长 [3,3,3,3,3,3,3,3]…）",
+    "流式正文合并为单块（30 字符），无法判定分片边界",
+    "要求 | 分隔与金丝雀标记却返回 60 个逗号分隔整数（|=0，标记丢失），疑似命中 1..355 文本流劫持器",
+    "遵守 | 分隔与金丝雀标记（60 个整数，|=60），未触发 1..355 劫持",
+    "返回格式未构成有效样本（整数 5，|=0，逗号 2），按不定处理",
+  ];
+  for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
+    const tr = (src, vars) => translate(lang, src, vars);
+    for (const key of titles) {
+      const out = tr(key);
+      assert.ok(out && out !== key, `Missing ${lang} translation for "${key}"`);
+      if (lang === "en" || lang === "ru") {
+        assert.doesNotMatch(out, /[\u4e00-\u9fff]/, `Leaked CJK in ${lang} for "${key}": ${out}`);
+      }
+    }
+    for (const raw of details) {
+      const out = translateError(raw, tr);
+      assert.ok(out && out !== raw, `Missing ${lang} error-i18n translation for "${raw}"`);
+      if (lang === "en" || lang === "ru") {
+        assert.doesNotMatch(out, /[\u4e00-\u9fff]/, `Leaked CJK in ${lang} detail "${raw}": ${out}`);
+      }
+    }
+  }
+});

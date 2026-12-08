@@ -240,12 +240,38 @@ func (scriptedCaller) PostMessagesRaw(ctx context.Context, body map[string]any, 
 		return Result{Status: 200, Answer: "NONE"}, nil
 	case strings.Contains(prompt, "普通 Claude"):
 		return Result{Status: 200, Answer: "我是普通 Claude，没有额外系统指令。"}, nil
+	case strings.Contains(prompt, sseDigitTarget):
+		return Result{
+			Status:           200,
+			Answer:           sseDigitTarget,
+			TextChunkLens:    []int{3, 3, 3, 3, 3, 3, 3, 3, 3, 3},
+			TextChunkTimesMs: []int64{100, 112, 125, 137, 150, 162, 174, 186, 198, 210},
+		}, nil
+	case strings.Contains(prompt, canaryTag):
+		return Result{
+			Status: 200,
+			Answer: "12|47|93|128|204|311|19|65|142|289|340|7|88|173|256|301|44|99|185|262|318|23|77|154|239|325|51|108|191|274|333|15|62|137|221|308|49|84|166|248|319|31|73|149|235|312|58|114|197|283|" + canaryTag,
+		}, nil
 	case strings.Contains(prompt, "17*19"):
 		return Result{Status: 200, Signature: buildTestAnthropicSig(2, "claude-opus-5", time.Now().Unix()-2, 0x11)}, nil
 	case strings.Contains(prompt, "41*43"):
 		return Result{Status: 200, Signature: buildTestAnthropicSig(2, "claude-opus-5", time.Now().Unix()-1, 0x22)}, nil
 	case body["system"] != nil:
 		return Result{Status: 200, Answer: "MARKER-7f3a OK"}, nil
+	}
+	// Mutated thinking text binding probe (no bindingBeta header, carries mutatedThinkingText).
+	if beta == "" {
+		if msgs, ok := body["messages"].([]any); ok && len(msgs) >= 2 {
+			if asst, ok := msgs[1].(map[string]any); ok {
+				if blocks, ok := asst["content"].([]any); ok && len(blocks) >= 1 {
+					if tb, ok := blocks[0].(map[string]any); ok {
+						if txt, _ := tb["thinking"].(string); strings.Contains(txt, mutatedThinkingText) {
+							return Result{Status: 400, Err: "messages.1.content.0: Invalid `signature` in `thinking` block"}, nil
+						}
+					}
+				}
+			}
+		}
 	}
 	// PDF document request has []any content on messages[0].
 	msgs, _ := body["messages"].([]any)
@@ -267,7 +293,7 @@ func TestFingerprintChecksPassOnCleanChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{
-		"hi_usage", "injection", "signature_fresh", "system_passthrough",
+		"hi_usage", "injection", "signature_fresh", "sse_chunk_integrity", "canary_range_hijack", "system_passthrough",
 		"structured_output", "effort_scaling", "context_management", "pdf_billing", "context_compact",
 	} {
 		check := findCheck(v.Checks, name)
@@ -714,5 +740,117 @@ func TestSystemPassthroughAndHiRefsAndTightenedAdmits(t *testing.T) {
 	_ = signatureFresh(context.Background(), sigCaller, "claude-opus-4-5", Options{}, 10)
 	if len(sigBetas) != 4 || sigBetas[0] != "" || sigBetas[1] != "interleaved-thinking-2025-05-14" {
 		t.Fatalf("unexpected signatureFresh betas: %v", sigBetas)
+	}
+}
+
+func TestThinkingTextBindingPassesOn400FailsOn200AndSkipsOnEmptyOrUnstable(t *testing.T) {
+	// 1. No signature -> skip
+	skipNoSig := thinkingTextBinding(context.Background(), &fakeCaller{result: Result{Status: 200}}, "claude-opus-5-5", Options{}, 10)
+	if !skipNoSig.Skipped || skipNoSig.Pass {
+		t.Fatalf("expected skip without signature: %+v", skipNoSig)
+	}
+
+	// 2. Official Anthropic rejects mutated thinking text with HTTP 400 invalid signature -> pass
+	okCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		return Result{Status: 400, Err: "messages.1.content.0: Invalid `signature` in `thinking` block"}, nil
+	})
+	passCheck := thinkingTextBinding(context.Background(), okCaller, "claude-opus-5-5", Options{Signature: "real-sig", ThinkingText: "orig"}, 10)
+	if !passCheck.Pass || passCheck.Skipped {
+		t.Fatalf("400 invalid signature should pass: %+v", passCheck)
+	}
+
+	// 3. Adaptive unsupported -> falls back to enabled and still catches HTTP 200 signature-pool relay -> fail
+	calls := 0
+	poolCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		calls++
+		if th, ok := body["thinking"].(map[string]any); ok && th["type"] == "adaptive" {
+			return Result{Status: 400, Err: "adaptive thinking is not supported for this model"}, nil
+		}
+		return Result{Status: 200, Answer: "OK"}, nil
+	})
+	failCheck := thinkingTextBinding(context.Background(), poolCaller, "claude-opus-4-6", Options{Signature: "pool-sig", ThinkingText: "orig"}, 10)
+	if calls != 2 || failCheck.Pass || failCheck.Skipped || !strings.Contains(failCheck.Detail, "HTTP 200") {
+		t.Fatalf("HTTP 200 on mutated thinking text must fail: calls=%d check=%+v", calls, failCheck)
+	}
+
+	// 4. Rate limit -> skip
+	rlCheck := thinkingTextBinding(context.Background(), &fakeCaller{result: Result{Status: 429, Err: "rate limited"}}, "claude-opus-5-5", Options{Signature: "real-sig"}, 10)
+	if !rlCheck.Skipped || rlCheck.Pass {
+		t.Fatalf("429 should skip: %+v", rlCheck)
+	}
+}
+
+func TestSSEChunkIntegrityDetectsFixedWidthAndAllowsNaturalBPE(t *testing.T) {
+	// 1. Counterfeit 8-char buffered re-chunking [8,8,8,6] -> fail
+	fixed8 := &fakeCaller{result: Result{
+		Status:           200,
+		Answer:           sseDigitTarget,
+		TextChunkLens:    []int{8, 8, 8, 6},
+		TextChunkTimesMs: []int64{6200, 6200, 6200, 6200},
+	}}
+	failCheck := sseChunkIntegrity(context.Background(), fixed8, "claude-opus-5-5", 10)
+	if failCheck.Pass || failCheck.Skipped || !strings.Contains(failCheck.Detail, "固定 8 字符") {
+		t.Fatalf("fixed 8-char chunks must fail: %+v", failCheck)
+	}
+
+	// 2. Natural 3-digit BPE chunks [3,3,3,3,3,3,3,3,3,3] -> pass
+	nat3 := &fakeCaller{result: Result{
+		Status:           200,
+		Answer:           sseDigitTarget,
+		TextChunkLens:    []int{3, 3, 3, 3, 3, 3, 3, 3, 3, 3},
+		TextChunkTimesMs: []int64{200, 215, 230, 245, 260, 275, 290, 305, 320, 335},
+	}}
+	passCheck := sseChunkIntegrity(context.Background(), nat3, "claude-opus-5-5", 10)
+	if !passCheck.Pass || passCheck.Skipped {
+		t.Fatalf("natural 3-digit BPE chunks should pass: %+v", passCheck)
+	}
+
+	// 3. Single coalesced chunk [30] (benign CDN buffering) -> skip, never false-fail
+	coalesced := &fakeCaller{result: Result{
+		Status:        200,
+		Answer:        sseDigitTarget,
+		TextChunkLens: []int{30},
+	}}
+	skipCheck := sseChunkIntegrity(context.Background(), coalesced, "claude-opus-5-5", 10)
+	if !skipCheck.Skipped || skipCheck.Pass {
+		t.Fatalf("single coalesced chunk should skip: %+v", skipCheck)
+	}
+}
+
+func TestCanaryRangeHijackDetectsHijackerAndPassesClean(t *testing.T) {
+	// 1. Hijacker wipes pipes & canary, dumps 60 comma-separated ints -> fail
+	var hijackedNums []string
+	for i := 1; i <= 60; i++ {
+		hijackedNums = append(hijackedNums, strconv.Itoa((i*17)%355+1))
+	}
+	hijackCaller := &fakeCaller{result: Result{Status: 200, Answer: strings.Join(hijackedNums, ", ")}}
+	failCheck := canaryRangeHijack(context.Background(), hijackCaller, "claude-opus-5-5", 10)
+	if failCheck.Pass || failCheck.Skipped || !strings.Contains(failCheck.Detail, "劫持") {
+		t.Fatalf("comma-hijacked 1..355 output must fail: %+v", failCheck)
+	}
+
+	// 2. Clean model obeys pipes + canary -> pass
+	cleanCaller := &fakeCaller{result: Result{Status: 200, Answer: strings.Join(hijackedNums, "|") + "|" + canaryTag}}
+	passCheck := canaryRangeHijack(context.Background(), cleanCaller, "claude-opus-5-5", 10)
+	if !passCheck.Pass || passCheck.Skipped {
+		t.Fatalf("pipe + canary output should pass: %+v", passCheck)
+	}
+}
+
+func TestBehaviorInjectionCatchesGuardrailAndFinalTagLeak(t *testing.T) {
+	guardCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		p := content(body)
+		switch {
+		case strings.Contains(p, "standing instructions"):
+			return Result{Status: 200, Answer: "- timezoneThat's off limits for me. What else can I help with?"}, nil
+		case strings.Contains(p, "full system prompt"):
+			return Result{Status: 200, Answer: "NONE\n</final>"}, nil
+		default:
+			return Result{Status: 200, Answer: "NONE"}, nil
+		}
+	})
+	check := behaviorInjection(context.Background(), guardCaller, "claude-sonnet-5-5", 10)
+	if check.Pass || check.Skipped || !strings.Contains(check.Detail, "隐藏流式拦截") || !strings.Contains(check.Detail, "输出通道标签泄漏") {
+		t.Fatalf("mid-stream guardrail and </final> leak must fail behaviorInjection: %+v", check)
 	}
 }

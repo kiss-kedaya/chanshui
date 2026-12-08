@@ -119,6 +119,10 @@ test("AuditHero renders all 6 numbered probe points", () => {
   assert.match(html, /今日已检测/);
   assert.match(html, /累计已检测/);
   assert.match(html, /含 API/);
+  assert.match(html, /class="hero-changelog"/);
+  assert.match(html, /class="hero-timeline"/);
+  assert.match(html, /更新日志/);
+  assert.match(html, /v0\.1\.103/);
 });
 
 test("AuditHero renders site-wide today and total audit counts including API breakdown", () => {
@@ -158,7 +162,13 @@ test("DetectPage wraps 高级设置, decouples Hint from label, and keeps 缓存
   assert.match(html, /高级设置/);
   assert.match(html, /仅测识图与推理/);
   assert.match(html, /缓存读写/);
+  assert.match(html, /Claude 深度体检/);
+  assert.match(html, /class="opt-new-badge"/);
   assert.match(html, /多轮对话/);
+  assert.match(
+    html,
+    /<label class="opt-chip-toggle">[\s\S]*?Claude 深度体检<\/span>[\s\S]*?NEW<\/span><\/span><\/label><span class="hint"/,
+  );
   assert.match(
     html,
     /<label class="opt-chip-toggle">[\s\S]*?仅测识图与推理<\/span><\/label><span class="hint"/,
@@ -228,6 +238,7 @@ test("M2 i18n keys resolve across all 6 locales with zero duplicates", () => {
   const m2Files = [
     "app/page.tsx",
     "components/AuditHero.tsx",
+    "components/DeepCheckBanner.tsx",
     "components/ModelPicker.tsx",
     "components/Select.tsx",
     "components/ErrorFold.tsx",
@@ -243,4 +254,21 @@ test("M2 i18n keys resolve across all 6 locales with zero duplicates", () => {
   for (const label of ["模型指纹", "隐藏注入", "签名验真", "推理表现", "识图能力", "反作弊拦截"]) {
     assert.ok(seen.has(label), `Missing AuditHero point key: ${label}`);
   }
+});
+
+test("DeepCheckBanner renders desktop floating notice with NEW badge, CTA, and dismiss button", () => {
+  const DeepCheckBanner = loadComponent("components/DeepCheckBanner.tsx", {
+    "next/navigation": {
+      usePathname: () => "/",
+      useRouter: () => ({ push: () => {} }),
+    },
+  }).default;
+
+  const html = renderToStaticMarkup(React.createElement(DeepCheckBanner));
+  assert.match(html, /class="deep-banner-wrap"/);
+  assert.match(html, /class="deep-banner-badge"/);
+  assert.match(html, />NEW</);
+  assert.match(html, /Claude 深度体检已更新深入检测机制/);
+  assert.match(html, /立即体验/);
+  assert.match(html, /aria-label="关闭提示"/);
 });

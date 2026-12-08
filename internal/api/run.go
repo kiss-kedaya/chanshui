@@ -144,6 +144,8 @@ func (a deepAdapter) PostMessagesRaw(ctx context.Context, body map[string]any, b
 		HasCompaction:           raw.HasCompaction,
 		AppliedEdits:            raw.AppliedEdits,
 		ClearedInputTokens:      raw.ClearedInputTokens,
+		TextChunkLens:           raw.TextChunkLens,
+		TextChunkTimesMs:        raw.TextChunkTimesMs,
 	}, nil
 }
 

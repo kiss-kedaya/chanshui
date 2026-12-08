@@ -1,0 +1,243 @@
+"use client";
+import { useEffect, useState } from "react";
+import { getReleases, ReleaseItem } from "@/lib/api";
+
+const REFRESH_MS = 5 * 60 * 1000;
+
+export const FALLBACK_RELEASES: ReleaseItem[] = [
+  {
+    tag: "v0.1.103",
+    title: "掺水？ v0.1.103",
+    published_at: "2026-12-08T14:30:00Z",
+    date: "2026-12-08",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.103",
+    items: [
+      "Claude 深度体检升级：新增思维链正文篡改绑定、纯数字流式分片真实性、1..355 语义劫持探测与隐藏流式拦截检测",
+      "首页新增实时更新日志时间轴、Claude 深度体检 NEW 引导徽标及桌面端顶部悬浮更新提示",
+    ],
+  },
+  {
+    tag: "v0.1.102",
+    title: "掺水？ v0.1.102",
+    published_at: "2026-12-07T22:20:03Z",
+    date: "2026-12-07",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.102",
+    items: [
+      "Claude 检测对齐官方文档：修正缓存首写、思考绑定、结构化输出与上下文压缩等 20+ 项口径误差",
+      "修复 API Key 输入框在 Edge/Safari 下出现双小眼睛图标的问题（Issue #6）",
+    ],
+  },
+  {
+    tag: "v0.1.101",
+    title: "掺水？ v0.1.101",
+    published_at: "2026-12-07T17:10:45Z",
+    date: "2026-12-07",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.101",
+    items: [
+      "全站 SEO / GEO 优化：重构各页面标题、描述与结构化数据，方便直接搜索「中转站检测」「掺水检测站」",
+    ],
+  },
+  {
+    tag: "v0.1.100",
+    title: "掺水？ v0.1.100",
+    published_at: "2026-12-06T21:46:15Z",
+    date: "2026-12-06",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.100",
+    items: [
+      "Claude 规则校准：Haiku 5.5 缓存首写门槛修正为 512，优化 effort 实效校验、官方文档链接与 max_tokens=0 判定",
+    ],
+  },
+  {
+    tag: "v0.1.99",
+    title: "掺水？ v0.1.99",
+    published_at: "2026-12-04T04:46:58Z",
+    date: "2026-12-04",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.99",
+    items: [
+      "新增 Kimi KVV 校验：接入官方 Kimi-Vendor-Verifier 合约套件，自动检测参数边界、工具名、正则保真与 Prompt Token 基准",
+    ],
+  },
+  {
+    tag: "v0.1.98",
+    title: "掺水？ v0.1.98",
+    published_at: "2026-12-03T18:00:10Z",
+    date: "2026-12-03",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.98",
+    items: [
+      "现签 / 复签升级：改为解码签名 protobuf 内嵌时间戳（ch.f21）核验 5 分钟时效，精准抓出历史旧签池复用",
+    ],
+  },
+  {
+    tag: "v0.1.96",
+    title: "掺水？ v0.1.96",
+    published_at: "2026-12-02T20:02:15Z",
+    date: "2026-12-02",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.96",
+    items: [
+      "新增 DeepSeek 原厂鉴定：自动验证 Logprobs、官方缓存字段、工具 ID 规范与非法参数严格性，鉴别原厂 Key",
+    ],
+  },
+];
+
+export function parseReleases(raw: unknown): ReleaseItem[] | null {
+  if (!raw || typeof raw !== "object") return null;
+  const list = (raw as { releases?: unknown }).releases;
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const out: ReleaseItem[] = [];
+  for (const row of list) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Record<string, unknown>;
+    const tag = typeof r.tag === "string" ? r.tag.trim() : "";
+    const items = Array.isArray(r.items)
+      ? r.items.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      : [];
+    if (!tag || items.length === 0) continue;
+    out.push({
+      tag,
+      title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : tag,
+      published_at: typeof r.published_at === "string" ? r.published_at : "",
+      date: typeof r.date === "string" ? r.date : "",
+      url:
+        typeof r.url === "string" && r.url.startsWith("https://")
+          ? r.url
+          : `https://github.com/kiss-kedaya/chanshui/releases/tag/${encodeURIComponent(tag)}`,
+      items,
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
+export function formatShortReleaseDate(date: string): string {
+  const m = date.match(/^\d{4}-(\d{2}-\d{2})$/);
+  return m ? m[1] : date;
+}
+
+const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.103": [
+    "Claude deep audit upgraded: thinking-text binding, SSE chunk integrity, 1..355 hijack & hidden guardrail checks",
+    "Added live release timeline in hero, NEW badge on Claude deep audit & desktop top update notice",
+  ],
+  "v0.1.102": [
+    "Aligned 20+ Claude checks with official Anthropic docs (cache threshold, thinking binding, structured output & compact)",
+    "Fixed duplicate password eye icon in Edge/Safari (Issue #6)",
+  ],
+  "v0.1.101": [
+    "Site-wide SEO/GEO overhaul with per-route metadata, structured data & sitemap",
+  ],
+  "v0.1.100": [
+    "Calibrated Haiku 5.5 cache threshold (512), effort scaling, official docs URL & max_tokens=0 rules",
+  ],
+  "v0.1.99": [
+    "Added Kimi KVV (Kimi-Vendor-Verifier) contract suite for Kimi/Moonshot channels",
+  ],
+  "v0.1.98": [
+    "Signature freshness now decodes protobuf ch.f21 timestamp (5-min window) to catch stale replay pools",
+  ],
+  "v0.1.97": [
+    "Added live site-wide today & total audit counters (web + public API)",
+  ],
+  "v0.1.96": [
+    "Added DeepSeek official API Key verification (logprobs, cache tokens, tool IDs & strictness)",
+  ],
+  "v0.1.95": [
+    "Fixed massive billed Claude prefix injections being misclassified as zero injection",
+  ],
+  "v0.1.94": [
+    "Added pre-submit token usage estimator and measured token breakdown on reports",
+  ],
+  "v0.1.93": [
+    "Added Token Inflation audit across 3 multi-turn ranges",
+    "Expanded Claude strictness to 17 checks and deep audit to 10 checks",
+  ],
+  "v0.1.92": [
+    "Added fast Vision & Reasoning-only mode (10 questions)",
+  ],
+  "v0.1.91": [
+    "Reused reasoning-question thinking traces & signatures to cut audit latency",
+  ],
+  "v0.1.90": [
+    "Added Russian UI (6 locales total) and live per-question reasoning progress",
+  ],
+  "v0.1.89": [
+    "Fixed homepage model dropdown stacking overlap",
+  ],
+  "v0.1.88": [
+    "Upgraded reasoning benchmark to anti-memorization encoded questions & Mono Light default theme",
+  ],
+  "v0.1.87": [
+    "Launched anti-cheat zero-score enforcement against forged signatures & static numeric pools",
+  ],
+};
+
+export function localizeReleaseItems(rel: ReleaseItem, lang: string): string[] {
+  if (lang !== "zh" && lang !== "zh-Hant") {
+    const en = EN_RELEASE_SUMMARIES[rel.tag];
+    if (en && en.length > 0) return en;
+  }
+  return rel.items;
+}
+
+let cachedReleases: ReleaseItem[] = FALLBACK_RELEASES;
+let lastFetchedAt = 0;
+let inFlight: Promise<void> | null = null;
+const listeners = new Set<(items: ReleaseItem[]) => void>();
+
+function emit(next: ReleaseItem[]) {
+  cachedReleases = next;
+  listeners.forEach((fn) => fn(next));
+}
+
+function sameReleases(a: ReleaseItem[], b: ReleaseItem[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].tag !== b[i].tag || a[i].items.join("|") !== b[i].items.join("|")) return false;
+  }
+  return true;
+}
+
+function refreshReleases(force = false) {
+  if (typeof window === "undefined") return;
+  if (document.visibilityState === "hidden" || navigator.onLine === false) return;
+  if (inFlight) return;
+  if (!force && lastFetchedAt > 0 && Date.now() - lastFetchedAt < REFRESH_MS) return;
+  lastFetchedAt = Date.now();
+  inFlight = getReleases()
+    .then((raw) => {
+      const parsed = parseReleases(raw);
+      if (!parsed) return;
+      if (!sameReleases(cachedReleases, parsed)) {
+        emit(parsed);
+      }
+    })
+    .catch(() => {
+      // Keep fallback or last live releases silently on transient errors.
+    })
+    .finally(() => {
+      inFlight = null;
+    });
+}
+
+export function useReleases(initial?: ReleaseItem[]): ReleaseItem[] {
+  const [items, setItems] = useState<ReleaseItem[]>(() =>
+    initial && initial.length > 0 ? initial : cachedReleases,
+  );
+
+  useEffect(() => {
+    if (initial && initial.length > 0) return;
+    listeners.add(setItems);
+    setItems(cachedReleases);
+    refreshReleases(false);
+    const onFocus = () => refreshReleases(false);
+    const timer = window.setInterval(onFocus, REFRESH_MS);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onFocus);
+    return () => {
+      listeners.delete(setItems);
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onFocus);
+    };
+  }, [initial]);
+
+  return items;
+}

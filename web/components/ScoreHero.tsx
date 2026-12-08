@@ -290,7 +290,7 @@ export default function ScoreHero({
             </span>
           ))}
           {!verdict.claude_deep && (
-            <p className="sh-hint">{tr("勾选「Claude 深度体检」可得到现签、0 注入、ccmax 结论。")}</p>
+            <p className="sh-hint">{tr("勾选「Claude 深度体检」可得到现签、0 注入、ccmax、正文绑定与反劫持结论。")}</p>
           )}
         </div>
       )}

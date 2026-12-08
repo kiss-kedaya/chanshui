@@ -40,6 +40,7 @@ export default function DetectPage() {
   const [cacheOn, setCacheOn] = useState(false);
   const [conversationOn, setConversationOn] = useState(false);
   const [claudeDeep, setClaudeDeep] = useState(false);
+  const [deepSpotlight, setDeepSpotlight] = useState(false);
   const [forceCache, setForceCache] = useState(false);
   const [iqVisionOnly, setIqVisionOnly] = useState(false);
   const [prompt, setPrompt] = useState("");
@@ -50,6 +51,8 @@ export default function DetectPage() {
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState("");
   const alive = useRef(true);
+  const claudeDeepChipRef = useRef<HTMLDivElement | null>(null);
+  const spotlightTimer = useRef<number | null>(null);
   useEffect(() => {
     alive.current = true;
     const statsAbort = typeof AbortController === "function" ? new AbortController() : null;
@@ -100,9 +103,37 @@ export default function DetectPage() {
         if (alive.current && saved) setKey(saved);
       })
       .catch(() => {});
+
+    const activateClaudeDeep = () => {
+      setModel((cur) => (modelFamily(cur) === "claude" ? cur : "claude-sonnet-5-5"));
+      setIqVisionOnly(false);
+      setClaudeDeep(true);
+      setDeepSpotlight(true);
+      if (spotlightTimer.current) window.clearTimeout(spotlightTimer.current);
+      spotlightTimer.current = window.setTimeout(() => {
+        if (alive.current) setDeepSpotlight(false);
+      }, 1900);
+      window.requestAnimationFrame(() => {
+        claudeDeepChipRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    };
+
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      if (qs.get("try") === "claude-deep") {
+        activateClaudeDeep();
+        qs.delete("try");
+        const cleanUrl = window.location.pathname + (qs.toString() ? "?" + qs.toString() : "");
+        window.history.replaceState(null, "", cleanUrl);
+      }
+    } catch {}
+
+    window.addEventListener("chanshui:activate-claude-deep", activateClaudeDeep);
     return () => {
       alive.current = false;
       statsAbort?.abort();
+      window.removeEventListener("chanshui:activate-claude-deep", activateClaudeDeep);
+      if (spotlightTimer.current) window.clearTimeout(spotlightTimer.current);
     };
   }, []);
   const settings = () => ({
@@ -472,25 +503,45 @@ export default function DetectPage() {
                   <small className="opt-cost opt-locked-note">{tr("多轮已含")}</small>
                 )}
               </div>
-              {modelFamily(model) === "claude" && (
+              {(!model.trim() || modelFamily(model) === "claude") && (
                 <div
-                  className={"opt-chip is-pill" + (claudeDeep ? " is-on" : "")}
-                  title={tr("可选。跑渠道指纹 + 高级能力与 beta 专项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩），大约多花 5 万输入 token。")}
+                  ref={claudeDeepChipRef}
+                  className={
+                    "opt-chip is-pill is-featured" +
+                    (claudeDeep && isClaudeModel ? " is-on" : "") +
+                    (deepSpotlight ? " is-spotlight" : "")
+                  }
+                  title={
+                    isClaudeModel
+                      ? tr("可选。跑渠道指纹、反伪造深入检测（思维链正文绑定、流式分片真实性、1..355 劫持探测、隐藏拦截检测）及高级能力与 beta 专项，大约多花 5 万输入 token。")
+                      : tr("点击切换为 Claude 模型并开启深度体检")
+                  }
                 >
                   <label className="opt-chip-toggle">
                     <input
                       type="checkbox"
-                      checked={claudeDeep}
+                      checked={isClaudeModel ? claudeDeep : false}
                       disabled={busy}
                       onChange={(e) => {
                         const next = e.target.checked;
+                        if (next && !isClaudeModel) {
+                          setModel("claude-sonnet-5-5");
+                        }
                         setClaudeDeep(next);
                         if (next) setIqVisionOnly(false);
                       }}
                     />
                     <span>{tr("Claude 深度体检")}</span>
-                    <small className="opt-cost">{tr("≈5 万 token")}</small>
+                    <span className="opt-new-badge" aria-label="NEW">
+                      <Icon name="spark" width="10" height="10" />
+                      <span>NEW</span>
+                    </span>
                   </label>
+                  <Hint
+                    label={tr("Claude 深度体检说明")}
+                    text={tr("可选。跑渠道指纹、反伪造深入检测（思维链正文绑定、流式分片真实性、1..355 劫持探测、隐藏拦截检测）及高级能力与 beta 专项，大约多花 5 万输入 token。")}
+                  />
+                  <small className="opt-cost">{tr("≈5 万 token")}</small>
                 </div>
               )}
               {modelFamily(model) === "claude" && (

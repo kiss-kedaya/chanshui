@@ -28,6 +28,7 @@ type Options struct {
 	AllowPrivate bool
 	SkipRecover  bool
 	HTTP         *http.Client
+	ReleasesURL  string
 	Workers      int
 	QueueSize    int
 	MaxRequests  int
@@ -35,6 +36,8 @@ type Options struct {
 type Server struct {
 	bankMu         sync.RWMutex
 	bankWriteMu    sync.Mutex
+	releasesMu     sync.Mutex
+	releasesCache  releasesCacheState
 	feedbackMu     sync.Mutex
 	feedbackLimits map[string]feedbackWindow
 	adminRefsMu    sync.Mutex
@@ -218,6 +221,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	m.HandleFunc("GET /api/bank/stats", s.stats)
 	m.HandleFunc("GET /api/stats", s.siteStats)
+	m.HandleFunc("GET /api/releases", s.releases)
 	m.HandleFunc("POST /api/detect", s.start)
 	m.HandleFunc("GET /api/v1", s.publicIndex)
 	m.HandleFunc("GET /api/v1/openapi.json", s.publicOpenAPI)

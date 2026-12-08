@@ -399,6 +399,66 @@ export function translateError(text: string, tr: Translator): string {
     return tr("符合官方 32 位 hex 格式（{fp}，该型号暂无静态快照）", { fp: dsFpHex[1] });
   }
 
+  // Claude deep anti-spoofing detail templates
+  const bindOther400 = trimmed.match(/^HTTP 400 非签名绑定报错，按不定处理：([\s\S]+)$/);
+  if (bindOther400) {
+    return tr("HTTP 400 非签名绑定报错，按不定处理：{detail}", { detail: bindOther400[1] });
+  }
+
+  const sseSingle = trimmed.match(/^流式正文合并为单块（(\d+) 字符），无法判定分片边界$/);
+  if (sseSingle) {
+    return tr("流式正文合并为单块（{n} 字符），无法判定分片边界", { n: sseSingle[1] });
+  }
+
+  const sseFixedITL = trimmed.match(/^纯数字流式呈固定 (\d+) 字符等宽切片（([^，]+)，ITL p50=(\d+)ms），疑似缓冲后伪造流式重切$/);
+  if (sseFixedITL) {
+    return tr("纯数字流式呈固定 {w} 字符等宽切片（{pattern}，ITL p50={itl}ms），疑似缓冲后伪造流式重切", {
+      w: sseFixedITL[1],
+      pattern: sseFixedITL[2],
+      itl: sseFixedITL[3],
+    });
+  }
+
+  const sseFixed = trimmed.match(/^纯数字流式呈固定 (\d+) 字符等宽切片（([^）]+)），疑似缓冲后伪造流式重切$/);
+  if (sseFixed) {
+    return tr("纯数字流式呈固定 {w} 字符等宽切片（{pattern}），疑似缓冲后伪造流式重切", {
+      w: sseFixed[1],
+      pattern: sseFixed[2],
+    });
+  }
+
+  const sseOk = trimmed.match(/^纯数字流式分片符合自然词元宽度（(\d+) 块，块长 ([^）]+)）$/);
+  if (sseOk) {
+    return tr("纯数字流式分片符合自然词元宽度（{n} 块，块长 {pattern}）", {
+      n: sseOk[1],
+      pattern: sseOk[2],
+    });
+  }
+
+  const hijackFail = trimmed.match(/^要求 \| 分隔与金丝雀标记却返回 (\d+) 个逗号分隔整数（\|=0，标记丢失），疑似命中 1\.\.355 文本流劫持器$/);
+  if (hijackFail) {
+    return tr("要求 | 分隔与金丝雀标记却返回 {n} 个逗号分隔整数（|=0，标记丢失），疑似命中 1..355 文本流劫持器", {
+      n: hijackFail[1],
+    });
+  }
+
+  const hijackPass = trimmed.match(/^遵守 \| 分隔与金丝雀标记（(\d+) 个整数，\|=(\d+)），未触发 1\.\.355 劫持$/);
+  if (hijackPass) {
+    return tr("遵守 | 分隔与金丝雀标记（{n} 个整数，|={pipes}），未触发 1..355 劫持", {
+      n: hijackPass[1],
+      pipes: hijackPass[2],
+    });
+  }
+
+  const hijackSkip = trimmed.match(/^返回格式未构成有效样本（整数 (\d+)，\|=(\d+)，逗号 (\d+)），按不定处理$/);
+  if (hijackSkip) {
+    return tr("返回格式未构成有效样本（整数 {n}，|={pipes}，逗号 {commas}），按不定处理", {
+      n: hijackSkip[1],
+      pipes: hijackSkip[2],
+      commas: hijackSkip[3],
+    });
+  }
+
   if (trimmed.includes("；") && !trimmed.includes("\n")) {
     const parts = trimmed.split("；");
     const mapped = parts.map((p) => translateError(p, tr));
