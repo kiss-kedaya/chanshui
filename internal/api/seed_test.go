@@ -152,7 +152,7 @@ func TestRunReusesQ6Q7WithoutExtraThinkingPrompt(t *testing.T) {
 			}
 			_ = json.Unmarshal(payload.Messages[1].Content, &blocks)
 			if len(blocks) > 0 && blocks[0].Type == "thinking" {
-				if strings.HasPrefix(blocks[0].Signature, "chanshui-invalid-random-sig") {
+				if strings.HasPrefix(blocks[0].Signature, "inv_sig_") {
 					w.WriteHeader(http.StatusBadRequest)
 					_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid signature in thinking block"}}`))
 					return

@@ -13,7 +13,10 @@ import (
 	"unicode/utf8"
 )
 
-const DefaultUA = "claude-cli/2.1.284 (external, claude-desktop-3p, agent-sdk/0.3.284)"
+const (
+	DefaultUA           = "claude-cli/2.1.284 (external, claude-desktop-3p, agent-sdk/0.3.284)"
+	DefaultCompatibleUA = "openai-go/1.0"
+)
 
 type ThinkingConfig struct {
 	Type         string `json:"type"`
@@ -223,6 +226,13 @@ func (c *Client) ua() string {
 		return c.UA
 	}
 	return DefaultUA
+}
+
+func (c *Client) compatibleUA() string {
+	if c.UA != "" {
+		return c.UA
+	}
+	return DefaultCompatibleUA
 }
 
 func (c *Client) http() *http.Client {

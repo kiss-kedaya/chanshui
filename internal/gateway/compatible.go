@@ -101,7 +101,7 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Key)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", c.ua())
+	req.Header.Set("User-Agent", c.compatibleUA())
 	start := time.Now()
 	resp, err := c.http().Do(req)
 	if err != nil {

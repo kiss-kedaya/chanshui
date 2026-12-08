@@ -351,12 +351,14 @@ export function effectiveClaudeDeepChecks(v: DetectVerdict) {
 const SIGNATURE_ODD = ["伪造", "空信封", "半成品", "未识别", "历史"];
 const SOFT_DEEP_CHECKS = [
   "thinking_binding",
+  "thinking_text_binding",
+  "sse_chunk_integrity",
   "context_compact",
   "context_management",
   "structured_output",
   "effort_scaling",
   "pdf_billing",
-]; // beta/advanced capabilities: unsupported is note rather than dilution
+]; // beta/advanced & Tier-A channel characteristics: note rather than model-swap dilution
 
 export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVerdict | null {
   const total = v.total;
@@ -422,8 +424,15 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
     }
   }
 
+  const acCodes = new Set((ac?.signals ?? []).map((s) => s.code));
+  const deepCheckToACCode: Record<string, string> = {
+    canary_range_hijack: "claude_deep_range_hijack",
+    tool_range_hijack: "claude_deep_tool_hijack",
+  };
   for (const c of effectiveClaudeDeepChecks(v)) {
     if (c.skipped || c.pass) continue;
+    const mappedCode = deepCheckToACCode[c.name];
+    if (mappedCode && acCodes.has(mappedCode)) continue;
     add(SOFT_DEEP_CHECKS.includes(c.name) ? "note" : "warn", "{title}：{detail}", {
       title: c.title || c.name,
       detail: clip(c.detail || "", 60),

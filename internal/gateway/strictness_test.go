@@ -40,7 +40,7 @@ func TestProbeStrictnessStrictUpstream(t *testing.T) {
 			} `json:"messages"`
 		}
 		json.Unmarshal([]byte(body), &parsed)
-		if strings.Contains(body, "chanshui-invalid-random-sig") {
+		if strings.Contains(body, "inv_sig_9f8e7d6c5b4a3210e8d7c6b5a4") {
 			w.WriteHeader(400)
 			fmt.Fprint(w, "messages.1.content.0: Invalid `signature` in `thinking` block")
 			return
@@ -82,7 +82,7 @@ func TestProbeStrictnessStrictUpstream(t *testing.T) {
 			return
 		}
 		w.WriteHeader(200)
-		fmt.Fprint(w, `{"id":"msg_01ChanshuiTest","type":"message","role":"assistant","content":[{"type":"text","text":"NONE"}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":4}}`)
+		fmt.Fprint(w, `{"id":"msg_01StrictProbeOk","type":"message","role":"assistant","content":[{"type":"text","text":"NONE"}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":4}}`)
 	}))
 	defer up.Close()
 	client := Client{BaseURL: up.URL, Key: "k"}

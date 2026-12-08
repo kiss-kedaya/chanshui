@@ -458,7 +458,7 @@ func (c *Client) randomThinkingSig(ctx context.Context, model string, timeoutSec
 	msgs := []any{
 		map[string]any{"role": "user", "content": "What is 2+2?"},
 		map[string]any{"role": "assistant", "content": []any{
-			map[string]any{"type": "thinking", "thinking": "2 plus 2 equals 4.", "signature": "chanshui-invalid-random-sig-9f8e7d6c5b4a3210"},
+			map[string]any{"type": "thinking", "thinking": "2 plus 2 equals 4.", "signature": "inv_sig_9f8e7d6c5b4a3210e8d7c6b5a4"},
 			map[string]any{"type": "text", "text": "4"},
 		}},
 		map[string]any{"role": "user", "content": "Reply OK"},
@@ -790,7 +790,6 @@ func (c *Client) strictPostPath(ctx context.Context, path string, body map[strin
 	}
 	if c.Key != "" {
 		req.Header.Set("x-api-key", c.Key)
-		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
 	req.Header.Set("anthropic-version", "2023-06-01")
 	req.Header.Set("content-type", "application/json")

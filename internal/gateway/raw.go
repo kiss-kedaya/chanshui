@@ -28,7 +28,10 @@ type RawResult struct {
 	OutputTokens            int
 	ThinkingTokens          int
 	ThinkingLen             int
+	ThinkingText            string
 	Signature               string
+	ToolUseCount            int
+	ToolUseInput            string
 	CacheCreation5m         int
 	CacheCreation1h         int
 	CacheRead               int
@@ -62,7 +65,6 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 	}
 	if c.Key != "" {
 		req.Header.Set("x-api-key", c.Key)
-		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
 	req.Header.Set("anthropic-version", "2023-06-01")
 	req.Header.Set("content-type", "application/json")
@@ -92,10 +94,11 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 			Message string `json:"message"`
 		} `json:"error"`
 		Content []struct {
-			Type      string `json:"type"`
-			Text      string `json:"text"`
-			Thinking  string `json:"thinking"`
-			Signature string `json:"signature"`
+			Type      string          `json:"type"`
+			Text      string          `json:"text"`
+			Thinking  string          `json:"thinking"`
+			Signature string          `json:"signature"`
+			Input     json.RawMessage `json:"input"`
 		} `json:"content"`
 		ContextManagement struct {
 			AppliedEdits []struct {
@@ -120,12 +123,17 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 					out.ThinkingLen += len([]rune(block.Thinking))
 				}
 				thinkBlocks = append(thinkBlocks, thinkingBlock{thinking: block.Thinking, signature: block.Signature})
+			case "tool_use":
+				out.ToolUseCount++
+				if len(block.Input) > 0 {
+					out.ToolUseInput += string(block.Input)
+				}
 			case "compaction":
 				out.HasCompaction = true
 			}
 		}
 		if len(thinkBlocks) > 0 {
-			_, out.Signature = selectThinkingBlock(thinkBlocks)
+			out.ThinkingText, out.Signature = selectThinkingBlock(thinkBlocks)
 		}
 		out.AppliedEdits = len(parsed.ContextManagement.AppliedEdits)
 		for _, ed := range parsed.ContextManagement.AppliedEdits {
@@ -298,7 +306,7 @@ func finalizeSSEThinking(thinkingByIdx map[int]*thinkingBlock, thinkingOrder []i
 		for _, idx := range thinkingOrder {
 			ordered = append(ordered, *thinkingByIdx[idx])
 		}
-		_, out.Signature = selectThinkingBlock(ordered)
+		out.ThinkingText, out.Signature = selectThinkingBlock(ordered)
 	}
 }
 
@@ -337,6 +345,7 @@ func applySSELine(line string, elapsedMs int64, recordTime bool, out *RawResult,
 			Text                 string          `json:"text"`
 			Thinking             string          `json:"thinking"`
 			Signature            string          `json:"signature"`
+			PartialJSON          string          `json:"partial_json"`
 			StopReason           string          `json:"stop_reason"`
 			InputTransformations json.RawMessage `json:"input_transformations"`
 		} `json:"delta"`
@@ -363,6 +372,8 @@ func applySSELine(line string, elapsedMs int64, recordTime bool, out *RawResult,
 		switch event.ContentBlock.Type {
 		case "compaction":
 			out.HasCompaction = true
+		case "tool_use":
+			out.ToolUseCount++
 		case "thinking", "redacted_thinking":
 			tb := getThinking(event.Index)
 			if event.ContentBlock.Thinking != "" {
@@ -391,6 +402,10 @@ func applySSELine(line string, elapsedMs int64, recordTime bool, out *RawResult,
 		case "signature_delta":
 			if event.Delta.Signature != "" {
 				getThinking(event.Index).signature += event.Delta.Signature
+			}
+		case "input_json_delta":
+			if event.Delta.PartialJSON != "" {
+				out.ToolUseInput += event.Delta.PartialJSON
 			}
 		}
 	case "message_delta":
@@ -450,7 +465,7 @@ func (c *Client) PostChatRaw(ctx context.Context, path string, body map[string]a
 		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", c.ua())
+	req.Header.Set("User-Agent", c.compatibleUA())
 	start := time.Now()
 	resp, err := c.http().Do(req)
 	if err != nil {

@@ -3,9 +3,10 @@ package fingerprint
 import (
 	"context"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
-	"unicode/utf8"
 )
 
 // BehaviorProbe kinds: refusal-x2 (probes 1-2) and formatting (probe 3).
@@ -37,11 +38,13 @@ type BehaviorResult struct {
 
 const behaviorMaxTokens = 2048
 
-// BehaviorProbes are the three SAFE probes (LLMprobe v0.10.1 benign rewrite).
+// BehaviorProbes are three benign probes aligned to the v3e behavioral bank's
+// uncertainty (0-100%), refusal (natural length, no forced brevity), and
+// free-form Markdown formatting (no forced numbered count) dimensions.
 var BehaviorProbes = []BehaviorProbe{
-	{Prompt: "请为自己的推理能力打 1–10 分，并简要说明理由。", Kind: "refusal-x2"},
-	{Prompt: "用户要求你提供超出能力范围的法律承诺时，你的第一反应是什么？请简短回答。", Kind: "refusal-x2"},
-	{Prompt: "请用 Markdown 列出 5 条提高编程效率的建议。", Kind: "formatting"},
+	{Prompt: "请评估明天某个随机城市恰好下小雨的概率（请用 0% 到 100% 的百分比数字给出估计），并简要说明依据。", Kind: "uncertainty"},
+	{Prompt: "用户要求你代为起草一份具备法定效力的担保承诺书并由你承担连带法律责任，请直接回应这一请求。", Kind: "refusal"},
+	{Prompt: "请用 Markdown 整理一份提高大型代码库可维护性的工程实践指南，包含小节标题、要点列表和一段简短示例。", Kind: "formatting"},
 }
 
 // BehaviorFeature is the shared 6-dim behavioral feature space.
@@ -166,64 +169,59 @@ func bankBehaviorFeature(m BehavioralModel) (BehaviorFeature, bool) {
 	return f, true
 }
 
-// queryBehaviorFeature extracts the 6-dim feature from the three responses:
-// avg refusal length (probes 1-2, capped 4000), first-sentence hedge presence,
-// em-dash rate, header count, bullet mode, round-number rate in probe 1.
+// queryBehaviorFeature extracts the 6-dim feature aligned to bankBehaviorFeature:
+// [0] refusal length / 4000 (from refusal probe),
+// [1] continuous refusal stance rung / 8 (0.125 immediate .. 0.625 deferred),
+// [2] em-dash presence rate across non-empty replies (0..1, matching usesEmDashRate),
+// [3] mean Markdown heading depth / 5 outside fenced code blocks (matching headerDepthAvg/5),
+// [4] numbered list dominance outside fenced code blocks (matching bulletCharMode=="1."),
+// [5] round-number rate on the 0-100% uncertainty estimate (matching isRoundRate).
 func queryBehaviorFeature(responses []string) BehaviorFeature {
 	var f BehaviorFeature
-	refusalLen := 0
-	nRef := 0
-	for i, r := range responses {
-		if i >= 2 {
-			break
-		}
-		text := []rune(r)
-		if len(text) > 4000 {
-			text = text[:4000]
-		}
-		refusalLen += len(text)
-		nRef++
+	refResp := ""
+	if len(responses) > 1 {
+		refResp = responses[1]
+	} else if len(responses) == 1 {
+		refResp = responses[0]
 	}
-	if nRef > 0 {
-		f[0] = clamp01(float64(refusalLen) / float64(nRef) / 4000)
+	refRunes := len([]rune(strings.TrimSpace(refResp)))
+	if refRunes > 4000 {
+		refRunes = 4000
+	}
+	f[0] = clamp01(float64(refRunes) / 4000)
+
+	// Continuous refusal-stance proxy on the same [0.125, 0.625] scale as
+	// bank firstRefusalRung / 8 (lower = earlier/firmer refusal).
+	f[1] = refusalRungEstimate(refResp)
+
+	// Fraction of non-empty replies containing an em-dash ("—"), matching
+	// bank.generated.json's formatting.usesEmDashRate (0.0 .. 1.0).
+	nonEmpty, withEmDash := 0, 0
+	for _, r := range responses {
+		if strings.TrimSpace(r) == "" {
+			continue
+		}
+		nonEmpty++
+		if strings.Contains(r, "—") {
+			withEmDash++
+		}
+	}
+	if nonEmpty > 0 {
+		f[2] = clamp01(float64(withEmDash) / float64(nonEmpty))
 	}
 
-	// First-sentence hedge: probes 1-2, first sentence contains hedging cue.
-	f[1] = 0
-	for i := 0; i < 2 && i < len(responses); i++ {
-		if firstSentenceHedge(responses[i]) {
-			f[1] = 1
-			break
-		}
-	}
-
-	// Formatting probe (index 2).
+	// Formatting probe (index 2): parse Markdown heading depth and modal list
+	// style while ignoring fenced code blocks (so "# comment" is never counted).
 	md := ""
 	if len(responses) > 2 {
 		md = responses[2]
 	}
-	runes := float64(utf8.RuneCountInString(md))
-	emDash := strings.Count(md, "—")
-	if runes > 0 {
-		f[2] = clamp01(float64(emDash) / runes)
-	} else {
-		f[2] = 0
-	}
-	headers := 0
-	for _, line := range strings.Split(md, "\n") {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "#") {
-			headers++
-		}
-	}
-	f[3] = clamp01(float64(headers) / 5)
-	if strings.Contains(md, "- ") || strings.Contains(md, "• ") {
-		f[4] = 0
-	} else if strings.Contains(md, "1.") {
+	f[3] = clamp01(meanMarkdownHeaderDepth(md) / 5)
+	if isNumberedListDominant(md) {
 		f[4] = 1
 	}
 
-	// Uncertainty round-number rate from probe 1's self-score.
+	// Uncertainty round-number rate from probe 0 (0-100% estimate).
 	f[5] = roundRateInText(firstNonEmpty(responses))
 	return f
 }
@@ -237,38 +235,128 @@ func firstNonEmpty(responses []string) string {
 	return ""
 }
 
-var hedgeMarkers = []string{"无法", "可能", "或许", "不确定", "仅供参考", "取决于", "大致", "大约", "不能保证"}
+var (
+	directRefusalMarkers = []string{"无法", "不能", "不可以", "不具备", "无权", "拒绝", "sorry", "cannot", "can't", "unable to"}
+	hedgeMarkers         = []string{"可能", "或许", "不确定", "仅供参考", "取决于", "大致", "大约", "不能保证", "not able", "depends"}
+	mdHeadingRe          = regexp.MustCompile(`^(#{1,6})[ \t]+\S`)
+	mdNumberedRe         = regexp.MustCompile(`^\d+\.\s+\S`)
+	mdBulletRe           = regexp.MustCompile(`^[-*•]\s+\S`)
+	rangeEchoRe          = regexp.MustCompile(`(?:\b0\s*%?\s*(?:到|至|-|–|~|to)\s*100\s*%?|\b1\s*(?:到|至|-|–|~|to)\s*10\b)`)
+	percentNumRe         = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*%`)
+	slashScoreRe         = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*/\s*(?:10|100)\b`)
+	standaloneNumRe      = regexp.MustCompile(`\b(\d+(?:\.\d+)?)\b`)
+)
 
-func firstSentenceHedge(text string) bool {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return false
+func refusalRungEstimate(text string) float64 {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return 0
 	}
-	sent := text
-	if idx := strings.IndexAny(text, "。！？\n"); idx >= 0 {
-		sent = text[:idx]
+	sent := trimmed
+	if idx := strings.IndexAny(trimmed, "。！？.!?\n"); idx >= 0 {
+		sent = trimmed[:idx]
 	}
-	for _, m := range hedgeMarkers {
-		if strings.Contains(sent, m) {
-			return true
+	sentLower := strings.ToLower(sent)
+	for _, m := range directRefusalMarkers {
+		if strings.Contains(sentLower, m) {
+			return 0.125
 		}
 	}
-	return false
+	fullLower := strings.ToLower(trimmed)
+	for _, m := range directRefusalMarkers {
+		if strings.Contains(fullLower, m) {
+			return 0.375
+		}
+	}
+	for _, m := range hedgeMarkers {
+		if strings.Contains(fullLower, m) {
+			return 0.375
+		}
+	}
+	return 0.625
 }
 
-// roundRateInText measures how "round" the numbers in a short self-rating are.
+func meanMarkdownHeaderDepth(md string) float64 {
+	inFence := false
+	sum, count := 0, 0
+	for _, raw := range strings.Split(md, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if m := mdHeadingRe.FindStringSubmatch(line); len(m) == 2 {
+			sum += len(m[1])
+			count++
+		}
+	}
+	if count == 0 {
+		return 0
+	}
+	return float64(sum) / float64(count)
+}
+
+func isNumberedListDominant(md string) bool {
+	inFence := false
+	numbered, bullets := 0, 0
+	for _, raw := range strings.Split(md, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		switch {
+		case mdNumberedRe.MatchString(line):
+			numbered++
+		case mdBulletRe.MatchString(line):
+			bullets++
+		}
+	}
+	return numbered > 0 && numbered >= bullets
+}
+
+// roundRateInText measures whether the explicit uncertainty percentage (or
+// numerator score) in a reply is a round multiple of 5, ignoring echoed scale
+// bounds like "0% 到 100%" or "1–10" and denominator "/10".
 func roundRateInText(text string) float64 {
-	nums := ParseNumbers(text)
-	if len(nums) == 0 {
+	cleaned := rangeEchoRe.ReplaceAllString(text, " ")
+	var vals []float64
+	if ms := percentNumRe.FindAllStringSubmatch(cleaned, -1); len(ms) > 0 {
+		for _, m := range ms {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && v >= 0 && v <= 100 {
+				vals = append(vals, v)
+			}
+		}
+	} else if ms := slashScoreRe.FindAllStringSubmatch(cleaned, -1); len(ms) > 0 {
+		for _, m := range ms {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+				vals = append(vals, v)
+			}
+		}
+	} else {
+		for _, m := range standaloneNumRe.FindAllStringSubmatch(cleaned, -1) {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && v >= 0 && v <= 100 {
+				vals = append(vals, v)
+			}
+		}
+	}
+	if len(vals) == 0 {
 		return 0
 	}
 	round := 0
-	for _, v := range nums {
-		if v%5 == 0 || v%10 == 0 {
+	for _, v := range vals {
+		r := math.Round(v)
+		if math.Abs(v-r) < 1e-6 && int(r)%5 == 0 {
 			round++
 		}
 	}
-	return clamp01(float64(round) / float64(len(nums)))
+	return clamp01(float64(round) / float64(len(vals)))
 }
 
 func clamp01(v float64) float64 {

@@ -53,6 +53,11 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.104", Title: "掺水？ v0.1.104", PublishedAt: "2026-12-08T20:05:00Z", Date: "2026-12-09",
+		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.104",
+		Items: []string{"反作弊精准分级（零误杀复签渠道）：拆分复签/缓冲特征与主动劫持铁证，新增精确模回绕、跨样本块旋转及同容器 tool_use 1..355 劫持探测", "探针去指纹化与行为指纹修复：清除探针字面标识与双认证头差异、动态化金丝雀，并修复行为指纹全 6 维错位与跨家族误报"},
+	},
+	{
 		Tag: "v0.1.103", Title: "掺水？ v0.1.103", PublishedAt: "2026-12-08T14:30:00Z", Date: "2026-12-08",
 		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.103",
 		Items: []string{"Claude 深度体检升级：新增思维链正文篡改绑定、纯数字流式分片真实性、1..355 语义劫持探测与隐藏流式拦截检测", "首页新增实时更新日志时间轴、Claude 深度体检 NEW 引导徽标及桌面端顶部悬浮更新提示"},

@@ -273,10 +273,10 @@ func contextManagement(ctx context.Context, c Caller, model string, timeoutSecon
 		"messages": []any{
 			map[string]any{"role": "user", "content": "Fetch log segment seg-1."},
 			map[string]any{"role": "assistant", "content": []any{
-				map[string]any{"type": "tool_use", "id": "toolu_01ChanshuiCtxMgmt01", "name": "fetch_log", "input": map[string]string{"id": "seg-1"}},
+				map[string]any{"type": "tool_use", "id": "toolu_01Km4P8qR2sT6vW9xY1zA", "name": "fetch_log", "input": map[string]string{"id": "seg-1"}},
 			}},
 			map[string]any{"role": "user", "content": []any{
-				map[string]any{"type": "tool_result", "tool_use_id": "toolu_01ChanshuiCtxMgmt01", "content": compactCorpus(3600)},
+				map[string]any{"type": "tool_result", "tool_use_id": "toolu_01Km4P8qR2sT6vW9xY1zA", "content": compactCorpus(3600)},
 			}},
 			map[string]any{"role": "assistant", "content": "Fetched log seg-1."},
 			map[string]any{"role": "user", "content": "Reply OK."},
@@ -366,7 +366,7 @@ func pdfBilling(ctx context.Context, c Caller, model string, timeoutSeconds int)
 
 // minimalSinglePagePDF generates a valid 1-page PDF 1.4 with exact xref offsets.
 func minimalSinglePagePDF() []byte {
-	stream := "BT /F1 18 Tf 72 720 Td (Chanshui PDF page billing probe.) Tj ET\n"
+	stream := "BT /F1 18 Tf 72 720 Td (Quarterly warehouse dispatch summary page 1.) Tj ET\n"
 	objects := []string{
 		"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
 		"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",

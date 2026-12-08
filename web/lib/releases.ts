@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.104",
+    title: "掺水？ v0.1.104",
+    published_at: "2026-12-08T20:05:00Z",
+    date: "2026-12-09",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.104",
+    items: [
+      "反作弊精准分级（零误杀复签渠道）：拆分复签/缓冲特征与主动劫持铁证，新增精确模回绕、跨样本块旋转及同容器 tool_use 1..355 劫持探测",
+      "探针去指纹化与行为指纹修复：清除探针字面标识与双认证头差异、动态化金丝雀，并修复行为指纹全 6 维错位与跨家族误报",
+    ],
+  },
+  {
     tag: "v0.1.103",
     title: "掺水？ v0.1.103",
     published_at: "2026-12-08T14:30:00Z",
@@ -113,6 +124,10 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.104": [
+    "Tiered anti-cheat (0% FP on re-signed channels): separated re-signing/buffering notices from active hijacking, adding cyclic wrap, block-rotation & paired tool_use 1..355 hijack checks",
+    "Probe de-fingerprinting & behavioral fix: removed literal probe tags/dual-header tells, dynamicized canaries & fixed all 6 behavioral dimensions",
+  ],
   "v0.1.103": [
     "Claude deep audit upgraded: thinking-text binding, SSE chunk integrity, 1..355 hijack & hidden guardrail checks",
     "Added live release timeline in hero, NEW badge on Claude deep audit & desktop top update notice",

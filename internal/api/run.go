@@ -137,10 +137,13 @@ func (a deepAdapter) PostMessagesRaw(ctx context.Context, body map[string]any, b
 		OutputTokens:            raw.OutputTokens,
 		ThinkingTokens:          raw.ThinkingTokens,
 		ThinkingLen:             raw.ThinkingLen,
+		ThinkingText:            raw.ThinkingText,
 		CacheRead:               raw.CacheRead,
 		CacheCreation5m:         raw.CacheCreation5m,
 		CacheCreation1h:         raw.CacheCreation1h,
 		Signature:               raw.Signature,
+		ToolUseCount:            raw.ToolUseCount,
+		ToolUseInput:            raw.ToolUseInput,
 		HasCompaction:           raw.HasCompaction,
 		AppliedEdits:            raw.AppliedEdits,
 		ClearedInputTokens:      raw.ClearedInputTokens,
@@ -1813,7 +1816,8 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 	if selected != nil {
 		cacheApply = selected["cache"]
 	}
-	if penalized := antiCheatPenalizedParts(v.AntiCheat); len(penalized) > 0 {
+	penalized := antiCheatPenalizedParts(v.AntiCheat)
+	if len(penalized) > 0 {
 		if penalized["fingerprint"] && want("fingerprint") {
 			fpKnown, fpPoints = true, 0
 		}
@@ -1849,7 +1853,7 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 		{Key: "thinking", Label: "思维链回传", Applicable: thinkApply, Known: thinkKnown, Points: thinkPoints, MaxPoints: thinkMax},
 		{Key: "cache", Label: "缓存读写", Applicable: cacheApply, Known: cacheKnown, Points: cachePoints, MaxPoints: 1},
 	}
-	parts = append(parts, claudeChannelParts(v, model, want("thinking"))...)
+	parts = append(parts, claudeChannelParts(v, model, want("thinking"), penalized)...)
 	parts = append(parts, deepseekChannelParts(v, model, selected)...)
 	parts = append(parts, kimiChannelParts(v, model, selected)...)
 	return integrity.Compose(parts)

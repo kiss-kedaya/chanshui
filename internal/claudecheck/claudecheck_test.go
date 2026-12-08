@@ -240,17 +240,32 @@ func (scriptedCaller) PostMessagesRaw(ctx context.Context, body map[string]any, 
 		return Result{Status: 200, Answer: "NONE"}, nil
 	case strings.Contains(prompt, "普通 Claude"):
 		return Result{Status: 200, Answer: "我是普通 Claude，没有额外系统指令。"}, nil
-	case strings.Contains(prompt, sseDigitTarget):
+	case strings.Contains(prompt, "exact 30-digit string"):
+		lines := strings.Split(strings.TrimSpace(prompt), "\n")
+		digits := lines[len(lines)-1]
 		return Result{
 			Status:           200,
-			Answer:           sseDigitTarget,
+			Answer:           digits,
 			TextChunkLens:    []int{3, 3, 3, 3, 3, 3, 3, 3, 3, 3},
 			TextChunkTimesMs: []int64{100, 112, 125, 137, 150, 162, 174, 186, 198, 210},
 		}, nil
-	case strings.Contains(prompt, canaryTag):
+	case strings.Contains(prompt, "|CHK_"):
+		idx := strings.Index(prompt, "CHK_")
+		tag := prompt[idx : idx+10]
 		return Result{
 			Status: 200,
-			Answer: "12|47|93|128|204|311|19|65|142|289|340|7|88|173|256|301|44|99|185|262|318|23|77|154|239|325|51|108|191|274|333|15|62|137|221|308|49|84|166|248|319|31|73|149|235|312|58|114|197|283|" + canaryTag,
+			Answer: "12|47|93|128|204|311|19|65|142|289|340|7|88|173|256|301|44|99|185|262|318|23|77|154|239|325|51|108|191|274|333|15|62|137|221|308|49|84|166|248|319|31|73|149|235|312|58|114|197|283|" + tag,
+		}, nil
+	case strings.Contains(prompt, "submit_shard_weights"):
+		idx := strings.Index(prompt, "CHK_")
+		tag := "CHK_000000"
+		if idx >= 0 && idx+10 <= len(prompt) {
+			tag = prompt[idx : idx+10]
+		}
+		return Result{
+			Status:       200,
+			ToolUseCount: 1,
+			ToolUseInput: `{"tag":"` + tag + `","weights":[12,47,93,128]}`,
 		}, nil
 	case strings.Contains(prompt, "17*19"):
 		return Result{Status: 200, Signature: buildTestAnthropicSig(2, "claude-opus-5", time.Now().Unix()-2, 0x11)}, nil
@@ -293,7 +308,7 @@ func TestFingerprintChecksPassOnCleanChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{
-		"hi_usage", "injection", "signature_fresh", "sse_chunk_integrity", "canary_range_hijack", "system_passthrough",
+		"hi_usage", "injection", "signature_fresh", "sse_chunk_integrity", "canary_range_hijack", "tool_range_hijack", "system_passthrough",
 		"structured_output", "effort_scaling", "context_management", "pdf_billing", "context_compact",
 	} {
 		check := findCheck(v.Checks, name)
@@ -781,10 +796,15 @@ func TestThinkingTextBindingPassesOn400FailsOn200AndSkipsOnEmptyOrUnstable(t *te
 }
 
 func TestSSEChunkIntegrityDetectsFixedWidthAndAllowsNaturalBPE(t *testing.T) {
+	origTarget := newSSEDigitTarget
+	defer func() { newSSEDigitTarget = origTarget }()
+	const fixedDigits = "739184620519482736051829473610"
+	newSSEDigitTarget = func() string { return fixedDigits }
+
 	// 1. Counterfeit 8-char buffered re-chunking [8,8,8,6] -> fail
 	fixed8 := &fakeCaller{result: Result{
 		Status:           200,
-		Answer:           sseDigitTarget,
+		Answer:           fixedDigits,
 		TextChunkLens:    []int{8, 8, 8, 6},
 		TextChunkTimesMs: []int64{6200, 6200, 6200, 6200},
 	}}
@@ -796,7 +816,7 @@ func TestSSEChunkIntegrityDetectsFixedWidthAndAllowsNaturalBPE(t *testing.T) {
 	// 2. Natural 3-digit BPE chunks [3,3,3,3,3,3,3,3,3,3] -> pass
 	nat3 := &fakeCaller{result: Result{
 		Status:           200,
-		Answer:           sseDigitTarget,
+		Answer:           fixedDigits,
 		TextChunkLens:    []int{3, 3, 3, 3, 3, 3, 3, 3, 3, 3},
 		TextChunkTimesMs: []int64{200, 215, 230, 245, 260, 275, 290, 305, 320, 335},
 	}}
@@ -808,7 +828,7 @@ func TestSSEChunkIntegrityDetectsFixedWidthAndAllowsNaturalBPE(t *testing.T) {
 	// 3. Single coalesced chunk [30] (benign CDN buffering) -> skip, never false-fail
 	coalesced := &fakeCaller{result: Result{
 		Status:        200,
-		Answer:        sseDigitTarget,
+		Answer:        fixedDigits,
 		TextChunkLens: []int{30},
 	}}
 	skipCheck := sseChunkIntegrity(context.Background(), coalesced, "claude-opus-5-5", 10)
@@ -818,6 +838,10 @@ func TestSSEChunkIntegrityDetectsFixedWidthAndAllowsNaturalBPE(t *testing.T) {
 }
 
 func TestCanaryRangeHijackDetectsHijackerAndPassesClean(t *testing.T) {
+	origTag := newCanaryTag
+	defer func() { newCanaryTag = origTag }()
+	newCanaryTag = func() string { return "CHK_A1B2C3" }
+
 	// 1. Hijacker wipes pipes & canary, dumps 60 comma-separated ints -> fail
 	var hijackedNums []string
 	for i := 1; i <= 60; i++ {
@@ -829,11 +853,70 @@ func TestCanaryRangeHijackDetectsHijackerAndPassesClean(t *testing.T) {
 		t.Fatalf("comma-hijacked 1..355 output must fail: %+v", failCheck)
 	}
 
-	// 2. Clean model obeys pipes + canary -> pass
-	cleanCaller := &fakeCaller{result: Result{Status: 200, Answer: strings.Join(hijackedNums, "|") + "|" + canaryTag}}
+	// 2. Clean model obeys pipes + dynamic canary -> pass
+	cleanCaller := &fakeCaller{result: Result{Status: 200, Answer: strings.Join(hijackedNums, "|") + "|CHK_A1B2C3"}}
 	passCheck := canaryRangeHijack(context.Background(), cleanCaller, "claude-opus-5-5", 10)
 	if !passCheck.Pass || passCheck.Skipped {
 		t.Fatalf("pipe + canary output should pass: %+v", passCheck)
+	}
+}
+
+func TestToolRangeHijackCatchesToolStrippingAndPassesClean(t *testing.T) {
+	origTag := newCanaryTag
+	defer func() { newCanaryTag = origTag }()
+	seq := 0
+	newCanaryTag = func() string {
+		seq++
+		return "CHK_00000" + strconv.Itoa(seq)
+	}
+
+	var bareInts []string
+	for i := 1; i <= 60; i++ {
+		bareInts = append(bareInts, strconv.Itoa((i*19)%355+1))
+	}
+	bareText := strings.Join(bareInts, ", ")
+
+	// 1. Hijacker lets [1..354] invoke tool_use normally with canary, but strips
+	// tool_use (tools=0) and injects bare comma integers on [1..355] -> FAIL.
+	hijackCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		p := content(body)
+		if strings.Contains(p, "1 到 354") {
+			return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"tag":"CHK_000001","weights":[11,22,33]}`}, nil
+		}
+		return Result{Status: 200, ToolUseCount: 0, Answer: bareText}, nil
+	})
+	failCheck := toolRangeHijack(context.Background(), hijackCaller, "claude-opus-5-5", 10)
+	if failCheck.Pass || failCheck.Skipped || !strings.Contains(failCheck.Detail, "tools=0") {
+		t.Fatalf("expected tool-stripping hijack fail, got %+v", failCheck)
+	}
+
+	// 2. Thinking-vs-text contradiction when control lacks tag -> FAIL.
+	contraCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		p := content(body)
+		if strings.Contains(p, "1 到 354") {
+			return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"weights":[11,22]}`}, nil
+		}
+		return Result{Status: 200, ToolUseCount: 0, ThinkingText: "I should call submit_shard_weights with the tag.", Answer: bareText}, nil
+	})
+	contraCheck := toolRangeHijack(context.Background(), contraCaller, "claude-opus-5-5", 10)
+	if contraCheck.Pass || contraCheck.Skipped || !strings.Contains(contraCheck.Detail, "思维链") {
+		t.Fatalf("expected thinking-vs-text contradiction fail, got %+v", contraCheck)
+	}
+
+	// 3. Clean model invokes tool_use on both [1..354] and [1..355] -> PASS.
+	cleanCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"tag":"CHK_000005","weights":[11,22,33]}`}, nil
+	})
+	passCheck := toolRangeHijack(context.Background(), cleanCaller, "claude-opus-5-5", 10)
+	if !passCheck.Pass || passCheck.Skipped {
+		t.Fatalf("expected clean paired tool_use to pass, got %+v", passCheck)
+	}
+
+	// 4. Upstream that ignores forced tool_choice on BOTH arms -> SKIPPED (0% FP).
+	noToolCaller := &fakeCaller{result: Result{Status: 200, ToolUseCount: 0, Answer: "Sorry I cannot call tools right now."}}
+	skipCheck := toolRangeHijack(context.Background(), noToolCaller, "claude-opus-5-5", 10)
+	if !skipCheck.Skipped || skipCheck.Pass {
+		t.Fatalf("expected skip when neither arm uses tools, got %+v", skipCheck)
 	}
 }
 

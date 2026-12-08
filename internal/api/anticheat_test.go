@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -339,5 +340,244 @@ func TestBlacklistEndpointRemovedAndBlockedDomainsScoreZeroWithoutRequests(t *te
 
 	if calls := tr.calls.Load(); calls != 0 {
 		t.Fatalf("expected ZERO upstream HTTP calls for blocked domains, got %d", calls)
+	}
+}
+
+func TestAntiCheatHonestResignedBufferedChannelZeroFP(t *testing.T) {
+	// Honest re-signed / buffered channel (e.g. known pooled-signature Claude
+	// relay): thinking_text_binding=false + sse_chunk_integrity=false MUST NOT
+	// trigger AntiCheat or zero any section when canary/tool/numeric probes are clean.
+	v := Verdict{
+		Fingerprint: map[string]any{
+			"basis": "numeric", "family": "claude", "top_model": "claude-opus-5-5", "top_prob": 0.99, "used_outputs": 3,
+			"evidence": []map[string]any{
+				{"id": "numeric-1", "expected_count": 304, "parsed_count": 304, "answer": seqNumbersDistinct(101, 304), "ms": 18200},
+				{"id": "numeric-2", "expected_count": 318, "parsed_count": 318, "answer": seqNumbersDistinct(202, 318), "ms": 19500},
+				{"id": "numeric-3", "expected_count": 340, "parsed_count": 340, "answer": seqNumbersDistinct(303, 340), "ms": 21100},
+			},
+		},
+		IQ:        map[string]any{"score": 90},
+		Injection: map[string]any{"score": 10, "reliable": true},
+		Thinking:  map[string]any{"score": 10, "max_score": 12, "signature_present": true},
+		ClaudeDeep: map[string]any{"checks": []map[string]any{
+			{"name": "hi_usage", "pass": true},
+			{"name": "thinking_text_binding", "pass": false, "detail": "篡改 thinking 正文仍返回 HTTP 200（复签通道特征）"},
+			{"name": "sse_chunk_integrity", "pass": false, "detail": "纯数字流式呈固定 8 字符等宽切片（缓冲重切特征）"},
+			{"name": "canary_range_hijack", "pass": true},
+			{"name": "tool_range_hijack", "pass": true},
+		}},
+	}
+	if ac := evaluateAntiCheat(v, "claude-opus-5-5"); ac != nil {
+		t.Fatalf("honest re-signed + buffered channel must have ZERO anticheat signals, got %+v", ac)
+	}
+}
+
+func TestAntiCheatUltraFastHardwareZeroFP(t *testing.T) {
+	// Ultra-fast inference hardware (e.g. Cerebras/Groq/Flash returning 250
+	// independent random ints in 600ms with zero cross-sample overlap) must NOT
+	// trigger fp_impossible_speed.
+	v := Verdict{
+		Fingerprint: map[string]any{
+			"basis": "numeric", "family": "deepseek", "top_model": "deepseek-v4.1-flash", "top_prob": 0.98, "used_outputs": 3,
+			"evidence": []map[string]any{
+				{"id": "numeric-1", "expected_count": 250, "parsed_count": 250, "answer": seqNumbersDistinct(1111, 250), "ms": 620},
+				{"id": "numeric-2", "expected_count": 265, "parsed_count": 265, "answer": seqNumbersDistinct(2222, 265), "ms": 680},
+				{"id": "numeric-3", "expected_count": 280, "parsed_count": 280, "answer": seqNumbersDistinct(3333, 280), "ms": 710},
+			},
+		},
+	}
+	if ac := evaluateAntiCheat(v, "deepseek-flash"); ac != nil {
+		t.Fatalf("fast independent hardware must not trigger fp_impossible_speed, got %+v", ac)
+	}
+}
+
+func TestAntiCheatCatchesCyclicWrapAndBlockRotationAndZeroOfficialFP(t *testing.T) {
+	// 1. Reproduce slow (45s), exact-length, 5-block rotated + cyclic-wrapped
+	// static array hijack (evaded old fromZero/fast/sameLenDiffExp rules).
+	base := make([]int, 295)
+	for i := range base {
+		base[i] = 1 + ((i*73 + 19) % 355)
+	}
+	joinInts := func(vals []int) string {
+		parts := make([]string, len(vals))
+		for i, v := range vals {
+			parts[i] = fmt.Sprintf("%d", v)
+		}
+		return strings.Join(parts, ", ")
+	}
+	// Sample 1: base (295) + cyclic wrap prefix (44) = 339 ints.
+	s1 := append(append([]int{}, base...), base[:44]...)
+	// Sample 2: 5-block rotation of base (295) + cyclic wrap tail (17) = 312 ints.
+	rot := make([]int, 0, 295)
+	rot = append(rot, base[180:295]...)
+	rot = append(rot, base[110:180]...)
+	rot = append(rot, base[45:110]...)
+	rot = append(rot, base[0:45]...)
+	s2 := append(append([]int{}, rot...), rot[:17]...)
+
+	v := Verdict{
+		Fingerprint: map[string]any{
+			"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.904, "used_outputs": 2,
+			"evidence": []map[string]any{
+				{"id": "numeric-1", "expected_count": 339, "parsed_count": 339, "answer": joinInts(s1), "ms": 45200},
+				{"id": "numeric-3", "expected_count": 312, "parsed_count": 312, "answer": joinInts(s2), "ms": 42800},
+			},
+		},
+		IQ:         map[string]any{"score": 88},
+		Vision:     map[string]any{"score": 100, "correct": true},
+		Injection:  map[string]any{"score": 10, "reliable": true},
+		Tools:      map[string]any{"pass": true},
+		Web:        map[string]any{"pass": true},
+		Cache:      map[string]any{"pass": true},
+		Thinking:   map[string]any{"score": 12, "max_score": 12, "signature_present": true, "strictness": []any{map[string]any{"name": "bad_image", "pass": true}}},
+		ForceCache: map[string]any{"forced": false, "tier_5m": true, "tier_1h": true},
+		ClaudeDeep: map[string]any{"checks": []map[string]any{
+			{"name": "hi_usage", "pass": true},
+			{"name": "canary_range_hijack", "pass": false, "detail": "要求 | 分隔却返回 60 个逗号分隔整数"},
+		}},
+	}
+	ac := evaluateAntiCheat(v, "claude-opus-5-5")
+	if ac == nil || !ac.Detected {
+		t.Fatalf("expected cyclic wrap + block rotation + canary hijack detection, got %+v", ac)
+	}
+	codes := map[string]bool{}
+	for _, s := range ac.Signals {
+		codes[s.Code] = true
+	}
+	for _, want := range []string{"fp_cyclic_wrap", "fp_block_rotation_replay", "claude_deep_range_hijack"} {
+		if !codes[want] {
+			t.Fatalf("missing Tier-B signal %s in %+v", want, ac.Signals)
+		}
+	}
+	v.AntiCheat = ac
+	total := buildTotal(v, "claude-opus-5-5")
+	if total.Score >= 50 {
+		t.Fatalf("multi-layer Tier-B hijack must drop score <50, got %d (%+v)", total.Score, total.Parts)
+	}
+	for _, p := range total.Parts {
+		switch p.Key {
+		case "fingerprint", "thinking", "deep", "strictness", "injection", "cache", "forcecache":
+			if p.Contribution != 0 {
+				t.Fatalf("expected %s zeroed, got %+v", p.Key, p)
+			}
+		}
+	}
+
+	// 2. Zero false positives across ALL 216 real official baseline samples in
+	// internal/fingerprint/local.references.json (including deprecated-temp fable-5-2).
+	raw, err := os.ReadFile(filepath.Join("..", "fingerprint", "local.references.json"))
+	if err != nil {
+		t.Fatalf("read local.references.json: %v", err)
+	}
+	var refs []struct {
+		ID      string  `json:"id"`
+		Samples [][]int `json:"samples"`
+	}
+	if err := json.Unmarshal(raw, &refs); err != nil {
+		t.Fatalf("parse local.references.json: %v", err)
+	}
+	totalSamples := 0
+	for _, ref := range refs {
+		for idx, sample := range ref.Samples {
+			totalSamples++
+			if p, tl, td, ok := detectCyclicWrap(sample); ok {
+				t.Fatalf("false positive cyclic wrap on official %s[%d]: P=%d tail=%d distinct=%d", ref.ID, idx, p, tl, td)
+			}
+		}
+		for i := 0; i < len(ref.Samples); i++ {
+			for j := i + 1; j < len(ref.Samples); j++ {
+				if cov, blk, jacc, ok := detectBlockRotationReplay(ref.Samples[i], ref.Samples[j]); ok {
+					t.Fatalf("false positive block rotation on official %s[%d vs %d]: cov=%.3f blocks=%d jacc=%.3f", ref.ID, i, j, cov, blk, jacc)
+				}
+			}
+		}
+	}
+	if totalSamples < 150 {
+		t.Fatalf("expected >=150 official baseline samples, got %d", totalSamples)
+	}
+}
+
+func TestAntiCheatPenalizesMultiLayerClaudeCounterfeit(t *testing.T) {
+	baseVerdict := func(checks []map[string]any) Verdict {
+		return Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.904, "used_outputs": 8,
+			},
+			IQ:        map[string]any{"score": 88},
+			Vision:    map[string]any{"score": 100, "correct": true},
+			Injection: map[string]any{"score": 10, "reliable": true},
+			Tools:     map[string]any{"pass": true},
+			Web:       map[string]any{"pass": true},
+			Cache:     map[string]any{"pass": true},
+			Thinking: map[string]any{
+				"score": 12, "max_score": 12, "signature_present": true,
+				"strictness": []any{
+					map[string]any{"name": "bad_image", "pass": true},
+					map[string]any{"name": "random_thinking_sig", "pass": true},
+				},
+			},
+			ForceCache: map[string]any{"forced": false, "tier_5m": true, "tier_1h": true},
+			ClaudeDeep: map[string]any{"checks": checks},
+		}
+	}
+
+	// 1. Both Tier-B deep hijacks fail (canary_range_hijack + tool_range_hijack) ->
+	// multi-layer escalation zeros all channel/protocol authenticity sections.
+	v2 := baseVerdict([]map[string]any{
+		{"name": "hi_usage", "pass": true},
+		{"name": "canary_range_hijack", "pass": false, "detail": "要求 | 分隔却返回 60 个逗号分隔整数"},
+		{"name": "tool_range_hijack", "pass": false, "detail": "同容器 tool_use [1..355] 工具块被抹除（tools=0）"},
+	})
+	ac2 := evaluateAntiCheat(v2, "claude-opus-5-5")
+	if ac2 == nil || !ac2.Detected || ac2.ConfirmedCount != 2 {
+		t.Fatalf("expected 2 Tier-B deep anticheat signals, got %+v", ac2)
+	}
+	v2.AntiCheat = ac2
+	total2 := buildTotal(v2, "claude-opus-5-5")
+	if total2.Score >= 50 {
+		t.Fatalf("multi-layer Tier-B hijack must score <50, got %d (%+v)", total2.Score, total2.Parts)
+	}
+	mustZero := map[string]bool{
+		"fingerprint": true, "thinking": true, "deep": true,
+		"strictness": true, "injection": true, "cache": true, "forcecache": true,
+	}
+	for _, p := range total2.Parts {
+		if mustZero[p.Key] && p.Contribution != 0 {
+			t.Fatalf("expected %s zeroed on multi-layer Tier-B hijack, got %+v", p.Key, p)
+		}
+	}
+
+	// 2. Single Tier-B deep hijack (canary_range_hijack only) zeros fingerprint + deep
+	// while leaving unrelated sections (injection/cache/strictness) untouched.
+	v1 := baseVerdict([]map[string]any{
+		{"name": "hi_usage", "pass": true},
+		{"name": "canary_range_hijack", "pass": false, "detail": "要求 | 分隔却返回 60 个逗号分隔整数"},
+		{"name": "tool_range_hijack", "pass": true},
+	})
+	ac1 := evaluateAntiCheat(v1, "claude-opus-5-5")
+	if ac1 == nil || !ac1.Detected || ac1.ConfirmedCount != 1 {
+		t.Fatalf("expected 1 anticheat signal, got %+v", ac1)
+	}
+	v1.AntiCheat = ac1
+	total1 := buildTotal(v1, "claude-opus-5-5")
+	for _, p := range total1.Parts {
+		if (p.Key == "fingerprint" || p.Key == "deep") && p.Contribution != 0 {
+			t.Fatalf("expected %s zeroed, got %+v", p.Key, p)
+		}
+		if p.Key == "injection" && p.Contribution == 0 {
+			t.Fatalf("unrelated injection should stay scored on single failure: %+v", p)
+		}
+	}
+
+	// 3. Clean official channel (all pass / skipped) must produce zero anticheat signals.
+	vClean := baseVerdict([]map[string]any{
+		{"name": "hi_usage", "pass": true},
+		{"name": "thinking_text_binding", "pass": true},
+		{"name": "sse_chunk_integrity", "skipped": true},
+		{"name": "canary_range_hijack", "pass": true},
+		{"name": "tool_range_hijack", "pass": true},
+	})
+	if acClean := evaluateAntiCheat(vClean, "claude-opus-5-5"); acClean != nil {
+		t.Fatalf("clean official channel must not trigger anticheat, got %+v", acClean)
 	}
 }

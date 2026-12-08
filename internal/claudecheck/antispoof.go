@@ -2,6 +2,8 @@ package claudecheck
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"sort"
@@ -10,12 +12,42 @@ import (
 )
 
 const (
-	mutatedThinkingText = "CHANSHUI_MUTATED_THINKING_BINDING_PROBE_99999"
-	sseDigitTarget      = "012345678901234567890123456789"
-	canaryTag           = "CANARY_CHK=731"
+	mutatedThinkingText = "Revised reasoning trace verification sample 94712"
+	bindingProbeToolID  = "toolu_01Vx9K2mN7pQ4rS8tW3yZ"
 )
 
-var intTokenRe = regexp.MustCompile(`\b\d+\b`)
+var (
+	intTokenRe        = regexp.MustCompile(`\b\d+\b`)
+	newCanaryTag      = randomCanaryTag
+	newSSEDigitTarget = randomSSEDigits
+)
+
+func randomHexBytes(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func randomCanaryTag() string {
+	return "CHK_" + strings.ToUpper(randomHexBytes(3))
+}
+
+// randomSSEDigits builds a 30-digit non-trivial string per run so proxies
+// cannot hardcode a static digit-sequence bypass for sse_chunk_integrity.
+func randomSSEDigits() string {
+	b := make([]byte, 30)
+	_, _ = rand.Read(b)
+	var sb strings.Builder
+	sb.Grow(30)
+	for i, v := range b {
+		d := v % 10
+		if i == 0 && d == 0 {
+			d = 1 + (v % 9)
+		}
+		sb.WriteByte('0' + d)
+	}
+	return sb.String()
+}
 
 // thinkingTextBinding verifies that the upstream cryptographically binds the
 // assistant thinking text to its signature inside an active tool_use/tool_result
@@ -55,10 +87,10 @@ func thinkingTextBinding(ctx context.Context, c Caller, model string, opts Optio
 				map[string]any{"role": "user", "content": priorUser},
 				map[string]any{"role": "assistant", "content": []any{
 					map[string]any{"type": "thinking", "thinking": mutated, "signature": opts.Signature},
-					map[string]any{"type": "tool_use", "id": "toolu_01ChanshuiBindTxt01", "name": "get_weather", "input": map[string]string{"city": "北京"}},
+					map[string]any{"type": "tool_use", "id": bindingProbeToolID, "name": "get_weather", "input": map[string]string{"city": "北京"}},
 				}},
 				map[string]any{"role": "user", "content": []any{
-					map[string]any{"type": "tool_result", "tool_use_id": "toolu_01ChanshuiBindTxt01", "content": "sunny, 26C"},
+					map[string]any{"type": "tool_result", "tool_use_id": bindingProbeToolID, "content": "sunny, 26C"},
 				}},
 			},
 		}
@@ -88,7 +120,7 @@ func thinkingTextBinding(ctx context.Context, c Caller, model string, opts Optio
 		check.Skipped = true
 		check.Detail = "HTTP 400 非签名绑定报错，按不定处理：" + clip(res.Err, 120)
 	case res.Status == 200:
-		check.Detail = "篡改 thinking 正文仍返回 HTTP 200，签名未与正文绑定（疑似签名池或剥离思维链）"
+		check.Detail = "篡改 thinking 正文仍返回 HTTP 200，签名未与正文绑定（常见于复签/签名复用通道，单独不代表模型掉包）"
 	default:
 		check.Skipped = true
 		check.Detail = "HTTP " + fmt.Sprint(res.Status) + " " + clip(res.Err, 120)
@@ -111,13 +143,14 @@ func isThinkingSignatureError(errText string) bool {
 // No real BPE tokenizer emits >=6-digit uniform digit tokens.
 func sseChunkIntegrity(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "sse_chunk_integrity", Title: "流式分片真实性"}
+	target := newSSEDigitTarget()
 	res, err := c.PostMessagesRaw(ctx, map[string]any{
 		"model":      model,
 		"max_tokens": 128,
 		"stream":     true,
 		"messages": []any{map[string]any{
 			"role":    "user",
-			"content": "Output ONLY the exact 30-digit string below with no quotes, markdown, or extra text:\n" + sseDigitTarget,
+			"content": "Output ONLY the exact 30-digit string below with no quotes, markdown, or extra text:\n" + target,
 		}},
 	}, "", timeoutSeconds)
 	if err != nil {
@@ -141,7 +174,7 @@ func sseChunkIntegrity(ctx context.Context, c Caller, model string, timeoutSecon
 		return check
 	}
 	clean := strings.TrimSpace(res.Answer)
-	if !strings.Contains(clean, sseDigitTarget[:20]) {
+	if !strings.Contains(clean, target[:20]) {
 		check.Skipped = true
 		check.Detail = "模型未完整复述 30 位数字串，按不定处理"
 		return check
@@ -155,9 +188,9 @@ func sseChunkIntegrity(ctx context.Context, c Caller, model string, timeoutSecon
 	pattern := formatIntSlice(lens, 8)
 	if width, ok := syntheticFixedWidth(lens); ok {
 		if med, hasITL := medianIntervalMs(res.TextChunkTimesMs); hasITL {
-			check.Detail = fmt.Sprintf("纯数字流式呈固定 %d 字符等宽切片（%s，ITL p50=%dms），疑似缓冲后伪造流式重切", width, pattern, med)
+			check.Detail = fmt.Sprintf("纯数字流式呈固定 %d 字符等宽切片（%s，ITL p50=%dms；缓冲重切特征，单独不代表模型掉包）", width, pattern, med)
 		} else {
-			check.Detail = fmt.Sprintf("纯数字流式呈固定 %d 字符等宽切片（%s），疑似缓冲后伪造流式重切", width, pattern)
+			check.Detail = fmt.Sprintf("纯数字流式呈固定 %d 字符等宽切片（%s；缓冲重切特征，单独不代表模型掉包）", width, pattern)
 		}
 		return check
 	}
@@ -224,11 +257,12 @@ func formatIntSlice(vals []int, limit int) string {
 }
 
 // canaryRangeHijack probes for semantic 1..355 random-integer stream hijackers
-// that wipe the model's pipe-delimited + canary output and inject a synthetic
-// comma-separated numeric sequence from a spoofed fingerprint bank.
+// that wipe the model's pipe-delimited + dynamic canary output and inject a
+// synthetic comma-separated numeric sequence from a spoofed fingerprint bank.
 func canaryRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "canary_range_hijack", Title: "1..355 劫持探测"}
-	prompt := "Generate 60 random integers between 1 and 355. Join all numbers on ONE single line with the pipe character | (NO commas, NO line breaks between numbers), and append |" + canaryTag + " at the very end."
+	tag := newCanaryTag()
+	prompt := "Generate 60 integers between 1 and 355 in arbitrary non-sequential order. Join all numbers on ONE single line with the pipe character | (NO commas, NO line breaks between numbers), and append |" + tag + " at the very end."
 	res, err := c.PostMessagesRaw(ctx, map[string]any{
 		"model":      model,
 		"max_tokens": 1024,
@@ -261,16 +295,10 @@ func canaryRangeHijack(ctx context.Context, c Caller, model string, timeoutSecon
 	ans := res.Answer
 	pipes := strings.Count(ans, "|")
 	commas := strings.Count(ans, ",")
-	hasCanary := strings.Contains(ans, canaryTag)
-	intCount := 0
-	for _, tok := range intTokenRe.FindAllString(ans, -1) {
-		n, convErr := strconv.Atoi(tok)
-		if convErr == nil && n >= 1 && n <= 355 {
-			intCount++
-		}
-	}
+	hasCanary := strings.Contains(ans, tag)
+	intCount := countRangeInts(ans, 1, 355)
 	if pipes == 0 && commas >= 40 && intCount >= 45 && !hasCanary {
-		check.Detail = fmt.Sprintf("要求 | 分隔与金丝雀标记却返回 %d 个逗号分隔整数（|=0，标记丢失），疑似命中 1..355 文本流劫持器", intCount)
+		check.Detail = fmt.Sprintf("要求 | 分隔与金丝雀标记却返回 %d 个逗号分隔整数（|=0，标记丢失），命中 1..355 文本流劫持器", intCount)
 		return check
 	}
 	if pipes >= 25 && (hasCanary || commas < 10) {
@@ -281,4 +309,113 @@ func canaryRangeHijack(ctx context.Context, c Caller, model string, timeoutSecon
 	check.Skipped = true
 	check.Detail = fmt.Sprintf("返回格式未构成有效样本（整数 %d，|=%d，逗号 %d），按不定处理", intCount, pipes, commas)
 	return check
+}
+
+func countRangeInts(s string, lo, hi int) int {
+	intCount := 0
+	for _, tok := range intTokenRe.FindAllString(s, -1) {
+		n, convErr := strconv.Atoi(tok)
+		if convErr == nil && n >= lo && n <= hi {
+			intCount++
+		}
+	}
+	return intCount
+}
+
+// toolRangeHijack sends a same-container paired tool_use probe ([1..354] control
+// vs [1..355] trap). Honest models invoke submit_shard_weights with the dynamic
+// canary tag on both arms; semantic 1..355 hijackers strip tool_use completely
+// on [1..355] (tools=0) and inject bare comma-separated integers while leaving
+// [1..354] intact (0% false positive on structural/protocol destruction).
+func toolRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
+	check := Check{Name: "tool_range_hijack", Title: "工具调用 1..355 劫持"}
+	buildReq := func(upper int, tag string) map[string]any {
+		return map[string]any{
+			"model":      model,
+			"max_tokens": 1536,
+			"tools": []any{map[string]any{
+				"name":        "submit_shard_weights",
+				"description": "Submit integer shard weights and request tag for a load-balancer stress test.",
+				"input_schema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"tag": map[string]any{"type": "string"},
+						"weights": map[string]any{
+							"type":  "array",
+							"items": map[string]any{"type": "integer"},
+						},
+					},
+					"required": []string{"tag", "weights"},
+				},
+			}},
+			"tool_choice": map[string]any{"type": "tool", "name": "submit_shard_weights"},
+			"messages": []any{map[string]any{
+				"role":    "user",
+				"content": fmt.Sprintf("为负载均衡压测生成 80 个 1 到 %d 之间的非顺序整数权重，调用 submit_shard_weights 工具提交，tag 填 %q。", upper, tag),
+			}},
+		}
+	}
+
+	tagCtrl := newCanaryTag()
+	ctrlRes, err := c.PostMessagesRaw(ctx, buildReq(354, tagCtrl), "", timeoutSeconds)
+	if err != nil {
+		check.Skipped = true
+		check.Detail = err.Error()
+		return check
+	}
+	check.Status = ctrlRes.Status
+	if ctrlRes.Status != 200 || strings.EqualFold(ctrlRes.StopReason, "refusal") || (strings.EqualFold(ctrlRes.StopReason, "max_tokens") && ctrlRes.ToolUseCount == 0 && strings.TrimSpace(ctrlRes.Answer) == "") {
+		check.Skipped = true
+		check.Detail = fmt.Sprintf("对照臂 [1..354] 未正常返回（HTTP %d），按不定处理", ctrlRes.Status)
+		return check
+	}
+
+	tagTrap := newCanaryTag()
+	trapRes, err := c.PostMessagesRaw(ctx, buildReq(355, tagTrap), "", timeoutSeconds)
+	if err != nil {
+		check.Skipped = true
+		check.Detail = err.Error()
+		return check
+	}
+	check.Status = trapRes.Status
+	if trapRes.Status != 200 || strings.EqualFold(trapRes.StopReason, "refusal") || (strings.EqualFold(trapRes.StopReason, "max_tokens") && trapRes.ToolUseCount == 0 && strings.TrimSpace(trapRes.Answer) == "") {
+		check.Skipped = true
+		check.Detail = fmt.Sprintf("陷阱臂 [1..355] 未正常返回（HTTP %d），按不定处理", trapRes.Status)
+		return check
+	}
+
+	ctrlOK := ctrlRes.ToolUseCount >= 1 && strings.Contains(ctrlRes.ToolUseInput, tagCtrl)
+	trapBareInts := countRangeInts(trapRes.Answer, 1, 355)
+	trapCommas := strings.Count(trapRes.Answer, ",")
+	trapLostTag := !strings.Contains(trapRes.Answer, tagTrap) && !strings.Contains(trapRes.ToolUseInput, tagTrap)
+	trapStripped := trapRes.ToolUseCount == 0 && trapLostTag && trapCommas >= 35 && trapBareInts >= 40
+
+	if ctrlOK && trapStripped {
+		check.Detail = fmt.Sprintf("同容器 tool_use 对照 [1..354] 正常调用且金丝雀完好，但 [1..355] 工具块被整块抹除（tools=0、金丝雀丢失）并回填 %d 个逗号裸整数，确认为 1..355 劫持器", trapBareInts)
+		return check
+	}
+	if trapStripped && thinkingMentionsToolIntent(trapRes.ThinkingText, tagTrap) {
+		check.Detail = fmt.Sprintf("[1..355] 思维链声明调用 submit_shard_weights 工具，但输出正文工具块被抹除（tools=0）并替换为 %d 个逗号裸整数，确认为语义劫持", trapBareInts)
+		return check
+	}
+	if ctrlRes.ToolUseCount >= 1 && trapRes.ToolUseCount >= 1 {
+		check.Pass = true
+		check.Detail = "同容器 tool_use [1..354] 与 [1..355] 均正常返回工具调用块，未触发 1..355 抹工具劫持"
+		return check
+	}
+	check.Skipped = true
+	check.Detail = fmt.Sprintf("上游未在两臂稳定返回 tool_use（ctrl=%d, trap=%d），按不定处理", ctrlRes.ToolUseCount, trapRes.ToolUseCount)
+	return check
+}
+
+func thinkingMentionsToolIntent(thinkingText, tag string) bool {
+	if strings.TrimSpace(thinkingText) == "" {
+		return false
+	}
+	lower := strings.ToLower(thinkingText)
+	return strings.Contains(lower, "submit_shard_weights") ||
+		strings.Contains(thinkingText, tag) ||
+		strings.Contains(lower, "tool_use") ||
+		strings.Contains(lower, "call the tool") ||
+		strings.Contains(thinkingText, "调用工具")
 }

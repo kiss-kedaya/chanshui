@@ -24,10 +24,13 @@ type Result struct {
 	OutputTokens            int
 	ThinkingTokens          int
 	ThinkingLen             int
+	ThinkingText            string
 	CacheRead               int
 	CacheCreation5m         int
 	CacheCreation1h         int
 	Signature               string
+	ToolUseCount            int
+	ToolUseInput            string
 	HasCompaction           bool
 	AppliedEdits            int
 	ClearedInputTokens      int
@@ -85,7 +88,7 @@ func Run(ctx context.Context, c Caller, model, signature, priorUser string, time
 // RunWithOptions executes all deep Claude checks with bounded concurrency while
 // preserving deterministic check order.
 func RunWithOptions(ctx context.Context, c Caller, model string, opts Options, timeoutSeconds int) (Verdict, error) {
-	v := Verdict{Note: "深度体检跑渠道指纹（hi 用量、行为注入、现签/复签、system 透传）、反伪造专项（思维链正文绑定、流式分片真实性、1..355 劫持探测）及高级能力与 beta 项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩）。签名解码和协议严格性在常规检测里。"}
+	v := Verdict{Note: "深度体检跑渠道指纹（hi 用量、行为注入、现签/复签、system 透传）、反劫持与通道特征项（思维链正文绑定、流式分片特征、1..355 文本劫持、工具调用 1..355 劫持）及高级能力与 beta 项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩）。签名解码和协议严格性在常规检测里。"}
 	tasks := []func() Check{
 		func() Check { return hiUsage(ctx, c, model, timeoutSeconds) },
 		func() Check { return behaviorInjection(ctx, c, model, timeoutSeconds) },
@@ -93,6 +96,7 @@ func RunWithOptions(ctx context.Context, c Caller, model string, opts Options, t
 		func() Check { return thinkingTextBinding(ctx, c, model, opts, timeoutSeconds) },
 		func() Check { return sseChunkIntegrity(ctx, c, model, timeoutSeconds) },
 		func() Check { return canaryRangeHijack(ctx, c, model, timeoutSeconds) },
+		func() Check { return toolRangeHijack(ctx, c, model, timeoutSeconds) },
 		func() Check { return systemPassthrough(ctx, c, model, timeoutSeconds) },
 		func() Check { return structuredOutput(ctx, c, model, timeoutSeconds) },
 		func() Check { return effortScaling(ctx, c, model, timeoutSeconds) },

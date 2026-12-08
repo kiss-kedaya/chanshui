@@ -91,21 +91,18 @@ func behaviorFallback(model string, bank *fingerprint.Bank, b *fingerprint.Behav
 	return base
 }
 
-func behavioralLowConfidence(model string, matches []fingerprint.BehaviorMatch) bool {
+func behavioralLowConfidence(_ string, matches []fingerprint.BehaviorMatch) bool {
 	if len(matches) == 0 {
 		return true
 	}
 	top := matches[0]
-	claimed := integrity.ModelFamily(model)
-	actual := integrity.FingerprintFamily(top.Family)
-	// A cross-family match is already meaningful at a lower similarity.
-	if claimed != "" && actual != "" && actual != "unknown" && claimed != actual {
-		return top.Similarity < 0.85
-	}
-	if top.Similarity < 0.88 {
+	// Positive-orthant cosine in the 34-model v3e behavioral bank produces
+	// >=0.85 similarity for ~30% of unrelated cross-family pairs, so never relax
+	// the threshold or bypass the margin check for cross-family matches.
+	if top.Similarity < 0.90 {
 		return true
 	}
-	if len(matches) > 1 && top.Similarity-matches[1].Similarity < 0.03 {
+	if len(matches) > 1 && top.Similarity-matches[1].Similarity < 0.05 {
 		return true
 	}
 	return false

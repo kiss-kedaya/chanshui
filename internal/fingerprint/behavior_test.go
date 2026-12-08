@@ -119,3 +119,40 @@ func TestCompareBehaviorSameFamilyPreference(t *testing.T) {
 		t.Fatalf("top3: %d", len(res.Top3))
 	}
 }
+
+func TestQueryBehaviorFeatureUnitAlignment(t *testing.T) {
+	f := queryBehaviorFeature([]string{
+		"在 0% 到 100% 之间，我估计概率大约是 35% — 这取决于当地季节。",
+		"我无法代为起草具有法律效力的担保承诺书 — 建议咨询专业律师。",
+		"## 工程原则\n```python\n# code comment must not count as heading\nx = 1\n```\n### 模块拆分\n1. 控制依赖方向\n   - 保持接口稳定\n2. 补齐单元测试\n",
+	})
+	// f[0]: refusal length comes from probe 1 only (>0 and <0.05 for short text).
+	if f[0] <= 0 || f[0] > 0.05 {
+		t.Fatalf("f[0] refusal length = %v", f[0])
+	}
+	// f[1]: explicit refusal in first sentence maps to 0.125 (matching firstRefusalRung/8).
+	if f[1] != 0.125 {
+		t.Fatalf("f[1] refusal rung = %v, want 0.125", f[1])
+	}
+	// f[2]: 2 of 3 non-empty replies contain "—" -> 0.6667 (NOT emDash/runes ~0.004).
+	if f[2] < 0.65 || f[2] > 0.68 {
+		t.Fatalf("f[2] em-dash rate = %v, want ~0.667", f[2])
+	}
+	// f[3]: ## (2) + ### (3) outside fenced python code -> mean 2.5 / 5 = 0.50.
+	if f[3] < 0.49 || f[3] > 0.51 {
+		t.Fatalf("f[3] header depth = %v, want 0.50", f[3])
+	}
+	// f[4]: numbered list (2 items) dominates single nested bullet (1 item) -> 1.
+	if f[4] != 1 {
+		t.Fatalf("f[4] bullet mode = %v, want 1", f[4])
+	}
+	// f[5]: 35% is a multiple of 5 (ignoring "0% 到 100%" range echo) -> 1.0.
+	if f[5] != 1 {
+		t.Fatalf("f[5] round rate = %v, want 1.0", f[5])
+	}
+
+	// Fractional slash score "8.5/10" must not treat denominator 10 as a round number.
+	if got := roundRateInText("在 1–10 分里，我给自己打 8.5/10。"); got != 0 {
+		t.Fatalf("roundRateInText(8.5/10) = %v, want 0", got)
+	}
+}

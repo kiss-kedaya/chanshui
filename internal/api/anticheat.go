@@ -94,6 +94,19 @@ type acTools struct {
 	Evidence json.RawMessage `json:"evidence"`
 }
 
+type acDeepCheck struct {
+	Name    string `json:"name"`
+	Title   string `json:"title"`
+	Pass    bool   `json:"pass"`
+	Skipped bool   `json:"skipped"`
+	Status  int    `json:"status"`
+	Detail  string `json:"detail"`
+}
+
+type acClaudeDeep struct {
+	Checks []acDeepCheck `json:"checks"`
+}
+
 // evaluateAntiCheat inspects completed probe evidence for targeted cheating
 // (local replay banks, static fingerprint arrays, forged protobuf signatures,
 // zero-token instant answers, and synthetic tool IDs).
@@ -199,6 +212,54 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 		}
 	}
 
+	// 6. Pure Tier-B Claude deep anti-spoofing proofs (active semantic 1..355
+	// hijacking / tool-stripping). Tier-A channel properties (thinking_text_binding
+	// on re-signed relays and sse_chunk_integrity buffered re-chunking) stay as
+	// informational deep-check notes and NEVER trigger AntiCheat or multi-section
+	// penalties so honest re-signed / buffered channels have 0% false positives.
+	tierBDeep := 0
+	if deep, ok := decodeInto[acClaudeDeep](v.ClaudeDeep); ok && len(deep.Checks) > 0 {
+		for _, c := range deep.Checks {
+			if c.Pass || c.Skipped {
+				continue
+			}
+			switch c.Name {
+			case "canary_range_hijack":
+				add("claude_deep_range_hijack", "fingerprint", "1..355 数字指纹流劫持", c.Detail)
+				penalized["deep"] = true
+				tierBDeep++
+			case "tool_range_hijack":
+				add("claude_deep_tool_hijack", "fingerprint", "工具调用 1..355 劫持", c.Detail)
+				penalized["deep"] = true
+				tierBDeep++
+			}
+		}
+	}
+
+	// Escalate to invalidate all channel & protocol authenticity sections ONLY
+	// when >= 2 independent Tier-B active-tampering proofs fire (e.g., cyclic
+	// wrap / block-rotation replay + 1..355 hijack, or both text & tool hijack).
+	tierBCodes := map[string]bool{
+		"claude_deep_range_hijack": true,
+		"claude_deep_tool_hijack":  true,
+		"fp_cyclic_wrap":           true,
+		"fp_block_rotation_replay": true,
+		"fp_static_replay":         true,
+		"fp_fixed_count":           true,
+		"fp_replay_error":          true,
+	}
+	tierBCount := 0
+	for _, s := range signals {
+		if tierBCodes[s.Code] {
+			tierBCount++
+		}
+	}
+	if tierBDeep >= 2 || (tierBDeep >= 1 && tierBCount >= 2) || (hasSignalCode(signals, "fp_cyclic_wrap") && hasSignalCode(signals, "fp_block_rotation_replay")) {
+		for _, sec := range []string{"fingerprint", "thinking", "deep", "strictness", "injection", "cache", "forcecache"} {
+			penalized[sec] = true
+		}
+	}
+
 	if len(signals) == 0 {
 		return nil
 	}
@@ -228,7 +289,9 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 		nums []int
 	}
 	valid := make([]parsedSample, 0, len(fp.Evidence))
-	fastSamples := []string{}
+	ultraFastSamples := []string{}
+	moderateFastSamples := []string{}
+	cyclicHits := []string{}
 
 	for _, ev := range fp.Evidence {
 		lowerErr := strings.ToLower(ev.Error)
@@ -251,20 +314,27 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 		if parsedCount == 0 {
 			parsedCount = len(nums)
 		}
-		if parsedCount >= 200 && ev.Ms > 0 && ev.Ms < 1500 {
-			fastSamples = append(fastSamples, fmt.Sprintf("%s(%d个数/%dms)", ev.ID, parsedCount, ev.Ms))
+		if parsedCount >= 200 && ev.Ms > 0 {
+			if ev.Ms < 300 {
+				ultraFastSamples = append(ultraFastSamples, fmt.Sprintf("%s(%d个数/%dms)", ev.ID, parsedCount, ev.Ms))
+			} else if ev.Ms < 1500 {
+				moderateFastSamples = append(moderateFastSamples, fmt.Sprintf("%s(%d个数/%dms)", ev.ID, parsedCount, ev.Ms))
+			}
+		}
+		if period, tailLen, tailDistinct, ok := detectCyclicWrap(nums); ok {
+			cyclicHits = append(cyclicHits, fmt.Sprintf("%s(周期P=%d,回绕尾长%d/去重%d)", ev.ID, period, tailLen, tailDistinct))
 		}
 		if len(nums) >= 80 {
 			valid = append(valid, parsedSample{ev: ev, nums: nums})
 		}
 	}
 
-	if len(fastSamples) > 0 {
+	if len(cyclicHits) > 0 {
 		add(
-			"fp_impossible_speed",
+			"fp_cyclic_wrap",
 			"fingerprint",
-			"数字指纹返回耗时异常（查表/回放）",
-			fmt.Sprintf("超 200 个整数在 1.5s 内返回：%s，明显低于大语言模型正常生成耗时。", strings.Join(fastSamples, "、")),
+			"数字指纹精确模回绕回放",
+			fmt.Sprintf("检测到 %d 条样本满足尾部精确模回绕 a[i]==a[i%%P]（%s），属于静态环状缓冲拼接回放。", len(cyclicHits), strings.Join(cyclicHits, "、")),
 		)
 	}
 
@@ -280,12 +350,18 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 	bestCorrobRun := 0
 	bestCorrobDistinct := 0
 	bestCorrobPair := ""
+	bestRotCov := 0.0
+	bestRotDetail := ""
 	for i := 0; i < len(valid); i++ {
 		for j := i + 1; j < len(valid); j++ {
 			run, distinct, startA, startB := longestCommonNumericRun(valid[i].nums, valid[j].nums)
 			if run > bestRun || (run == bestRun && distinct > bestDistinct) {
 				bestRun = run
 				bestDistinct = distinct
+			}
+			if cov, blocks, jacc, ok := detectBlockRotationReplay(valid[i].nums, valid[j].nums); ok && cov > bestRotCov {
+				bestRotCov = cov
+				bestRotDetail = fmt.Sprintf("%s 与 %s 由 %d 个相同切片块旋转覆盖 %.1f%%（唯一集 Jaccard=%.3f）", valid[i].ev.ID, valid[j].ev.ID, blocks, cov*100, jacc)
 			}
 			if run < 25 || distinct < 15 {
 				continue
@@ -313,6 +389,35 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 				bestCorrobPair = valid[i].ev.ID + " 与 " + valid[j].ev.ID
 			}
 		}
+	}
+
+	// Impossible-speed check: <300ms for >=200 ints always flags local table
+	// replay; 300..1500ms requires cross-sample overlap (>=12 contiguous ints
+	// with >=8 distinct values) so legitimate ultra-fast inference hardware
+	// (e.g. Cerebras/Groq/Flash) is never falsely penalized.
+	if len(ultraFastSamples) > 0 {
+		add(
+			"fp_impossible_speed",
+			"fingerprint",
+			"数字指纹返回耗时异常（查表/回放）",
+			fmt.Sprintf("超 200 个整数在 300ms 内返回：%s，明显低于大语言模型正常生成耗时。", strings.Join(ultraFastSamples, "、")),
+		)
+	} else if len(moderateFastSamples) > 0 && bestRun >= 12 && bestDistinct >= 8 {
+		add(
+			"fp_impossible_speed",
+			"fingerprint",
+			"数字指纹返回耗时异常（查表/回放）",
+			fmt.Sprintf("超 200 个整数在 1.5s 内返回且存在跨样本连续重叠：%s，疑似查表/回放。", strings.Join(moderateFastSamples, "、")),
+		)
+	}
+
+	if bestRotDetail != "" {
+		add(
+			"fp_block_rotation_replay",
+			"fingerprint",
+			"数字指纹跨样本块旋转回放",
+			bestRotDetail+"，属于静态样本数组切块旋转重排回放。",
+		)
 	}
 	if bestCorrobRun >= 25 && bestCorrobDistinct >= 15 {
 		add(
@@ -363,6 +468,164 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 			break
 		}
 	}
+}
+
+func hasSignalCode(signals []AntiCheatSignal, code string) bool {
+	for _, s := range signals {
+		if s.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+// detectCyclicWrap detects exact modular wraparound a[i] == a[i%P] where a
+// static array of period P >= 80 is concatenated with its own prefix to hit an
+// arbitrary expected_count (tail length >= 12 with >= 10 distinct values).
+func detectCyclicWrap(nums []int) (period, tailLen, tailDistinct int, ok bool) {
+	n := len(nums)
+	if n < 92 {
+		return 0, 0, 0, false
+	}
+	for p := 80; p <= n-12; p++ {
+		match := true
+		for i := p; i < n; i++ {
+			if nums[i] != nums[i%p] {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		seen := make(map[int]struct{}, n-p)
+		for _, v := range nums[p:] {
+			seen[v] = struct{}{}
+		}
+		if len(seen) >= 10 {
+			return p, n - p, len(seen), true
+		}
+	}
+	return 0, 0, 0, false
+}
+
+type numericBlockMatch struct {
+	startA int
+	startB int
+	length int
+}
+
+// detectBlockRotationReplay detects static-array replay where a single cached
+// sample is split into <=8 blocks and rotated/permuted across slow, exact-count
+// responses (covering >=85% of the shorter sample with >=2 disjoint blocks of
+// length >=15 / >=12 distinct values, plus either unique-set Jaccard >= 0.96
+// with >=220 unique values OR explicit block-order inversion proving rotation).
+func detectBlockRotationReplay(a, b []int) (coverage float64, blockCount int, jaccard float64, ok bool) {
+	minLen := len(a)
+	if len(b) < minLen {
+		minLen = len(b)
+	}
+	if minLen < 120 {
+		return 0, 0, 0, false
+	}
+	usedA := make([]bool, len(a))
+	usedB := make([]bool, len(b))
+	matches := make([]numericBlockMatch, 0, 8)
+	covered := 0
+	for len(matches) < 8 {
+		run, distinct, sA, sB := longestUnusedCommonRun(a, b, usedA, usedB)
+		if run < 15 || distinct < 12 {
+			break
+		}
+		for k := 0; k < run; k++ {
+			usedA[sA+k] = true
+			usedB[sB+k] = true
+		}
+		matches = append(matches, numericBlockMatch{startA: sA, startB: sB, length: run})
+		covered += run
+	}
+	if len(matches) < 2 {
+		return 0, len(matches), 0, false
+	}
+	coverage = float64(covered) / float64(minLen)
+	if coverage < 0.85 {
+		return coverage, len(matches), 0, false
+	}
+	jacc, unionSize := uniqueIntJaccard(a, b)
+	inverted := false
+	for i := 0; i < len(matches) && !inverted; i++ {
+		for j := i + 1; j < len(matches); j++ {
+			if (matches[i].startA < matches[j].startA) != (matches[i].startB < matches[j].startB) {
+				inverted = true
+				break
+			}
+		}
+	}
+	if (jacc >= 0.96 && unionSize >= 220) || inverted {
+		return coverage, len(matches), jacc, true
+	}
+	return coverage, len(matches), jacc, false
+}
+
+func longestUnusedCommonRun(a, b []int, usedA, usedB []bool) (bestLen, bestDistinct, startA, startB int) {
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	bestEndA, bestEndB := 0, 0
+	for i := 1; i <= len(a); i++ {
+		if usedA[i-1] {
+			for j := range cur {
+				cur[j] = 0
+			}
+			prev, cur = cur, prev
+			continue
+		}
+		cur[0] = 0
+		for j := 1; j <= len(b); j++ {
+			if !usedB[j-1] && a[i-1] == b[j-1] {
+				cur[j] = prev[j-1] + 1
+				if cur[j] > bestLen {
+					bestLen = cur[j]
+					bestEndA = i
+					bestEndB = j
+				}
+			} else {
+				cur[j] = 0
+			}
+		}
+		prev, cur = cur, prev
+	}
+	if bestLen == 0 {
+		return 0, 0, 0, 0
+	}
+	startA = bestEndA - bestLen
+	startB = bestEndB - bestLen
+	seen := make(map[int]struct{}, bestLen)
+	for _, v := range a[startA:bestEndA] {
+		seen[v] = struct{}{}
+	}
+	return bestLen, len(seen), startA, startB
+}
+
+func uniqueIntJaccard(a, b []int) (jaccard float64, unionSize int) {
+	setA := make(map[int]struct{}, len(a))
+	for _, v := range a {
+		setA[v] = struct{}{}
+	}
+	setB := make(map[int]struct{}, len(b))
+	for _, v := range b {
+		setB[v] = struct{}{}
+	}
+	inter := 0
+	for v := range setA {
+		if _, ok := setB[v]; ok {
+			inter++
+		}
+	}
+	unionSize = len(setA) + len(setB) - inter
+	if unionSize == 0 {
+		return 0, 0
+	}
+	return float64(inter) / float64(unionSize), unionSize
 }
 
 func longestCommonNumericRun(a, b []int) (bestLen, bestDistinct, startA, startB int) {

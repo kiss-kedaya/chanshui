@@ -13,12 +13,15 @@ import (
 // skipped for an outage, a rate limit or a missing reference says nothing about
 // the channel, so a section with nothing left to count is left out and its
 // weight goes back to the others, the same way an unreliable injection fit is.
-func claudeChannelParts(v Verdict, model string, thinkingSelected bool) []integrity.Part {
+func claudeChannelParts(v Verdict, model string, thinkingSelected bool, penalized map[string]bool) []integrity.Part {
 	if !gateway.IsClaude(model) {
 		return nil
 	}
 	var parts []integrity.Part
 	add := func(key, label string, points, max int) {
+		if penalized[key] {
+			points = 0
+		}
 		parts = append(parts, integrity.Part{Key: key, Label: label, Applicable: true, Known: true, Points: points, MaxPoints: max})
 	}
 	if m, ok := v.Thinking.(map[string]any); ok && thinkingSelected {
