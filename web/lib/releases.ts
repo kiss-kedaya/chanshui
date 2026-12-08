@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.105",
+    title: "掺水？ v0.1.105",
+    published_at: "2026-12-08T22:20:00Z",
+    date: "2026-12-09",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.105",
+    items: [
+      "线上巡检全量修复：恢复上游模型库自动同步、修复 AWS Bedrock 坏签 400 截断误扣、修复反作弊注入分回弹与 6 语明细翻译",
+      "检测质量与速度升级：effort 实效与识图预算提升、Claude 编码题拒答自动纯文本回退、tool_use 1..355 双臂并发与 Tier-A 真 0 扣分",
+    ],
+  },
+  {
     tag: "v0.1.104",
     title: "掺水？ v0.1.104",
     published_at: "2026-12-08T20:05:00Z",
@@ -72,10 +83,20 @@ export const FALLBACK_RELEASES: ReleaseItem[] = [
     tag: "v0.1.98",
     title: "掺水？ v0.1.98",
     published_at: "2026-12-03T18:00:10Z",
-    date: "2026-12-03",
+    date: "2026-12-04",
     url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.98",
     items: [
       "现签 / 复签升级：改为解码签名 protobuf 内嵌时间戳（ch.f21）核验 5 分钟时效，精准抓出历史旧签池复用",
+    ],
+  },
+  {
+    tag: "v0.1.97",
+    title: "掺水？ v0.1.97",
+    published_at: "2026-12-03T13:53:46Z",
+    date: "2026-12-03",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.97",
+    items: [
+      "全站实时统计：首页与侧边栏新增「今日已检测 / 累计已检测」实时计数（含网页与公共 API 调用）",
     ],
   },
   {
@@ -124,6 +145,10 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.105": [
+    "Production audit overhaul: restored upstream model bank sync, fixed AWS Bedrock 400 truncation, fixed anti-cheat score bounce-back & full 6-locale detail i18n",
+    "Speed & accuracy upgrades: bumped effort/vision budgets, auto-fallback to decoded IQ prompt on refusal, concurrent tool_use 1..355 probe & true 0-deduction Tier-A checks",
+  ],
   "v0.1.104": [
     "Tiered anti-cheat (0% FP on re-signed channels): separated re-signing/buffering notices from active hijacking, adding cyclic wrap, block-rotation & paired tool_use 1..355 hijack checks",
     "Probe de-fingerprinting & behavioral fix: removed literal probe tags/dual-header tells, dynamicized canaries & fixed all 6 behavioral dimensions",

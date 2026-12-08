@@ -361,14 +361,21 @@ func TestAntiCheatHonestResignedBufferedChannelZeroFP(t *testing.T) {
 		Thinking:  map[string]any{"score": 10, "max_score": 12, "signature_present": true},
 		ClaudeDeep: map[string]any{"checks": []map[string]any{
 			{"name": "hi_usage", "pass": true},
-			{"name": "thinking_text_binding", "pass": false, "detail": "篡改 thinking 正文仍返回 HTTP 200（复签通道特征）"},
-			{"name": "sse_chunk_integrity", "pass": false, "detail": "纯数字流式呈固定 8 字符等宽切片（缓冲重切特征）"},
+			{"name": "thinking_text_binding", "pass": false, "soft": true, "detail": "篡改 thinking 正文仍返回 HTTP 200（复签通道特征）"},
+			{"name": "sse_chunk_integrity", "pass": false, "soft": true, "detail": "纯数字流式呈固定 8 字符等宽切片（缓冲重切特征）"},
 			{"name": "canary_range_hijack", "pass": true},
 			{"name": "tool_range_hijack", "pass": true},
 		}},
 	}
 	if ac := evaluateAntiCheat(v, "claude-opus-5-5"); ac != nil {
 		t.Fatalf("honest re-signed + buffered channel must have ZERO anticheat signals, got %+v", ac)
+	}
+	// Soft Tier-A checks must also incur 0 point deduction on the deep section.
+	total := buildTotal(v, "claude-opus-5-5")
+	for _, p := range total.Parts {
+		if p.Key == "deep" && p.Points != p.MaxPoints {
+			t.Fatalf("soft Tier-A failures must not deduct deep points, got %+v", p)
+		}
 	}
 }
 

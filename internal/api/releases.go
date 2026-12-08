@@ -38,12 +38,22 @@ type ReleasesPayload struct {
 	Releases  []ReleaseItem `json:"releases"`
 }
 
-type releasesCacheState struct {
-	payload   ReleasesPayload
-	etag      string
-	fetchedAt time.Time
-	hasLive   bool
+type releasesInFlight struct {
+	done    chan struct{}
+	payload ReleasesPayload
+	etag    string
 }
+
+type releasesCacheState struct {
+	payload      ReleasesPayload
+	etag         string
+	upstreamETag string
+	fetchedAt    time.Time
+	hasLive      bool
+	inFlight     *releasesInFlight
+}
+
+var releasesCSTZone = time.FixedZone("CST", 8*3600)
 
 var (
 	mdLinkRe = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
@@ -52,6 +62,11 @@ var (
 )
 
 var bundledReleases = []ReleaseItem{
+	{
+		Tag: "v0.1.105", Title: "掺水？ v0.1.105", PublishedAt: "2026-12-08T22:20:00Z", Date: "2026-12-09",
+		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.105",
+		Items: []string{"线上巡检全量修复：恢复上游模型库自动同步、修复 AWS Bedrock 坏签 400 截断误扣、修复反作弊注入分回弹与 6 语明细翻译", "检测质量与速度升级：effort 实效与识图预算提升、Claude 编码题拒答自动纯文本回退、tool_use 1..355 双臂并发与 Tier-A 真 0 扣分"},
+	},
 	{
 		Tag: "v0.1.104", Title: "掺水？ v0.1.104", PublishedAt: "2026-12-08T20:05:00Z", Date: "2026-12-09",
 		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.104",
@@ -140,10 +155,43 @@ func (s *Server) loadReleases(ctx context.Context) (ReleasesPayload, string) {
 		s.releasesMu.Unlock()
 		return cached.payload, cached.etag
 	}
+	if call := s.releasesCache.inFlight; call != nil {
+		s.releasesMu.Unlock()
+		select {
+		case <-call.done:
+			return call.payload, call.etag
+		case <-ctx.Done():
+			if len(cached.payload.Releases) > 0 {
+				return cached.payload, cached.etag
+			}
+			fallback := ReleasesPayload{
+				Source:    "bundled",
+				RepoURL:   releasesRepoURL,
+				FetchedAt: now.UTC().Format(time.RFC3339),
+				Releases:  append([]ReleaseItem(nil), bundledReleases...),
+			}
+			return fallback, releasesETag(fallback)
+		}
+	}
+	call := &releasesInFlight{done: make(chan struct{})}
+	s.releasesCache.inFlight = call
+	prevUpstreamETag := cached.upstreamETag
 	s.releasesMu.Unlock()
 
-	live, err := s.fetchGitHubReleases(ctx)
-	if err == nil && len(live) > 0 {
+	live, nextUpstreamETag, notModified, err := s.fetchGitHubReleases(ctx, prevUpstreamETag)
+	var out ReleasesPayload
+	var outETag string
+
+	s.releasesMu.Lock()
+	s.releasesCache.inFlight = nil
+	switch {
+	case err == nil && notModified && cached.hasLive && len(cached.payload.Releases) > 0:
+		s.releasesCache.fetchedAt = now
+		if nextUpstreamETag != "" {
+			s.releasesCache.upstreamETag = nextUpstreamETag
+		}
+		out, outETag = s.releasesCache.payload, s.releasesCache.etag
+	case err == nil && len(live) > 0:
 		payload := ReleasesPayload{
 			Source:    "github",
 			RepoURL:   releasesRepoURL,
@@ -151,34 +199,36 @@ func (s *Server) loadReleases(ctx context.Context) (ReleasesPayload, string) {
 			Releases:  live,
 		}
 		etag := releasesETag(payload)
-		s.releasesMu.Lock()
-		s.releasesCache = releasesCacheState{payload: payload, etag: etag, fetchedAt: now, hasLive: true}
-		s.releasesMu.Unlock()
-		return payload, etag
-	}
-
-	// On transient GitHub outage/rate-limit, reuse last good live cache if present.
-	if cached.hasLive && len(cached.payload.Releases) > 0 {
-		s.releasesMu.Lock()
+		s.releasesCache.payload = payload
+		s.releasesCache.etag = etag
+		s.releasesCache.upstreamETag = nextUpstreamETag
+		s.releasesCache.fetchedAt = now
+		s.releasesCache.hasLive = true
+		out, outETag = payload, etag
+	case cached.hasLive && len(cached.payload.Releases) > 0:
+		// On transient GitHub outage/rate-limit, reuse last good live cache.
 		s.releasesCache.fetchedAt = now.Add(-releasesCacheTTL + time.Minute)
-		s.releasesMu.Unlock()
-		return cached.payload, cached.etag
+		out, outETag = cached.payload, cached.etag
+	default:
+		fallback := ReleasesPayload{
+			Source:    "bundled",
+			RepoURL:   releasesRepoURL,
+			FetchedAt: now.UTC().Format(time.RFC3339),
+			Releases:  append([]ReleaseItem(nil), bundledReleases...),
+		}
+		etag := releasesETag(fallback)
+		s.releasesCache.payload = fallback
+		s.releasesCache.etag = etag
+		s.releasesCache.fetchedAt = now.Add(-releasesCacheTTL + time.Minute)
+		out, outETag = fallback, etag
 	}
-
-	fallback := ReleasesPayload{
-		Source:    "bundled",
-		RepoURL:   releasesRepoURL,
-		FetchedAt: now.UTC().Format(time.RFC3339),
-		Releases:  append([]ReleaseItem(nil), bundledReleases...),
-	}
-	etag := releasesETag(fallback)
-	s.releasesMu.Lock()
-	s.releasesCache = releasesCacheState{payload: fallback, etag: etag, fetchedAt: now.Add(-releasesCacheTTL + time.Minute)}
+	call.payload, call.etag = out, outETag
+	close(call.done)
 	s.releasesMu.Unlock()
-	return fallback, etag
+	return out, outETag
 }
 
-func (s *Server) fetchGitHubReleases(ctx context.Context) ([]ReleaseItem, error) {
+func (s *Server) fetchGitHubReleases(ctx context.Context, prevETag string) ([]ReleaseItem, string, bool, error) {
 	endpoint := strings.TrimSpace(s.opts.ReleasesURL)
 	if endpoint == "" {
 		endpoint = defaultReleasesAPIURL
@@ -187,10 +237,13 @@ func (s *Server) fetchGitHubReleases(ctx context.Context) ([]ReleaseItem, error)
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "chanshui-dev/releases-feed")
+	if prevETag != "" {
+		req.Header.Set("If-None-Match", prevETag)
+	}
 	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
@@ -200,15 +253,19 @@ func (s *Server) fetchGitHubReleases(ctx context.Context) ([]ReleaseItem, error)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 	defer resp.Body.Close()
+	nextETag := strings.TrimSpace(resp.Header.Get("ETag"))
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, nextETag, true, nil
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, &httpStatusError{status: resp.StatusCode}
+		return nil, "", false, &httpStatusError{status: resp.StatusCode}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 	var gh []struct {
 		TagName     string `json:"tag_name"`
@@ -220,7 +277,7 @@ func (s *Server) fetchGitHubReleases(ctx context.Context) ([]ReleaseItem, error)
 		Prerelease  bool   `json:"prerelease"`
 	}
 	if err := json.Unmarshal(raw, &gh); err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 	out := make([]ReleaseItem, 0, len(gh))
 	for _, rel := range gh {
@@ -231,10 +288,7 @@ func (s *Server) fetchGitHubReleases(ctx context.Context) ([]ReleaseItem, error)
 		if len(items) == 0 {
 			continue
 		}
-		date := ""
-		if len(rel.PublishedAt) >= 10 {
-			date = rel.PublishedAt[:10]
-		}
+		date := releaseDateCST(rel.PublishedAt)
 		url := strings.TrimSpace(rel.HTMLURL)
 		if url == "" {
 			url = releasesRepoURL + "/tag/" + rel.TagName
@@ -255,7 +309,17 @@ func (s *Server) fetchGitHubReleases(ctx context.Context) ([]ReleaseItem, error)
 			break
 		}
 	}
-	return out, nil
+	return out, nextETag, false, nil
+}
+
+func releaseDateCST(publishedAt string) string {
+	if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(publishedAt)); err == nil {
+		return ts.In(releasesCSTZone).Format("2006-01-02")
+	}
+	if len(publishedAt) >= 10 {
+		return publishedAt[:10]
+	}
+	return ""
 }
 
 type httpStatusError struct{ status int }

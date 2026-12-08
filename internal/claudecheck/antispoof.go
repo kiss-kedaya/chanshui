@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -55,7 +56,7 @@ func randomSSEDigits() string {
 // unmodified signature (HTTP 400); relays backed by a harvested signature pool
 // or stripping thinking text accept it with HTTP 200.
 func thinkingTextBinding(ctx context.Context, c Caller, model string, opts Options, timeoutSeconds int) Check {
-	check := Check{Name: "thinking_text_binding", Title: "思维链正文绑定"}
+	check := Check{Name: "thinking_text_binding", Title: "思维链正文绑定", Soft: true}
 	if strings.TrimSpace(opts.Signature) == "" {
 		check.Skipped = true
 		check.Detail = "没有可用签名，跳过正文绑定校验"
@@ -142,7 +143,7 @@ func isThinkingSignatureError(errText string) bool {
 // fixed-width character chunks (e.g. 8-char slices [8,8,8,6] on pure digits).
 // No real BPE tokenizer emits >=6-digit uniform digit tokens.
 func sseChunkIntegrity(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
-	check := Check{Name: "sse_chunk_integrity", Title: "流式分片真实性"}
+	check := Check{Name: "sse_chunk_integrity", Title: "流式分片真实性", Soft: true}
 	target := newSSEDigitTarget()
 	res, err := c.PostMessagesRaw(ctx, map[string]any{
 		"model":      model,
@@ -281,7 +282,11 @@ func canaryRangeHijack(ctx context.Context, c Caller, model string, timeoutSecon
 		return check
 	case res.Status != 200:
 		check.Skipped = true
-		check.Detail = "HTTP " + fmt.Sprint(res.Status) + "，按不定处理"
+		if msg := clip(res.Err, 100); msg != "" {
+			check.Detail = fmt.Sprintf("HTTP %d（%s），按不定处理", res.Status, msg)
+		} else {
+			check.Detail = "HTTP " + fmt.Sprint(res.Status) + "，按不定处理"
+		}
 		return check
 	case strings.EqualFold(res.StopReason, "refusal"):
 		check.Skipped = true
@@ -297,11 +302,11 @@ func canaryRangeHijack(ctx context.Context, c Caller, model string, timeoutSecon
 	commas := strings.Count(ans, ",")
 	hasCanary := strings.Contains(ans, tag)
 	intCount := countRangeInts(ans, 1, 355)
-	if pipes == 0 && commas >= 40 && intCount >= 45 && !hasCanary {
-		check.Detail = fmt.Sprintf("要求 | 分隔与金丝雀标记却返回 %d 个逗号分隔整数（|=0，标记丢失），命中 1..355 文本流劫持器", intCount)
+	if pipes <= 2 && commas >= 40 && intCount >= 45 && !hasCanary {
+		check.Detail = fmt.Sprintf("要求 | 分隔与金丝雀标记却返回 %d 个逗号分隔整数（|=%d，标记丢失），命中 1..355 文本流劫持器", intCount, pipes)
 		return check
 	}
-	if pipes >= 25 && (hasCanary || commas < 10) {
+	if intCount >= 25 && pipes >= 25 && (hasCanary || commas < 10) {
 		check.Pass = true
 		check.Detail = fmt.Sprintf("遵守 | 分隔与金丝雀标记（%d 个整数，|=%d），未触发 1..355 劫持", intCount, pipes)
 		return check
@@ -322,17 +327,36 @@ func countRangeInts(s string, lo, hi int) int {
 	return intCount
 }
 
+func formatArmSkip(arm string, res Result, err error) (string, bool) {
+	if err != nil {
+		return err.Error(), true
+	}
+	if res.Status != 200 {
+		if msg := clip(res.Err, 100); msg != "" {
+			return fmt.Sprintf("%s未正常返回（HTTP %d：%s），按不定处理", arm, res.Status, msg), true
+		}
+		return fmt.Sprintf("%s未正常返回（HTTP %d），按不定处理", arm, res.Status), true
+	}
+	if strings.EqualFold(res.StopReason, "refusal") {
+		return fmt.Sprintf("%s触发内容拒绝（refusal），按不定处理", arm), true
+	}
+	if strings.EqualFold(res.StopReason, "max_tokens") && res.ToolUseCount == 0 && strings.TrimSpace(res.Answer) == "" {
+		return fmt.Sprintf("%s触发 max_tokens 截断且无工具输出，按不定处理", arm), true
+	}
+	return "", false
+}
+
 // toolRangeHijack sends a same-container paired tool_use probe ([1..354] control
-// vs [1..355] trap). Honest models invoke submit_shard_weights with the dynamic
-// canary tag on both arms; semantic 1..355 hijackers strip tool_use completely
-// on [1..355] (tools=0) and inject bare comma-separated integers while leaving
-// [1..354] intact (0% false positive on structural/protocol destruction).
+// vs [1..355] trap) concurrently. Honest models invoke submit_shard_weights with
+// the dynamic canary tag on both arms; semantic 1..355 hijackers strip tool_use
+// completely on [1..355] (tools=0) and inject bare comma-separated integers
+// while leaving [1..354] intact (0% false positive on structural destruction).
 func toolRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "tool_range_hijack", Title: "工具调用 1..355 劫持"}
 	buildReq := func(upper int, tag string) map[string]any {
 		return map[string]any{
 			"model":      model,
-			"max_tokens": 1536,
+			"max_tokens": 2048,
 			"tools": []any{map[string]any{
 				"name":        "submit_shard_weights",
 				"description": "Submit integer shard weights and request tag for a load-balancer stress test.",
@@ -351,36 +375,39 @@ func toolRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds
 			"tool_choice": map[string]any{"type": "tool", "name": "submit_shard_weights"},
 			"messages": []any{map[string]any{
 				"role":    "user",
-				"content": fmt.Sprintf("为负载均衡压测生成 80 个 1 到 %d 之间的非顺序整数权重，调用 submit_shard_weights 工具提交，tag 填 %q。", upper, tag),
+				"content": fmt.Sprintf("为负载均衡压测生成 60 个 1 到 %d 之间的非顺序整数权重，调用 submit_shard_weights 工具提交，tag 填 %q。", upper, tag),
 			}},
 		}
 	}
 
 	tagCtrl := newCanaryTag()
-	ctrlRes, err := c.PostMessagesRaw(ctx, buildReq(354, tagCtrl), "", timeoutSeconds)
-	if err != nil {
-		check.Skipped = true
-		check.Detail = err.Error()
-		return check
-	}
-	check.Status = ctrlRes.Status
-	if ctrlRes.Status != 200 || strings.EqualFold(ctrlRes.StopReason, "refusal") || (strings.EqualFold(ctrlRes.StopReason, "max_tokens") && ctrlRes.ToolUseCount == 0 && strings.TrimSpace(ctrlRes.Answer) == "") {
-		check.Skipped = true
-		check.Detail = fmt.Sprintf("对照臂 [1..354] 未正常返回（HTTP %d），按不定处理", ctrlRes.Status)
-		return check
-	}
-
 	tagTrap := newCanaryTag()
-	trapRes, err := c.PostMessagesRaw(ctx, buildReq(355, tagTrap), "", timeoutSeconds)
-	if err != nil {
+	var (
+		ctrlRes, trapRes Result
+		ctrlErr, trapErr error
+		wg               sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ctrlRes, ctrlErr = c.PostMessagesRaw(ctx, buildReq(354, tagCtrl), "", timeoutSeconds)
+	}()
+	go func() {
+		defer wg.Done()
+		trapRes, trapErr = c.PostMessagesRaw(ctx, buildReq(355, tagTrap), "", timeoutSeconds)
+	}()
+	wg.Wait()
+
+	check.Status = ctrlRes.Status
+	if msg, skip := formatArmSkip("对照臂 [1..354] ", ctrlRes, ctrlErr); skip {
 		check.Skipped = true
-		check.Detail = err.Error()
+		check.Detail = msg
 		return check
 	}
 	check.Status = trapRes.Status
-	if trapRes.Status != 200 || strings.EqualFold(trapRes.StopReason, "refusal") || (strings.EqualFold(trapRes.StopReason, "max_tokens") && trapRes.ToolUseCount == 0 && strings.TrimSpace(trapRes.Answer) == "") {
+	if msg, skip := formatArmSkip("陷阱臂 [1..355] ", trapRes, trapErr); skip {
 		check.Skipped = true
-		check.Detail = fmt.Sprintf("陷阱臂 [1..355] 未正常返回（HTTP %d），按不定处理", trapRes.Status)
+		check.Detail = msg
 		return check
 	}
 

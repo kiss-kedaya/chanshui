@@ -273,7 +273,21 @@ func signatureFresh(ctx context.Context, c Caller, model string, opts Options, t
 		return res, time.Now()
 	}
 	first, firstAt := ask("17*19 等于多少？直接给结果。 [ref:" + randomNonceHex(3) + "]")
-	second, secondAt := ask("41*43 等于多少？直接给结果。 [ref:" + randomNonceHex(3) + "]")
+	// When Q6/Q7 already supplied a real signature in opts.Signature and our
+	// first probe returned a signature, reuse opts.Signature as the second
+	// distinct-prompt sample instead of firing a redundant effort=high turn.
+	priorSig := strings.TrimSpace(opts.Signature)
+	var second Result
+	var secondAt time.Time
+	if priorSig != "" && strings.TrimSpace(first.Signature) != "" {
+		second = Result{Status: first.Status, Signature: priorSig}
+		secondAt = opts.SignatureCapturedAt
+		if secondAt.IsZero() {
+			secondAt = firstAt
+		}
+	} else {
+		second, secondAt = ask("41*43 等于多少？直接给结果。 [ref:" + randomNonceHex(3) + "]")
+	}
 	check.Status = second.Status
 	if check.Status == 0 {
 		check.Status = first.Status
@@ -286,12 +300,12 @@ func signatureFresh(ctx context.Context, c Caller, model string, opts Options, t
 	if s := strings.TrimSpace(second.Signature); s != "" {
 		samples = append(samples, sigSample{raw: s, info: thinking.InspectSignature(s, secondAt)})
 	}
-	if s := strings.TrimSpace(opts.Signature); s != "" {
+	if priorSig != "" && strings.TrimSpace(second.Signature) != priorSig {
 		at := opts.SignatureCapturedAt
 		if at.IsZero() {
 			at = firstAt
 		}
-		samples = append(samples, sigSample{raw: s, info: thinking.InspectSignature(s, at)})
+		samples = append(samples, sigSample{raw: priorSig, info: thinking.InspectSignature(priorSig, at)})
 	}
 	if len(samples) == 0 {
 		check.Skipped = true

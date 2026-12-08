@@ -4,7 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import Icon from "@/components/Icon";
 import { useI18n } from "@/lib/i18n";
 
-const DISMISS_KEY = "chanshui-deep-banner-v103";
+const DISMISS_KEY = "chanshui-deep-banner-v105";
 
 export default function DeepCheckBanner() {
   const { t } = useI18n();
@@ -44,8 +44,11 @@ export default function DeepCheckBanner() {
           <Icon name="spark" width="11" height="11" />
           <span>NEW</span>
         </span>
-        <p className="deep-banner-text">
-          {t("Claude 深度体检已更新深入检测机制：新增思维链正文绑定、假流式重切与 1..355 劫持探测")}
+        <p
+          className="deep-banner-text"
+          title={t("Claude 深度体检已升级：新增同容器 tool_use 1..355 劫持、精确模回绕/块旋转反作弊，复签通道零误杀")}
+        >
+          {t("Claude 深度体检已升级：新增同容器 tool_use 1..355 劫持、精确模回绕/块旋转反作弊，复签通道零误杀")}
         </p>
         <button type="button" className="deep-banner-cta" onClick={handleTry}>
           <span>{t("立即体验")}</span>

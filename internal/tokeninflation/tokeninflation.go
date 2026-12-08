@@ -471,7 +471,7 @@ func RunWithRand(ctx context.Context, gw gateway.Client, model string, timeoutSe
 
 func summarize(res *Result, firstValid, lastValid *Round, hiddenReasoningSeen bool) {
 	var sumEstIn, sumRepIn int
-	var sumEstOut, sumRepOut int
+	var sumEstOut, sumRepOut, sumEffRepOut int
 	var inUsable, outUsable int
 	var maxInPct, maxOutPct *float64
 	var statusSignal float64
@@ -532,6 +532,7 @@ func summarize(res *Result, firstValid, lastValid *Round, hiddenReasoningSeen bo
 			if r.HiddenReasoning && r.ThinkingTokens > 0 && effRepOut > r.ThinkingTokens {
 				effRepOut -= r.ThinkingTokens
 			}
+			sumEffRepOut += effRepOut
 			effPct := round1((float64(effRepOut) - float64(r.EstimatedOutput)) / float64(r.EstimatedOutput) * 100)
 			if r.EstimatedOutput >= 100 {
 				if maxOutPct == nil || effPct > *maxOutPct {
@@ -580,7 +581,11 @@ func summarize(res *Result, firstValid, lastValid *Round, hiddenReasoningSeen bo
 	}
 
 	inStr := formatSignedPct(res.InputInflationPct)
-	outStr := formatSignedPct(res.OutputInflationPct)
+	outDisplayPct := res.OutputInflationPct
+	if hiddenReasoningSeen && outUsable > 0 && sumEstOut > 0 {
+		outDisplayPct = calcPct(sumEffRepOut, sumEstOut)
+	}
+	outStr := formatSignedPct(outDisplayPct)
 
 	switch {
 	case hasSignal && statusSignal >= InflatedPct:

@@ -173,7 +173,7 @@ func audit(ctx context.Context, c Caller, model, source, priorUser string, m Met
 			StopOnInvalidSignature: true,
 		})
 		v.TamperStatus = tampered.Status
-		v.TamperError = clipText(tampered.Err, 300)
+		v.TamperError = clipText(tampered.Err, 512)
 		localFakeTamper := IsLocalReplayTamperError(tampered.Err)
 		if localFakeTamper {
 			v.SigForged = true
@@ -326,6 +326,12 @@ func thinkingReason(v Verdict) string {
 		return source + mismatch + fmt.Sprintf("签名 %d/2；原始签名续轮失败；篡改拒绝 %d/2。", v.SignatureScore, v.TamperScore)
 	}
 	if !v.TamperRejected {
+		if v.TamperStatus == 400 {
+			return source + mismatch + "原始签名可续轮，篡改签名返回 HTTP 400 但报错未含 signature 关键字，无法确认是否校验签名。"
+		}
+		if v.TamperStatus != 0 && v.TamperStatus != 200 {
+			return source + mismatch + fmt.Sprintf("原始签名可续轮，篡改签名返回 HTTP %d（未按规范 400 拒签）。", v.TamperStatus)
+		}
 		return source + mismatch + "原始签名可续轮，但篡改签名仍被接受：签名未透传或未校验。"
 	}
 	parts := []string{

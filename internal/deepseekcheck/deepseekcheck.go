@@ -303,14 +303,31 @@ func Run(ctx context.Context, client Client, model string, opts Options, timeout
 	return v
 }
 
+func isRateLimit400(status int, body []byte, errText string) bool {
+	if status != 400 && status != 403 {
+		return false
+	}
+	lower := strings.ToLower(string(body) + " " + errText)
+	for _, kw := range []string{
+		"rate limit", "rate_limit", "too many requests", "concurrency",
+		"concurrent", "quota", "overloaded", "server is busy",
+		"限流", "并发", "请求过于频繁", "配额",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func evalLogprobs(res RawResponse, err error) Check {
 	c := Check{Name: "logprobs", Title: "Logprobs 透传", Status: res.Status}
-	if isTransient(res.Status, err) {
+	if isTransient(res.Status, err) || isRateLimit400(res.Status, res.Body, res.Err) {
 		c.Skipped = true
 		if err != nil {
 			c.Detail = fmt.Sprintf("请求超时或网络波动（%s），标不定", clip(err.Error(), 80))
 		} else {
-			c.Detail = fmt.Sprintf("HTTP %d，上游暂不可用，标不定", res.Status)
+			c.Detail = fmt.Sprintf("HTTP %d，上游暂不可用或限流，标不定", res.Status)
 		}
 		return c
 	}
@@ -465,8 +482,9 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 			defer wg.Done()
 			r, e := client.PostChatRaw(ctx, "/chat/completions", s.body, timeout)
 			o := outcome{name: s.name, status: r.Status, err: e}
-			if e != nil || r.Status == 0 || r.Status == 408 || r.Status == 429 || r.Status == 502 || r.Status == 503 || r.Status == 504 {
+			if e != nil || r.Status == 0 || r.Status == 408 || r.Status == 429 || r.Status == 502 || r.Status == 503 || r.Status == 504 || isRateLimit400(r.Status, r.Body, r.Err) {
 				o.note = fmt.Sprintf("%s:不定(%d)", s.name, r.Status)
+				o.status = 429
 				outs[idx] = o
 				return
 			}
@@ -569,7 +587,7 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 
 func evalSSEWire(res RawResponse, err error) Check {
 	c := Check{Name: "sse_wire", Title: "SSE 原生流式帧", Status: res.Status}
-	if isTransient(res.Status, err) {
+	if isTransient(res.Status, err) || isRateLimit400(res.Status, res.Body, res.Err) {
 		c.Skipped = true
 		c.Detail = "流式探针超时或上游波动，标不定"
 		return c

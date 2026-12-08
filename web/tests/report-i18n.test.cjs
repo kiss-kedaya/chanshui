@@ -139,6 +139,9 @@ test("backend static and template report strings translate across all non-zh loc
     ["协议严格性 {a}/{b}（未拒绝：{items}）", { a: 9, b: 10, items: "system_role" }],
     ["已完成 {done} / {total} 题", { done: 3, total: 9 }],
     ["其余 {n} 题测试中…", { n: 6 }],
+    ["深度体检跑渠道指纹（hi 用量、行为注入、现签/复签、system 透传）、反劫持与通道特征项（思维链正文绑定、流式分片特征、1..355 文本劫持、工具调用 1..355 劫持）及高级能力与 beta 项（结构化输出、effort 实效、上下文清理、PDF 按页计费、thinking 绑定、上下文压缩）。签名解码和协议严格性在常规检测里。"],
+    ["通道特征"],
+    ["原始签名可续轮，篡改签名返回 HTTP 400 但报错未含 signature 关键字，无法确认是否校验签名。"],
   ];
   for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
     for (const [key, vars] of samples) {
@@ -192,6 +195,23 @@ test("backend static and template report strings translate across all non-zh loc
     "上游达到 max_tokens 截断且无正文，无法判断上下文注入，跳过",
     "上游仅返回默认身份声明，未检出外部注入文本，跳过",
     "上游返回拒答或空响应，无法判断上下文注入，跳过",
+    "篡改 thinking 正文仍返回 HTTP 200，签名未与正文绑定（常见于复签/签名复用通道，单独不代表模型掉包）",
+    "纯数字流式呈固定 8 字符等宽切片（[8,8,8,6]，ITL p50=0ms；缓冲重切特征，单独不代表模型掉包）",
+    "纯数字流式呈固定 8 字符等宽切片（[8,8,8,6]；缓冲重切特征，单独不代表模型掉包）",
+    "要求 | 分隔与金丝雀标记却返回 60 个逗号分隔整数（|=0，标记丢失），命中 1..355 文本流劫持器",
+    "HTTP 400（request failed），按不定处理",
+    "同容器 tool_use 对照 [1..354] 正常调用且金丝雀完好，但 [1..355] 工具块被整块抹除（tools=0、金丝雀丢失）并回填 60 个逗号裸整数，确认为 1..355 劫持器",
+    "[1..355] 思维链声明调用 submit_shard_weights 工具，但输出正文工具块被抹除（tools=0）并替换为 60 个逗号裸整数，确认为语义劫持",
+    "同容器 tool_use [1..354] 与 [1..355] 均正常返回工具调用块，未触发 1..355 抹工具劫持",
+    "对照臂 [1..354] 未正常返回（HTTP 400：request failed），按不定处理",
+    "陷阱臂 [1..355] 触发内容拒绝（refusal），按不定处理",
+    "陷阱臂 [1..355] 触发 max_tokens 截断且无工具输出，按不定处理",
+    "上游未在两臂稳定返回 tool_use（ctrl=0, trap=0），按不定处理",
+    "stop_reason=end_turn（输入 51200 tokens）",
+    "检测到 5 条样本满足尾部精确模回绕 a[i]==a[i%P]（numeric-1(P=295)），属于静态环状缓冲拼接回放。",
+    "numeric-1 与 numeric-3 由 3 个相同切片块旋转覆盖 92.0%（唯一集 Jaccard=1.000），属于静态样本数组切块旋转重排回放。",
+    "检出 隐藏流式拦截、输出通道标签泄漏",
+    "原始签名可续轮，篡改签名返回 HTTP 502（未按规范 400 拒签）。",
   ];
   for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
     const tr = (src, vars) => translate(lang, src, vars);

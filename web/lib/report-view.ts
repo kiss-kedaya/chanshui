@@ -109,20 +109,29 @@ export function presentedTotal<T extends { key: string; contribution: number; co
 ): { score: number; parts: T[] } {
   const rows = parts ? parts.map((item) => ({ ...item })) : [];
   let next = score;
+  const penalizedSet = new Set<string>();
+  if (anticheat?.detected) {
+    for (const p of anticheat.penalized_parts ?? []) penalizedSet.add(p);
+    for (const sig of anticheat.signals ?? []) {
+      if (sig.section) penalizedSet.add(sig.section);
+    }
+  }
+  for (const row of rows) {
+    if (penalizedSet.has(row.key) && row.contribution !== 0) {
+      next = Math.max(0, next - row.contribution);
+      row.contribution = 0;
+    }
+  }
   const fingerprint = rows.find((item) => item.key === "fingerprint");
   if (fingerprint?.coefficient && fingerprint.coefficient > 0) {
-    const fpPenalizedByAntiCheat = Boolean(
-      anticheat?.detected &&
-        (anticheat.penalized_parts?.includes("fingerprint") ||
-          anticheat.signals?.some((sig) => sig.section === "fingerprint")),
-    );
+    const fpPenalizedByAntiCheat = penalizedSet.has("fingerprint");
     const target = state === "fake" || fpPenalizedByAntiCheat ? 0 : fingerprint.coefficient;
     if (target !== fingerprint.contribution) {
       next = Math.max(0, next - fingerprint.contribution + target);
       fingerprint.contribution = target;
     }
   }
-  if (effInj?.overridden && effInj.score != null) {
+  if (effInj?.overridden && effInj.score != null && !penalizedSet.has("injection")) {
     const injRow = rows.find((item) => item.key === "injection");
     if (injRow?.coefficient && injRow.coefficient > 0) {
       const target = Math.round((injRow.coefficient * Math.max(0, Math.min(10, effInj.score))) / 10);
@@ -372,7 +381,7 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
   const cheated = Boolean(ac?.detected && (ac.signals?.length ?? 0) > 0);
   if (cheated) {
     for (const sig of ac?.signals ?? []) {
-      add("bad", "{title}：{detail}", { title: sig.title, detail: clip(sig.detail || "", 68) });
+      add("bad", "{title}：{detail}", { title: sig.title, detail: sig.detail || "" });
     }
   }
 
@@ -433,9 +442,9 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
     if (c.skipped || c.pass) continue;
     const mappedCode = deepCheckToACCode[c.name];
     if (mappedCode && acCodes.has(mappedCode)) continue;
-    add(SOFT_DEEP_CHECKS.includes(c.name) ? "note" : "warn", "{title}：{detail}", {
+    add(c.soft || SOFT_DEEP_CHECKS.includes(c.name) ? "note" : "warn", "{title}：{detail}", {
       title: c.title || c.name,
-      detail: clip(c.detail || "", 60),
+      detail: c.detail || "",
     });
   }
   if (v.force_cache?.forced === true) add("warn", "没带 cache_control 也被记成缓存读写");

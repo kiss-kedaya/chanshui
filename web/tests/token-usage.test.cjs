@@ -74,8 +74,8 @@ test("estimateAuditTokens adjusts dynamically by model family and toggles", () =
     claudeDeep: true,
     forceCache: true,
   });
-  assert.equal(withConvAndExtras.minK, 147);
-  assert.equal(withConvAndExtras.maxK, 230);
+  assert.equal(withConvAndExtras.minK, 182);
+  assert.equal(withConvAndExtras.maxK, 285);
 
   assert.equal(formatTokenRange(12, 28, "zh"), "≈ 1.2–2.8 万 token");
   assert.equal(formatTokenRange(32, 75, "en"), "~32k–75k tokens");

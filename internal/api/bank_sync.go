@@ -8,7 +8,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -69,6 +71,10 @@ func fetchSyncJSON(ctx context.Context, c *http.Client, url string, out any) err
 		return e
 	}
 	req.Header.Set("User-Agent", "chanshui-model-bank-sync")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" && strings.EqualFold(req.URL.Hostname(), "api.github.com") {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	resp, e := c.Do(req)
 	if e != nil {
 		return e
@@ -115,7 +121,19 @@ func (s *Server) startBankSync() {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.Proxy = nil
 		defer tr.CloseIdleConnections()
-		client := &http.Client{Transport: tr, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return fmt.Errorf("sync redirect blocked") }}
+		client := &http.Client{
+			Transport: tr,
+			Timeout:   30 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return fmt.Errorf("too many sync redirects")
+				}
+				if !strings.EqualFold(req.URL.Scheme, "https") || !isAllowedSyncHost(req.URL.Hostname()) {
+					return fmt.Errorf("sync redirect blocked: %s", req.URL.Hostname())
+				}
+				return nil
+			},
+		}
 		for {
 			ctx, cancel := context.WithTimeout(s.ctx, 65*time.Second)
 			e := s.syncBank(ctx, client)
@@ -125,7 +143,7 @@ func (s *Server) startBankSync() {
 				if s.ctx.Err() != nil {
 					return
 				}
-				log.Print("model bank sync unavailable; retaining last verified bank")
+				log.Printf("model bank sync unavailable (%v); retaining last verified bank", e)
 				delay = 5 * time.Minute
 			} else {
 				log.Print("model bank background sync checked")
@@ -139,4 +157,13 @@ func (s *Server) startBankSync() {
 			}
 		}
 	}()
+}
+
+func isAllowedSyncHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "api.github.com", "raw.githubusercontent.com", "github.com":
+		return true
+	default:
+		return false
+	}
 }

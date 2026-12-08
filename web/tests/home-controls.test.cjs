@@ -268,7 +268,8 @@ test("DeepCheckBanner renders desktop floating notice with NEW badge, CTA, and d
   assert.match(html, /class="deep-banner-wrap"/);
   assert.match(html, /class="deep-banner-badge"/);
   assert.match(html, />NEW</);
-  assert.match(html, /Claude 深度体检已更新深入检测机制/);
+  assert.match(html, /Claude 深度体检已升级/);
+  assert.match(html, /title="Claude 深度体检已升级/);
   assert.match(html, /立即体验/);
   assert.match(html, /aria-label="关闭提示"/);
 });

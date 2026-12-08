@@ -113,8 +113,9 @@ test("deep audit failures warn, skips stay silent, beta features are only notes"
   const soft = reportVerdict(clean({ claude_deep: deep([check("context_compact", false), check("thinking_binding", false)]) }), "match");
   assert.equal(soft.level, "ok");
   assert.deepEqual(soft.findings.map((f) => f.tone), ["note", "note"]);
+  // Full detail is preserved here so ScoreHero translates full templates before clipping.
   const long = reportVerdict(clean({ claude_deep: deep([check("injection", false, { detail: "x".repeat(200) })]) }), "match");
-  assert.equal(long.findings[0].vars.detail.length, 61);
+  assert.equal(long.findings[0].vars.detail.length, 200);
   assert.equal(reportVerdict(clean({ force_cache: { steps: [], forced: true, conclusion: "", note: "" } }), "match").level, "caution");
   assert.equal(reportVerdict(clean({ force_cache: { steps: [], forced: false, conclusion: "", note: "" } }), "match").level, "ok");
 });
@@ -610,4 +611,23 @@ test("kimi_kvv chips and reportVerdict findings", () => {
   assert.equal(chip(okChips, "pattern").value, "完整");
   assert.equal(chip(okChips, "tokens").value, "命中");
   assert.equal(chip(okChips, "schema").value, "合规");
+});
+
+test("presentedTotal keeps anti-cheat-zeroed injection at 0 even when effInj.overridden is true", () => {
+  const presentedTotal = (...args) => plain(scope.exports.presentedTotal(...args));
+  const parts = [
+    { key: "fingerprint", contribution: 0, coefficient: 30, applicable: true },
+    { key: "injection", contribution: 0, coefficient: 15, applicable: true },
+    { key: "iq", contribution: 25, coefficient: 25, applicable: true },
+  ];
+  const ac = {
+    detected: true,
+    confirmed_count: 2,
+    penalized_parts: ["fingerprint", "injection", "deep", "thinking"],
+    signals: [{ code: "fp_cyclic_wrap", section: "fingerprint", severity: "confirmed", title: "x", detail: "y" }],
+  };
+  const effInj = { inj: 10, score: 10, reliable: true, visible: true, overridden: true };
+  const res = presentedTotal(25, parts, "match", ac, effInj);
+  assert.equal(res.score, 25);
+  assert.equal(res.parts.find((p) => p.key === "injection").contribution, 0);
 });

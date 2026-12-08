@@ -859,6 +859,13 @@ func TestCanaryRangeHijackDetectsHijackerAndPassesClean(t *testing.T) {
 	if !passCheck.Pass || passCheck.Skipped {
 		t.Fatalf("pipe + canary output should pass: %+v", passCheck)
 	}
+
+	// 3. Pipe table with zero integers must NOT false-pass canary_range_hijack -> skip
+	pipeOnlyCaller := &fakeCaller{result: Result{Status: 200, Answer: strings.Repeat("a|b|", 20) + "CHK_A1B2C3"}}
+	skipPipeOnly := canaryRangeHijack(context.Background(), pipeOnlyCaller, "claude-opus-5-5", 10)
+	if !skipPipeOnly.Skipped || skipPipeOnly.Pass {
+		t.Fatalf("pipe-only text with 0 ints must skip: %+v", skipPipeOnly)
+	}
 }
 
 func TestToolRangeHijackCatchesToolStrippingAndPassesClean(t *testing.T) {
@@ -917,6 +924,19 @@ func TestToolRangeHijackCatchesToolStrippingAndPassesClean(t *testing.T) {
 	skipCheck := toolRangeHijack(context.Background(), noToolCaller, "claude-opus-5-5", 10)
 	if !skipCheck.Skipped || skipCheck.Pass {
 		t.Fatalf("expected skip when neither arm uses tools, got %+v", skipCheck)
+	}
+
+	// 5. Tier-A checks carry Soft=true and effortScaling skips on numeric cap saturation without stop_reason.
+	if !thinkingTextBinding(context.Background(), &fakeCaller{result: Result{Status: 200}}, "claude-opus-5-5", Options{Signature: "s"}, 10).Soft {
+		t.Fatal("thinking_text_binding must be Soft=true")
+	}
+	if !sseChunkIntegrity(context.Background(), &fakeCaller{result: Result{Status: 200}}, "claude-opus-5-5", 10).Soft {
+		t.Fatal("sse_chunk_integrity must be Soft=true")
+	}
+	satNoReason := &fakeCaller{result: Result{Status: 200, OutputTokens: 6144, StopReason: "end_turn"}}
+	satCheck := effortScaling(context.Background(), satNoReason, "claude-opus-5-5", 10)
+	if !satCheck.Skipped || satCheck.Pass {
+		t.Fatalf("effortScaling saturated at 6144 without stop_reason=max_tokens must skip: %+v", satCheck)
 	}
 }
 

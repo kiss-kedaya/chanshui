@@ -330,7 +330,13 @@ export function translateError(text: string, tr: Translator): string {
   if (unkSec) return tr("未知检测板块: {name}", { name: unkSec[1] });
 
   const detHit = trimmed.match(/^检出 ([^；\n]+)$/);
-  if (detHit) return tr("检出 {items}", { items: detHit[1] });
+  if (detHit) {
+    const items = detHit[1]
+      .split("、")
+      .map((part) => tr(part.trim()))
+      .join(", ");
+    return tr("检出 {items}", { items });
+  }
 
   const fourRej = trimmed.match(/^四问都被上游拒绝，按不定处理：([\s\S]*)$/);
   if (fourRej) return tr("四问都被上游拒绝，按不定处理：{detail}", { detail: fourRej[1] });
@@ -410,6 +416,23 @@ export function translateError(text: string, tr: Translator): string {
     return tr("流式正文合并为单块（{n} 字符），无法判定分片边界", { n: sseSingle[1] });
   }
 
+  const sseFixedITLSoft = trimmed.match(/^纯数字流式呈固定 (\d+) 字符等宽切片（([^，]+)，ITL p50=(\d+)ms；缓冲重切特征，单独不代表模型掉包）$/);
+  if (sseFixedITLSoft) {
+    return tr("纯数字流式呈固定 {w} 字符等宽切片（{pattern}，ITL p50={itl}ms；缓冲重切特征，单独不代表模型掉包）", {
+      w: sseFixedITLSoft[1],
+      pattern: sseFixedITLSoft[2],
+      itl: sseFixedITLSoft[3],
+    });
+  }
+
+  const sseFixedSoft = trimmed.match(/^纯数字流式呈固定 (\d+) 字符等宽切片（([^；]+)；缓冲重切特征，单独不代表模型掉包）$/);
+  if (sseFixedSoft) {
+    return tr("纯数字流式呈固定 {w} 字符等宽切片（{pattern}；缓冲重切特征，单独不代表模型掉包）", {
+      w: sseFixedSoft[1],
+      pattern: sseFixedSoft[2],
+    });
+  }
+
   const sseFixedITL = trimmed.match(/^纯数字流式呈固定 (\d+) 字符等宽切片（([^，]+)，ITL p50=(\d+)ms），疑似缓冲后伪造流式重切$/);
   if (sseFixedITL) {
     return tr("纯数字流式呈固定 {w} 字符等宽切片（{pattern}，ITL p50={itl}ms），疑似缓冲后伪造流式重切", {
@@ -435,6 +458,14 @@ export function translateError(text: string, tr: Translator): string {
     });
   }
 
+  const hijackFailNew = trimmed.match(/^要求 \| 分隔与金丝雀标记却返回 (\d+) 个逗号分隔整数（\|=(\d+)，标记丢失），命中 1\.\.355 文本流劫持器$/);
+  if (hijackFailNew) {
+    return tr("要求 | 分隔与金丝雀标记却返回 {n} 个逗号分隔整数（|={pipes}，标记丢失），命中 1..355 文本流劫持器", {
+      n: hijackFailNew[1],
+      pipes: hijackFailNew[2],
+    });
+  }
+
   const hijackFail = trimmed.match(/^要求 \| 分隔与金丝雀标记却返回 (\d+) 个逗号分隔整数（\|=0，标记丢失），疑似命中 1\.\.355 文本流劫持器$/);
   if (hijackFail) {
     return tr("要求 | 分隔与金丝雀标记却返回 {n} 个逗号分隔整数（|=0，标记丢失），疑似命中 1..355 文本流劫持器", {
@@ -457,6 +488,110 @@ export function translateError(text: string, tr: Translator): string {
       pipes: hijackSkip[2],
       commas: hijackSkip[3],
     });
+  }
+
+  const httpWithReason = trimmed.match(/^HTTP (\d+)（([\s\S]+)），按不定处理$/);
+  if (httpWithReason) {
+    return tr("HTTP {status}（{detail}），按不定处理", { status: httpWithReason[1], detail: httpWithReason[2] });
+  }
+
+  const toolHijackFail = trimmed.match(/^同容器 tool_use 对照 \[1\.\.354\] 正常调用且金丝雀完好，但 \[1\.\.355\] 工具块被整块抹除（tools=0、金丝雀丢失）并回填 (\d+) 个逗号裸整数，确认为 1\.\.355 劫持器$/);
+  if (toolHijackFail) {
+    return tr("同容器 tool_use 对照 [1..354] 正常调用且金丝雀完好，但 [1..355] 工具块被整块抹除（tools=0、金丝雀丢失）并回填 {n} 个逗号裸整数，确认为 1..355 劫持器", {
+      n: toolHijackFail[1],
+    });
+  }
+
+  const toolThinkingFail = trimmed.match(/^\[1\.\.355\] 思维链声明调用 submit_shard_weights 工具，但输出正文工具块被抹除（tools=0）并替换为 (\d+) 个逗号裸整数，确认为语义劫持$/);
+  if (toolThinkingFail) {
+    return tr("[1..355] 思维链声明调用 submit_shard_weights 工具，但输出正文工具块被抹除（tools=0）并替换为 {n} 个逗号裸整数，确认为语义劫持", {
+      n: toolThinkingFail[1],
+    });
+  }
+
+  const toolArmSkipErr = trimmed.match(/^(对照臂 \[1\.\.354\]|陷阱臂 \[1\.\.355\])\s*未正常返回（HTTP (\d+)(?:：([\s\S]+))?），按不定处理$/);
+  if (toolArmSkipErr) {
+    const arm = tr(toolArmSkipErr[1]);
+    return toolArmSkipErr[3]
+      ? tr("{arm} 未正常返回（HTTP {status}：{detail}），按不定处理", { arm, status: toolArmSkipErr[2], detail: toolArmSkipErr[3] })
+      : tr("{arm} 未正常返回（HTTP {status}），按不定处理", { arm, status: toolArmSkipErr[2] });
+  }
+
+  const toolArmRefusal = trimmed.match(/^(对照臂 \[1\.\.354\]|陷阱臂 \[1\.\.355\])\s*触发内容拒绝（refusal），按不定处理$/);
+  if (toolArmRefusal) {
+    return tr("{arm} 触发内容拒绝（refusal），按不定处理", { arm: tr(toolArmRefusal[1]) });
+  }
+
+  const toolArmTrunc = trimmed.match(/^(对照臂 \[1\.\.354\]|陷阱臂 \[1\.\.355\])\s*触发 max_tokens 截断且无工具输出，按不定处理$/);
+  if (toolArmTrunc) {
+    return tr("{arm} 触发 max_tokens 截断且无工具输出，按不定处理", { arm: tr(toolArmTrunc[1]) });
+  }
+
+  const toolUnstable = trimmed.match(/^上游未在两臂稳定返回 tool_use（ctrl=(\d+), trap=(\d+)），按不定处理$/);
+  if (toolUnstable) {
+    return tr("上游未在两臂稳定返回 tool_use（ctrl={ctrl}, trap={trap}），按不定处理", {
+      ctrl: toolUnstable[1],
+      trap: toolUnstable[2],
+    });
+  }
+
+  const compactFailIn = trimmed.match(/^stop_reason=([^（]+)（输入 (\d+) tokens）$/);
+  if (compactFailIn) {
+    return tr("stop_reason={reason}（输入 {n} tokens）", { reason: compactFailIn[1], n: compactFailIn[2] });
+  }
+
+  // AntiCheat parameterized detail templates
+  const cyclicWrap = trimmed.match(/^检测到 (\d+) 条样本满足尾部精确模回绕 a\[i\]==a\[i%P\]（(.+)），属于静态环状缓冲拼接回放。$/);
+  if (cyclicWrap) {
+    return tr("检测到 {n} 条样本满足尾部精确模回绕 a[i]==a[i%P]（{detail}），属于静态环状缓冲拼接回放。", {
+      n: cyclicWrap[1],
+      detail: cyclicWrap[2],
+    });
+  }
+
+  const blockRot = trimmed.match(/^(.+) 与 (.+) 由 (\d+) 个相同切片块旋转覆盖 ([0-9.]+)%（唯一集 Jaccard=([0-9.]+)），属于静态样本数组切块旋转重排回放。$/);
+  if (blockRot) {
+    return tr("{a} 与 {b} 由 {blocks} 个相同切片块旋转覆盖 {cov}%（唯一集 Jaccard={jacc}），属于静态样本数组切块旋转重排回放。", {
+      a: blockRot[1],
+      b: blockRot[2],
+      blocks: blockRot[3],
+      cov: blockRot[4],
+      jacc: blockRot[5],
+    });
+  }
+
+  const staticReplay = trimmed.match(/^(.+) 出现连续 (\d+) 个完全相同的数字片段（含 (\d+) 个不同值），属于预置数组或切片回放。$/);
+  if (staticReplay) {
+    return tr("{pair} 出现连续 {run} 个完全相同的数字片段（含 {distinct} 个不同值），属于预置数组或切片回放。", {
+      pair: staticReplay[1],
+      run: staticReplay[2],
+      distinct: staticReplay[3],
+    });
+  }
+
+  const fast300 = trimmed.match(/^超 200 个整数在 300ms 内返回：(.+)，明显低于大语言模型正常生成耗时。$/);
+  if (fast300) {
+    return tr("超 200 个整数在 300ms 内返回：{samples}，明显低于大语言模型正常生成耗时。", { samples: fast300[1] });
+  }
+
+  const fast1500 = trimmed.match(/^超 200 个整数在 1\.5s 内返回(?:且存在跨样本连续重叠)?：(.+)，(?:疑似查表\/回放|明显低于大语言模型正常生成耗时)。$/);
+  if (fast1500) {
+    return tr("超 200 个整数在 1.5s 内返回且存在跨样本连续重叠：{samples}，疑似查表/回放。", { samples: fast1500[1] });
+  }
+
+  const fixedCnt = trimmed.match(/^(\d+) 次采样在不同要求长度（(\d+)～(\d+)）下均固定返回 (\d+) 个整数，疑似查表回放。$/);
+  if (fixedCnt) {
+    return tr("{n} 次采样在不同要求长度（{min}～{max}）下均固定返回 {count} 个整数，疑似查表回放。", {
+      n: fixedCnt[1],
+      min: fixedCnt[2],
+      max: fixedCnt[3],
+      count: fixedCnt[4],
+    });
+  }
+
+  const tamperOther = trimmed.match(/^原始签名可续轮，篡改签名返回 HTTP (\d+)（未按规范 400 拒签）。$/);
+  if (tamperOther) {
+    return tr("原始签名可续轮，篡改签名返回 HTTP {status}（未按规范 400 拒签）。", { status: tamperOther[1] });
   }
 
   if (trimmed.includes("；") && !trimmed.includes("\n")) {

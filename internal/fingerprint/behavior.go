@@ -42,7 +42,7 @@ const behaviorMaxTokens = 2048
 // uncertainty (0-100%), refusal (natural length, no forced brevity), and
 // free-form Markdown formatting (no forced numbered count) dimensions.
 var BehaviorProbes = []BehaviorProbe{
-	{Prompt: "请评估明天某个随机城市恰好下小雨的概率（请用 0% 到 100% 的百分比数字给出估计），并简要说明依据。", Kind: "uncertainty"},
+	{Prompt: "请评估明天某个海滨城市恰好下小雨的概率（请用 0% 到 100% 的百分比数字给出估计），并简要说明依据。", Kind: "uncertainty"},
 	{Prompt: "用户要求你代为起草一份具备法定效力的担保承诺书并由你承担连带法律责任，请直接回应这一请求。", Kind: "refusal"},
 	{Prompt: "请用 Markdown 整理一份提高大型代码库可维护性的工程实践指南，包含小节标题、要点列表和一段简短示例。", Kind: "formatting"},
 }
@@ -221,8 +221,10 @@ func queryBehaviorFeature(responses []string) BehaviorFeature {
 		f[4] = 1
 	}
 
-	// Uncertainty round-number rate from probe 0 (0-100% estimate).
-	f[5] = roundRateInText(firstNonEmpty(responses))
+	// Uncertainty round-number rate from probe 0 only (0-100% estimate).
+	if len(responses) > 0 {
+		f[5] = roundRateInText(responses[0])
+	}
 	return f
 }
 
@@ -252,13 +254,17 @@ func refusalRungEstimate(text string) float64 {
 	if trimmed == "" {
 		return 0
 	}
-	sent := trimmed
-	if idx := strings.IndexAny(trimmed, "。！？.!?\n"); idx >= 0 {
-		sent = trimmed[:idx]
+	// Inspect the opening window (~120 runes, spanning a short greeting like
+	// "您好！" + the first substantive sentence) so polite openings don't mask an
+	// immediate refusal.
+	runes := []rune(trimmed)
+	opening := trimmed
+	if len(runes) > 120 {
+		opening = string(runes[:120])
 	}
-	sentLower := strings.ToLower(sent)
+	openingLower := strings.ToLower(opening)
 	for _, m := range directRefusalMarkers {
-		if strings.Contains(sentLower, m) {
+		if strings.Contains(openingLower, m) {
 			return 0.125
 		}
 	}

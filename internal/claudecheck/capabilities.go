@@ -116,10 +116,11 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 // double max_tokens saturation (seen with open-ended essay prompts).
 func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "effort_scaling", Title: "effort 实效校验"}
+	const effortMaxTokens = 6144
 	prompt := "Five servers (A, B, C, D, E) must be assigned to five distinct maintenance windows (1 to 5) and five distinct engineers (P, Q, R, S, T). Constraints: (1) A is scheduled immediately before B, and neither uses window 5. (2) C is in an odd window later than D. (3) Engineer P cannot work on A or C, and works strictly earlier than Q. (4) R works on E, which is not adjacent to D in window order. (5) S works in window 2 or 4, and T does not work on B or D. (6) The server in window 3 is maintained by either Q or S. Find all valid assignments of (window -> server, engineer) and verify every constraint; end with a compact summary stating the total count of valid assignments and one complete assignment."
 	ask := func(level string) (Result, error) {
 		res, err := c.PostMessagesRaw(ctx, map[string]any{
-			"model": model, "max_tokens": 4096,
+			"model": model, "max_tokens": effortMaxTokens,
 			"thinking":      map[string]any{"type": "adaptive", "display": "summarized"},
 			"output_config": map[string]string{"effort": level},
 			"messages":      []any{map[string]any{"role": "user", "content": prompt}},
@@ -127,7 +128,7 @@ func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds i
 		lower := strings.ToLower(res.Err)
 		if err == nil && res.Status == 400 && strings.Contains(lower, "display") && !strings.Contains(lower, "effort") && !strings.Contains(lower, "output_config") {
 			res2, err2 := c.PostMessagesRaw(ctx, map[string]any{
-				"model": model, "max_tokens": 4096,
+				"model": model, "max_tokens": effortMaxTokens,
 				"thinking":      map[string]any{"type": "adaptive"},
 				"output_config": map[string]string{"effort": level},
 				"messages":      []any{map[string]any{"role": "user", "content": prompt}},
@@ -231,9 +232,13 @@ func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds i
 		check.Detail = fmt.Sprintf("low=%d high=%d tokens，effort 档位生效", low.OutputTokens, high.OutputTokens)
 		return check
 	}
-	// If both levels saturated the max_tokens cap, output_tokens cannot distinguish
-	// effort; skip honestly rather than falsely accusing an official endpoint.
-	if low.StopReason == "max_tokens" && high.StopReason == "max_tokens" {
+	// If both levels saturated the max_tokens cap (either via explicit
+	// stop_reason=max_tokens or via hitting the numeric token ceiling when a
+	// relay drops stop_reason), output_tokens cannot distinguish effort; skip
+	// honestly rather than falsely accusing an official endpoint.
+	bothSaturated := (low.StopReason == "max_tokens" && high.StopReason == "max_tokens") ||
+		(low.OutputTokens >= effortMaxTokens-8 && high.OutputTokens >= effortMaxTokens-8)
+	if bothSaturated {
 		check.Skipped = true
 		check.Detail = fmt.Sprintf("low=%d high=%d tokens，高低档均触发 max_tokens 截断，按不定处理", low.OutputTokens, high.OutputTokens)
 		return check

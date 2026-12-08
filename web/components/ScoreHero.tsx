@@ -23,6 +23,10 @@ const LEDE = {
 } as const;
 const SHOWN = 4;
 
+function clipText(text: string, n: number): string {
+  return text.length > n ? text.slice(0, n) + "…" : text;
+}
+
 function translateFindingVars(
   vars: Record<string, string | number> | undefined,
   tr: (source: string, vars?: Record<string, string | number>) => string,
@@ -31,7 +35,7 @@ function translateFindingVars(
   const out: Record<string, string | number> = {};
   for (const [key, value] of Object.entries(vars)) {
     if (typeof value === "string" && key !== "model") {
-      out[key] = key === "detail" ? translateError(value, tr) : tr(value);
+      out[key] = key === "detail" ? clipText(translateError(value, tr), 88) : tr(value);
     } else {
       out[key] = value;
     }

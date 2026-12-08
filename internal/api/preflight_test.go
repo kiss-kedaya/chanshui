@@ -49,3 +49,15 @@ func TestPreflightAbortsOnUnknownModel(t *testing.T) {
 		t.Fatalf("task = %+v", task.Probes)
 	}
 }
+
+func TestPreflightAbortsOnDeadHostTransportError(t *testing.T) {
+	if !isHardDeadHostError("do request: dial tcp 127.0.0.1:1: connectex: connection refused") {
+		t.Fatal("expected connection refused to be classified as hard dead host")
+	}
+	if !isHardDeadHostError("read tcp: connection reset by peer") {
+		t.Fatal("expected connection reset to be classified as hard dead host")
+	}
+	if isHardDeadHostError("context deadline exceeded") {
+		t.Fatal("slow timeout must not abort via hard dead-host guard")
+	}
+}

@@ -30,7 +30,7 @@ func claudeChannelParts(v Verdict, model string, thinkingSelected bool, penalize
 		}
 	}
 	if m, ok := v.ClaudeDeep.(map[string]any); ok {
-		if points, max := countChecks(m["checks"]); max > 0 {
+		if points, max := countHardChecks(m["checks"]); max > 0 {
 			add("deep", "深度体检", points, max)
 		}
 	}

@@ -539,9 +539,9 @@ export default function DetectPage() {
                   </label>
                   <Hint
                     label={tr("Claude 深度体检说明")}
-                    text={tr("可选。跑渠道指纹、反伪造深入检测（思维链正文绑定、流式分片真实性、1..355 劫持探测、隐藏拦截检测）及高级能力与 beta 专项，大约多花 5 万输入 token。")}
+                    text={tr("可选。跑渠道指纹、反劫持深入检测（思维链正文绑定、流式分片特征、1..355 文本与工具劫持探测、隐藏拦截检测）及高级能力与 beta 专项，大约多花 9 万输入 token。")}
                   />
-                  <small className="opt-cost">{tr("≈5 万 token")}</small>
+                  <small className="opt-cost">{tr("≈9 万 token")}</small>
                 </div>
               )}
               {modelFamily(model) === "claude" && (

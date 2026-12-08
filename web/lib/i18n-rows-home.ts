@@ -519,4 +519,28 @@ export const homeRows: [string, string, string, string, string, string][] = [
     "탐지 기능 업데이트 타임라인",
     "Хронология обновлений проверок",
   ],
+  [
+    "Claude 深度体检已升级：新增同容器 tool_use 1..355 劫持、精确模回绕/块旋转反作弊，复签通道零误杀",
+    "Claude deep audit upgraded: added tool_use 1..355 hijack & cyclic/block-rotation anti-cheat with 0% FP on re-signed relays",
+    "Claude 深度體檢已升級：新增同容器 tool_use 1..355 劫持、精確模回繞/塊旋轉反作弊，複簽通道零誤殺",
+    "Claude 詳細診断を強化：tool_use 1..355 乗っ取り・周期ラップ/ブロック回転検知を追加、再署名チャネル誤検知ゼロ",
+    "Claude 심층 점검 업그레이드: tool_use 1..355 하이재킹 및 순환/블록 회전 방지 추가, 재서명 채널 오탐 0%",
+    "Глубокая проверка Claude обновлена: перехват tool_use 1..355 и циклический/блочный античит без ложных срабатываний",
+  ],
+  [
+    "可选。跑渠道指纹、反劫持深入检测（思维链正文绑定、流式分片特征、1..355 文本与工具劫持探测、隐藏拦截检测）及高级能力与 beta 专项，大约多花 9 万输入 token。",
+    "Optional. Runs channel fingerprint, anti-hijack probes (thinking-text binding, SSE chunking, 1..355 text & tool_use hijack, hidden guardrails), plus advanced & beta checks (~90k extra input tokens).",
+    "可選。跑渠道指紋、反劫持深入檢測（思維鏈正文綁定、串流分片特徵、1..355 文本與工具劫持探測、隱藏攔截檢測）及高級能力與 beta 專項，大約多花 9 萬輸入 token。",
+    "任意。チャネル指紋・乗っ取り深掘り（思考本文バインド・SSE分片・1..355テキスト/tool_use乗っ取り・隠し遮断）と高度な beta 項目を実行（入力約 9 万 token 追加）。",
+    "선택 항목. 채널 지문, 하이재킹 심층 탐지(사고 본문 바인딩, SSE 청크, 1..355 텍스트/tool_use 하이재킹, 숨김 차단) 및 고급 beta 항목 실행(약 9만 입력 토큰 추가).",
+    "Опционально. Фингерпринт канала, антиперехват (привязка thinking, SSE-чанки, перехват 1..355 текста и tool_use, скрытые фильтры) и beta-проверки (~90k доп. входных токенов).",
+  ],
+  [
+    "≈9 万 token",
+    "≈90k tokens",
+    "≈9 萬 token",
+    "約 9 万トークン",
+    "약 9만 토큰",
+    "≈90k токенов",
+  ],
 ];

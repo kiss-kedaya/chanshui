@@ -37,8 +37,8 @@ export function estimateAuditTokens(opts: TokenEstimateInput): TokenEstimate {
     maxK += 25;
   }
   if (opts.claude && opts.claudeDeep) {
-    minK += 45;
-    maxK += 55;
+    minK += 80;
+    maxK += 110;
   }
   if (opts.claude && opts.forceCache) {
     minK += 45;

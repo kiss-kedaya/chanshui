@@ -477,7 +477,7 @@ type usageBlock struct {
 func parseMessagesBody(raw []byte, m *Metrics) error {
 	var apiErr apiErrorBody
 	if json.Unmarshal(raw, &apiErr) == nil && apiErr.Error != nil {
-		m.Err = fmt.Sprintf("HTTP %s %s %s", itoa(m.Status), apiErr.Error.Type, trunc(Redact(apiErr.Error.Message), 200))
+		m.Err = fmt.Sprintf("HTTP %s %s %s", itoa(m.Status), apiErr.Error.Type, trunc(Redact(apiErr.Error.Message), 512))
 	}
 	extractToolEvidence(raw, "messages", m)
 	var obj map[string]json.RawMessage

@@ -314,6 +314,9 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 		if parsedCount == 0 {
 			parsedCount = len(nums)
 		}
+		if len(nums) > maxAntiCheatSampleNums {
+			nums = nums[:maxAntiCheatSampleNums]
+		}
 		if parsedCount >= 200 && ev.Ms > 0 {
 			if ev.Ms < 300 {
 				ultraFastSamples = append(ultraFastSamples, fmt.Sprintf("%s(%d个数/%dms)", ev.ID, parsedCount, ev.Ms))
@@ -359,9 +362,11 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 				bestRun = run
 				bestDistinct = distinct
 			}
-			if cov, blocks, jacc, ok := detectBlockRotationReplay(valid[i].nums, valid[j].nums); ok && cov > bestRotCov {
-				bestRotCov = cov
-				bestRotDetail = fmt.Sprintf("%s 与 %s 由 %d 个相同切片块旋转覆盖 %.1f%%（唯一集 Jaccard=%.3f）", valid[i].ev.ID, valid[j].ev.ID, blocks, cov*100, jacc)
+			if run >= 15 && distinct >= 12 {
+				if cov, blocks, jacc, ok := detectBlockRotationReplayWithSeed(valid[i].nums, valid[j].nums, numericBlockMatch{startA: startA, startB: startB, length: run}); ok && cov > bestRotCov {
+					bestRotCov = cov
+					bestRotDetail = fmt.Sprintf("%s 与 %s 由 %d 个相同切片块旋转覆盖 %.1f%%（唯一集 Jaccard=%.3f）", valid[i].ev.ID, valid[j].ev.ID, blocks, cov*100, jacc)
+				}
 			}
 			if run < 25 || distinct < 15 {
 				continue
@@ -509,6 +514,8 @@ func detectCyclicWrap(nums []int) (period, tailLen, tailDistinct int, ok bool) {
 	return 0, 0, 0, false
 }
 
+const maxAntiCheatSampleNums = 512
+
 type numericBlockMatch struct {
 	startA int
 	startB int
@@ -521,17 +528,36 @@ type numericBlockMatch struct {
 // length >=15 / >=12 distinct values, plus either unique-set Jaccard >= 0.96
 // with >=220 unique values OR explicit block-order inversion proving rotation).
 func detectBlockRotationReplay(a, b []int) (coverage float64, blockCount int, jaccard float64, ok bool) {
+	if len(a) > maxAntiCheatSampleNums {
+		a = a[:maxAntiCheatSampleNums]
+	}
+	if len(b) > maxAntiCheatSampleNums {
+		b = b[:maxAntiCheatSampleNums]
+	}
+	run, distinct, sA, sB := longestCommonNumericRun(a, b)
+	if run < 15 || distinct < 12 {
+		return 0, 0, 0, false
+	}
+	return detectBlockRotationReplayWithSeed(a, b, numericBlockMatch{startA: sA, startB: sB, length: run})
+}
+
+func detectBlockRotationReplayWithSeed(a, b []int, seed numericBlockMatch) (coverage float64, blockCount int, jaccard float64, ok bool) {
 	minLen := len(a)
 	if len(b) < minLen {
 		minLen = len(b)
 	}
-	if minLen < 120 {
+	if minLen < 120 || seed.length < 15 {
 		return 0, 0, 0, false
 	}
 	usedA := make([]bool, len(a))
 	usedB := make([]bool, len(b))
 	matches := make([]numericBlockMatch, 0, 8)
-	covered := 0
+	for k := 0; k < seed.length; k++ {
+		usedA[seed.startA+k] = true
+		usedB[seed.startB+k] = true
+	}
+	matches = append(matches, seed)
+	covered := seed.length
 	for len(matches) < 8 {
 		run, distinct, sA, sB := longestUnusedCommonRun(a, b, usedA, usedB)
 		if run < 15 || distinct < 12 {

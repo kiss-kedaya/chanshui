@@ -207,7 +207,10 @@ func (a behaviorAdapter) Call(ctx context.Context, model, prompt string, max int
 func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any, error) {
 	bank := s.currentBank()
 	if !familyHasNumericBaseline(bank, q.Model) {
-		b, e := fingerprint.CompareBehavior(ctx, behaviorAdapter{g, q.Timeout}, q.Model, bank, fingerprint.Attribution{LowConfidence: true})
+		b, e := fingerprint.CompareBehavior(ctx, behaviorAdapter{g, q.Timeout}, q.Model, bank, fingerprint.Attribution{
+			LowConfidence: true,
+			Family:        integrity.ModelFamily(q.Model),
+		})
 		if e != nil {
 			return nil, e
 		}
@@ -255,7 +258,11 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 				if ref := bank.NumericModel(q.Model); (ref != nil && ref.ReferenceSamples > 0) || integrity.ModelFamily(q.Model) == "deepseek" {
 					maxTokens = 16384
 				}
-				m, e := g.CallMessages(ctx, gateway.CallRequest{Model: q.Model, Prompt: ch.Prompt, MaxTokens: maxTokens, Stream: g.ProtocolFor(q.Model) != "messages", TimeoutSeconds: q.Timeout, SuppressDefaultEffort: true})
+				numReq := gateway.CallRequest{Model: q.Model, Prompt: ch.Prompt, MaxTokens: maxTokens, Stream: g.ProtocolFor(q.Model) != "messages", TimeoutSeconds: q.Timeout, SuppressDefaultEffort: true}
+				if integrity.ModelFamily(q.Model) == "deepseek" {
+					numReq.Effort = "none"
+				}
+				m, e := g.CallMessages(ctx, numReq)
 				errText := m.Err
 				if e != nil {
 					errText = e.Error()
@@ -1000,6 +1007,9 @@ func (s *Server) preflight(ctx context.Context, g gateway.Client, q Request) str
 	}
 	m, err := g.CallMessages(ctx, gateway.CallRequest{Model: q.Model, Prompt: "hi", MaxTokens: 8, TimeoutSeconds: timeout, SuppressDefaultEffort: true})
 	if err != nil {
+		if ctx.Err() == nil && isHardDeadHostError(err.Error()) {
+			return "整单失败：" + gateway.FriendlyError(0, err.Error(), 1)
+		}
 		return ""
 	}
 	switch {
@@ -1009,6 +1019,26 @@ func (s *Server) preflight(ctx context.Context, g gateway.Client, q Request) str
 		return "整单失败：" + gateway.FriendlyError(m.Status, m.Err, m.Attempts)
 	}
 	return ""
+}
+
+func isHardDeadHostError(errText string) bool {
+	lower := strings.ToLower(errText)
+	for _, kw := range []string{
+		"no such host",
+		"connection refused",
+		"connection reset by peer",
+		"wsarecv: an existing connection was forcibly closed",
+		"no route to host",
+		"network is unreachable",
+		"server misbehaving",
+		"tls:",
+		"x509:",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // abortTask marks every unfinished probe with the preflight error.
@@ -1450,8 +1480,16 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 	noThinkingFallback := func(m gateway.Metrics) bool {
 		return truncated(m) || strings.EqualFold(m.StopReason, "refusal")
 	}
-	ask := func(plain bool) (gateway.Metrics, error) {
-		req := gateway.CallRequest{Model: q.Model, Prompt: prompt, Images: questionImages(item), System: []gateway.SystemBlock{{Text: "禁止使用任何工具。如题面包含简单编码（URL、十六进制 ASCII 或 Base64），请直接心算解码理解后再作答；可简要写出解码与推导，回答最后单独一行：最终答案: <短结论>。"}}, Thinking: iqThinking(q.Model), MaxTokens: 8192, Stream: true, TimeoutSeconds: q.Timeout, Validate: func(m gateway.Metrics) error {
+	ask := func(plain bool, promptOverride string, effortOverride string) (gateway.Metrics, error) {
+		usePrompt := prompt
+		if promptOverride != "" {
+			usePrompt = promptOverride
+		}
+		maxTok := 8192
+		if item.ID == "vision" {
+			maxTok = 12288
+		}
+		req := gateway.CallRequest{Model: q.Model, Prompt: usePrompt, Images: questionImages(item), System: []gateway.SystemBlock{{Text: "禁止使用任何工具。如题面包含简单编码（URL、十六进制 ASCII 或 Base64），请直接心算解码理解后再作答；可简要写出解码与推导，回答最后单独一行：最终答案: <短结论>。"}}, Thinking: iqThinking(q.Model), MaxTokens: maxTok, Stream: true, TimeoutSeconds: q.Timeout, Validate: func(m gateway.Metrics) error {
 			if !noThinkingFallback(m) && strings.TrimSpace(m.Answer) == "" && (!gateway.IsClaude(q.Model) || strings.TrimSpace(m.ThinkingText) == "") {
 				return fmt.Errorf("empty response")
 			}
@@ -1464,6 +1502,9 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 			if gateway.IsDeepSeek(q.Model) {
 				req.Effort = "none"
 			}
+		} else if effortOverride != "" {
+			req.Effort = effortOverride
+			req.SuppressDefaultEffort = false
 		} else if item.ID == "vision" {
 			// 识图题显式 high；上游不认 effort 时由 CallMessages 回退到不指定。
 			req.Effort = "high"
@@ -1471,7 +1512,7 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 		}
 		return g.CallMessages(ctx, req)
 	}
-	m, e := ask(false)
+	m, e := ask(false, "", "")
 	if e == nil && m.Err != "" {
 		e = fmt.Errorf("%s", m.Err)
 	}
@@ -1481,7 +1522,23 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 		text = m.ThinkingText
 	}
 	if strings.TrimSpace(text) == "" && (e == nil || m.Status == 200) {
-		if m2, e2 := ask(true); e2 == nil && m2.Status == 200 {
+		retryPrompt := ""
+		retryPlain := true
+		retryEffort := ""
+		if strings.EqualFold(m.StopReason, "refusal") && item.ID != "vision" {
+			// Encoded Base64/Hex IQ prompts trigger false refusals on some
+			// Claude filters; fall back to the decoded plain-text question so
+			// honest channels are graded on reasoning rather than refusal noise.
+			if decoded, decErr := iq.DecodePrompt(item.Prompt); decErr == nil && strings.TrimSpace(decoded) != "" {
+				retryPrompt = decoded + "\n\n回答最后单独一行：最终答案: <短结论>。"
+				retryPlain = false
+			}
+		} else if item.ID == "vision" && truncated(m) {
+			// Try lower effort with thinking intact before dropping thinking completely.
+			retryPlain = false
+			retryEffort = "low"
+		}
+		if m2, e2 := ask(retryPlain, retryPrompt, retryEffort); e2 == nil && m2.Status == 200 {
 			m, e = m2, nil
 			if m.Err != "" {
 				e = fmt.Errorf("%s", m.Err)
@@ -1489,6 +1546,18 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 			text = m.Answer
 			if strings.TrimSpace(text) == "" && !noThinkingFallback(m) {
 				text = m.ThinkingText
+			}
+		}
+		if strings.TrimSpace(text) == "" && !retryPlain && (e == nil || m.Status == 200) {
+			if m3, e3 := ask(true, retryPrompt, ""); e3 == nil && m3.Status == 200 {
+				m, e = m3, nil
+				if m.Err != "" {
+					e = fmt.Errorf("%s", m.Err)
+				}
+				text = m.Answer
+				if strings.TrimSpace(text) == "" && !noThinkingFallback(m) {
+					text = m.ThinkingText
+				}
 			}
 		}
 	}

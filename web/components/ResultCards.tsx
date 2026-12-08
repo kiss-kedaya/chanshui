@@ -83,6 +83,16 @@ function trNote(note: string | undefined, tr: Translator): string | undefined {
       inj: visInj[4],
     });
   }
+  const behFb = note.match(/^数字库没有该家族基线，已用行为库 (\d+) 个候选直接比对；最像 ([^（]+)（相似度 ([0-9.]+)%）。(.*)$/);
+  if (behFb) {
+    const tail = behFb[4]?.trim();
+    const head = tr("数字库没有该家族基线，已用行为库 {n} 个候选直接比对；最像 {model}（相似度 {sim}%）。", {
+      n: behFb[1],
+      model: behFb[2],
+      sim: behFb[3],
+    });
+    return tail ? `${head} ${tr(tail)}` : head;
+  }
   const zeroSamples = note.match(/^(\d+) 次里没有拿到有效数字样本，这项记 0 分。$/);
   if (zeroSamples) return tr("{n} 次里没有拿到有效数字样本，这项记 0 分。", { n: zeroSamples[1] });
   const iqNote = note.match(
@@ -356,6 +366,7 @@ const ANTICHEAT_SECTION_LABEL: Record<string, string> = {
   iq: "推理表现",
   vision: "识图能力",
   tools: "工具调用",
+  web: "联网检测",
 };
 
 function sigBytes(cls: string): string {
@@ -545,7 +556,7 @@ export default function ResultCards({
                   <span className="ac-section">{tr(ANTICHEAT_SECTION_LABEL[sig.section] || sig.section)}</span>
                   <strong>{tr(sig.title)}</strong>
                 </div>
-                <p>{tr(sig.detail)}</p>
+                <p>{translateError(sig.detail, tr)}</p>
               </li>
             ))}
           </ul>
@@ -1024,8 +1035,8 @@ export default function ResultCards({
             {deepChecks.map((c) => (
               <span key={c.name} className="check-item" title={c.detail ? translateError(c.detail, tr) : ""}>
                 <i>{tr(c.title || c.name)}</i>
-                <b className={c.skipped ? "skip" : c.pass ? "ok" : "no"}>
-                  {c.skipped ? tr("跳过") : c.pass ? tr("通过") : tr("未通过")}
+                <b className={c.skipped ? "skip" : c.pass ? "ok" : c.soft ? "skip" : "no"}>
+                  {c.skipped ? tr("跳过") : c.pass ? tr("通过") : c.soft ? tr("通道特征") : tr("未通过")}
                 </b>
               </span>
             ))}
@@ -1036,7 +1047,7 @@ export default function ResultCards({
               label={tr("查看体检明细")}
               value={deepChecks
                 .filter((c) => Boolean(c.detail))
-                .map((c) => `${tr(c.title || c.name)} [${c.skipped ? tr("跳过") : c.pass ? tr("通过") : tr("未通过")}]: ${translateError(c.detail || "", tr)}`)
+                .map((c) => `${tr(c.title || c.name)} [${c.skipped ? tr("跳过") : c.pass ? tr("通过") : c.soft ? tr("通道特征") : tr("未通过")}]: ${translateError(c.detail || "", tr)}`)
                 .join("\n")}
             />
           )}

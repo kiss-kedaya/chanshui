@@ -221,7 +221,7 @@ func TestCallMessagesThinkingAndSystemSerialization(t *testing.T) {
 }
 
 func TestCallMessagesErrorBodyTruncation(t *testing.T) {
-	longMsg := strings.Repeat("x", 300)
+	longMsg := strings.Repeat("x", 600)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -234,7 +234,7 @@ func TestCallMessagesErrorBodyTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CallMessages returned Go error, want nil: %v", err)
 	}
-	want := "HTTP 429 rate_limit_error " + strings.Repeat("x", 200)
+	want := "HTTP 429 rate_limit_error " + strings.Repeat("x", 512)
 	if m.Err != want {
 		t.Errorf("Err = %q (len %d), want %q (len %d)", m.Err, len(m.Err), want, len(want))
 	}

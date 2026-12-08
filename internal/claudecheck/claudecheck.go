@@ -43,11 +43,14 @@ type Caller interface {
 	PostMessagesRaw(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error)
 }
 
-// Check is one deep-check outcome.
+// Check is one deep-check outcome. Soft marks Tier-A channel characteristics
+// (e.g. re-signing or proxy SSE buffering) that are displayed neutrally without
+// deducting points from the deep audit score or triggering AntiCheat.
 type Check struct {
 	Name    string `json:"name"`
 	Title   string `json:"title"`
 	Pass    bool   `json:"pass"`
+	Soft    bool   `json:"soft,omitempty"`
 	Skipped bool   `json:"skipped,omitempty"`
 	Status  int    `json:"status,omitempty"`
 	Detail  string `json:"detail,omitempty"`
@@ -295,7 +298,7 @@ func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 		check.Pass = true
 		check.Detail = fmt.Sprintf("返回 compaction 块（输入 %d tokens）", totalIn)
 	default:
-		check.Detail = "stop_reason=" + res.StopReason
+		check.Detail = fmt.Sprintf("stop_reason=%s（输入 %d tokens）", res.StopReason, totalIn)
 	}
 	return check
 }
