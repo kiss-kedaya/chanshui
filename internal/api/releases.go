@@ -63,6 +63,11 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.106", Title: "掺水？ v0.1.106", PublishedAt: "2026-12-08T23:45:00Z", Date: "2026-12-09",
+		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.106",
+		Items: []string{"修复上游指纹库大体积截断：同步上限由 16 MiB 提至 64 MiB 并放宽下载超时，恢复自动同步最新 lm-detector 指纹库（新增 8 个模型）"},
+	},
+	{
 		Tag: "v0.1.105", Title: "掺水？ v0.1.105", PublishedAt: "2026-12-08T22:20:00Z", Date: "2026-12-09",
 		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.105",
 		Items: []string{"线上巡检全量修复：恢复上游模型库自动同步、修复 AWS Bedrock 坏签 400 截断误扣、修复反作弊注入分回弹与 6 语明细翻译", "检测质量与速度升级：effort 实效与识图预算提升、Claude 编码题拒答自动纯文本回退、tool_use 1..355 双臂并发与 Tier-A 真 0 扣分"},

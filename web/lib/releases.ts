@@ -6,6 +6,16 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.106",
+    title: "掺水？ v0.1.106",
+    published_at: "2026-12-08T23:45:00Z",
+    date: "2026-12-09",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.106",
+    items: [
+      "修复上游指纹库大体积截断：同步上限由 16 MiB 提至 64 MiB 并放宽下载超时，恢复自动同步最新 lm-detector 指纹库（新增 8 个模型）",
+    ],
+  },
+  {
     tag: "v0.1.105",
     title: "掺水？ v0.1.105",
     published_at: "2026-12-08T22:20:00Z",
@@ -145,6 +155,9 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.106": [
+    "Fixed upstream fingerprint bank 16 MiB truncation: raised sync limit to 64 MiB & widened download timeout, restoring auto-sync for the latest lm-detector bank (+8 models)",
+  ],
   "v0.1.105": [
     "Production audit overhaul: restored upstream model bank sync, fixed AWS Bedrock 400 truncation, fixed anti-cheat score bounce-back & full 6-locale detail i18n",
     "Speed & accuracy upgrades: bumped effort/vision budgets, auto-fallback to decoded IQ prompt on refusal, concurrent tool_use 1..355 probe & true 0-deduction Tier-A checks",

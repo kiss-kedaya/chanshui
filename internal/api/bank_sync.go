@@ -14,8 +14,13 @@ import (
 	"time"
 )
 
-const bankStateKey = "lm-detector-bank-v2"
-const latestBankCommitURL = "https://api.github.com/repos/Ikaleio/lm-detector/commits/main"
+const (
+	bankStateKey           = "lm-detector-bank-v2"
+	latestBankCommitURL    = "https://api.github.com/repos/Ikaleio/lm-detector/commits/main"
+	maxBankSyncBytes       = 64 << 20
+	bankSyncHTTPTimeout    = 60 * time.Second
+	bankSyncAttemptTimeout = 90 * time.Second
+)
 
 var commitPattern = regexp.MustCompile("^[a-f0-9]{40}$")
 
@@ -66,14 +71,22 @@ func (s *Server) publishBank(ctx context.Context, b *fingerprint.Bank) error {
 	return nil
 }
 func fetchSyncJSON(ctx context.Context, c *http.Client, url string, out any) error {
+	return fetchSyncJSONWithLimit(ctx, c, url, maxBankSyncBytes, out)
+}
+
+func fetchSyncJSONWithLimit(ctx context.Context, c *http.Client, url string, limit int64, out any) error {
 	req, e := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if e != nil {
 		return e
 	}
 	req.Header.Set("User-Agent", "chanshui-model-bank-sync")
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" && strings.EqualFold(req.URL.Hostname(), "api.github.com") {
-		req.Header.Set("Authorization", "Bearer "+tok)
+	if strings.EqualFold(req.URL.Hostname(), "api.github.com") {
+		req.Header.Set("Accept", "application/vnd.github+json")
+		if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	} else {
+		req.Header.Set("Accept", "application/json")
 	}
 	resp, e := c.Do(req)
 	if e != nil {
@@ -83,9 +96,15 @@ func fetchSyncJSON(ctx context.Context, c *http.Client, url string, out any) err
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("bank source HTTP %d", resp.StatusCode)
 	}
-	raw, e := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	raw, e := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if e != nil {
 		return e
+	}
+	if int64(len(raw)) > limit {
+		if limit >= 1<<20 && limit%(1<<20) == 0 {
+			return fmt.Errorf("bank payload exceeds %d MiB limit", limit>>20)
+		}
+		return fmt.Errorf("bank payload exceeds %d byte limit", limit)
 	}
 	return json.Unmarshal(raw, out)
 }
@@ -122,20 +141,12 @@ func (s *Server) startBankSync() {
 		tr.Proxy = nil
 		defer tr.CloseIdleConnections()
 		client := &http.Client{
-			Transport: tr,
-			Timeout:   30 * time.Second,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return fmt.Errorf("too many sync redirects")
-				}
-				if !strings.EqualFold(req.URL.Scheme, "https") || !isAllowedSyncHost(req.URL.Hostname()) {
-					return fmt.Errorf("sync redirect blocked: %s", req.URL.Hostname())
-				}
-				return nil
-			},
+			Transport:     tr,
+			Timeout:       bankSyncHTTPTimeout,
+			CheckRedirect: checkSyncRedirect,
 		}
 		for {
-			ctx, cancel := context.WithTimeout(s.ctx, 65*time.Second)
+			ctx, cancel := context.WithTimeout(s.ctx, bankSyncAttemptTimeout)
 			e := s.syncBank(ctx, client)
 			cancel()
 			delay := 6 * time.Hour
@@ -157,6 +168,16 @@ func (s *Server) startBankSync() {
 			}
 		}
 	}()
+}
+
+func checkSyncRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("too many sync redirects")
+	}
+	if !strings.EqualFold(req.URL.Scheme, "https") || !isAllowedSyncHost(req.URL.Hostname()) {
+		return fmt.Errorf("sync redirect blocked: %s", req.URL.Hostname())
+	}
+	return nil
 }
 
 func isAllowedSyncHost(host string) bool {
