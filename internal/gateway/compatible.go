@@ -45,6 +45,9 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 		if q.Effort != "" {
 			body["reasoning"] = map[string]string{"effort": q.Effort}
 		}
+		if q.PromptCacheKey != "" {
+			body["prompt_cache_key"] = q.PromptCacheKey
+		}
 	} else {
 		body["messages"] = messages
 		body["max_tokens"] = q.MaxTokens
@@ -101,7 +104,7 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Key)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", c.compatibleUA())
+	c.applyCodexHeaders(req)
 	start := time.Now()
 	resp, err := c.http().Do(req)
 	if err != nil {
@@ -180,6 +183,7 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 	if present(u["prompt_tokens"]) {
 		m.InputTokens = readInt("prompt_tokens")
 	}
+	m.RawInputTokens = m.InputTokens
 	m.OutputTokens = readInt("output_tokens")
 	m.OutputReported = present(u["output_tokens"])
 	if present(u["completion_tokens"]) {
@@ -218,6 +222,12 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 		nestedWrite = m.CacheWriteReported
 	case len(promptDetails["cache_creation_tokens"]) > 0:
 		m.CacheCreation5m, m.CacheWriteReported = nonNegRaw(promptDetails["cache_creation_tokens"])
+		nestedWrite = m.CacheWriteReported
+	case len(inputDetails["cached_creation_tokens"]) > 0:
+		m.CacheCreation5m, m.CacheWriteReported = nonNegRaw(inputDetails["cached_creation_tokens"])
+		nestedWrite = m.CacheWriteReported
+	case len(promptDetails["cached_creation_tokens"]) > 0:
+		m.CacheCreation5m, m.CacheWriteReported = nonNegRaw(promptDetails["cached_creation_tokens"])
 		nestedWrite = m.CacheWriteReported
 	}
 	if nestedWrite {
@@ -259,35 +269,69 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 			m.CacheCreation5m, m.CacheWriteReported = nonNegRaw(u["prompt_cache_miss_tokens"])
 		}
 	}
+	for _, rawWriteDetails := range []json.RawMessage{inputDetails["cache_write_tokens_details"], promptDetails["cache_write_tokens_details"]} {
+		if len(rawWriteDetails) == 0 {
+			continue
+		}
+		var writeDetails struct {
+			TTL30m *int `json:"ttl_30m_tokens"`
+			TTL12h *int `json:"ttl_12h_tokens"`
+		}
+		if json.Unmarshal(rawWriteDetails, &writeDetails) == nil && (writeDetails.TTL30m != nil || writeDetails.TTL12h != nil) {
+			t30, t12 := 0, 0
+			if writeDetails.TTL30m != nil && *writeDetails.TTL30m > 0 {
+				t30 = *writeDetails.TTL30m
+			}
+			if writeDetails.TTL12h != nil && *writeDetails.TTL12h > 0 {
+				t12 = *writeDetails.TTL12h
+			}
+			if t30+t12 > m.CacheCreation5m+m.CacheCreation1h {
+				m.CacheCreation5m, m.CacheCreation1h = t30, t12
+			}
+			m.CacheWriteReported = true
+			break
+		}
+	}
 	// Compatible APIs count cached tokens inside input/prompt_tokens.
 	m.InputTokens -= m.CacheRead + m.CacheCreation5m + m.CacheCreation1h
 	if m.InputTokens < 0 {
 		m.InputTokens = 0
 	}
-	var outputDetails struct {
-		Thinking      int `json:"thinking_tokens"`
-		Reasoning     int `json:"reasoning_tokens"`
-		ThoughtsCamel int `json:"thoughtsTokenCount"`
-		ThoughtsSnake int `json:"thoughts_token_count"`
-	}
+	var outputDetailFields map[string]json.RawMessage
 	outputRaw := u["output_tokens_details"]
 	if outputRaw == nil {
 		outputRaw = u["completion_tokens_details"]
 	}
-	if json.Unmarshal(outputRaw, &outputDetails) == nil {
-		for _, v := range []int{outputDetails.Thinking, outputDetails.Reasoning, outputDetails.ThoughtsCamel, outputDetails.ThoughtsSnake} {
-			if v > m.ThinkingTokens {
-				m.ThinkingTokens = v
+	if json.Unmarshal(outputRaw, &outputDetailFields) == nil {
+		for _, key := range []string{"thinking_tokens", "reasoning_tokens", "thoughtsTokenCount", "thoughts_token_count"} {
+			if rawVal, ok := outputDetailFields[key]; ok && present(rawVal) {
+				m.ThinkingTokensReported = true
+				var v int
+				if json.Unmarshal(rawVal, &v) == nil && v > m.ThinkingTokens {
+					m.ThinkingTokens = v
+				}
 			}
 		}
 	}
 	for _, key := range []string{"thoughtsTokenCount", "thoughts_token_count", "reasoning_tokens", "thinking_tokens"} {
 		if present(u[key]) {
+			m.ThinkingTokensReported = true
 			if v := readInt(key); v > m.ThinkingTokens {
 				m.ThinkingTokens = v
 			}
 		}
 	}
+}
+
+func hasReasoningValue(reasoningContent string, reasoning json.RawMessage) bool {
+	if reasoningContent != "" {
+		return true
+	}
+	trimmed := strings.TrimSpace(string(reasoning))
+	if trimmed == "" || trimmed == "null" || trimmed == `""` || trimmed == "[]" || trimmed == "{}" {
+		return false
+	}
+	return true
 }
 
 func extractReasoningText(reasoningContent string, reasoning json.RawMessage) string {
@@ -311,7 +355,7 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 		Status        string
 		Usage         map[string]json.RawMessage
 		UsageMetadata *struct {
-			ThoughtsTokenCount int `json:"thoughtsTokenCount"`
+			ThoughtsTokenCount *int `json:"thoughtsTokenCount"`
 		} `json:"usageMetadata"`
 		Output []struct {
 			Type    string
@@ -334,8 +378,11 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 		return fmt.Errorf("upstream error")
 	}
 	compatibleUsage(d.Usage, m)
-	if d.UsageMetadata != nil && d.UsageMetadata.ThoughtsTokenCount > m.ThinkingTokens {
-		m.ThinkingTokens = d.UsageMetadata.ThoughtsTokenCount
+	if d.UsageMetadata != nil && d.UsageMetadata.ThoughtsTokenCount != nil {
+		m.ThinkingTokensReported = true
+		if *d.UsageMetadata.ThoughtsTokenCount > m.ThinkingTokens {
+			m.ThinkingTokens = *d.UsageMetadata.ThoughtsTokenCount
+		}
 	}
 	if protocol == "responses" {
 		if d.Output == nil {
@@ -343,6 +390,7 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 		}
 		for _, o := range d.Output {
 			if o.Type == "reasoning" {
+				m.HasReasoningBlock = true
 				for _, s := range o.Summary {
 					m.ThinkingText += s.Text
 				}
@@ -352,11 +400,15 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 				case "output_text":
 					m.Answer += b.Text
 				case "reasoning_text", "summary_text":
+					m.HasReasoningBlock = true
 					m.ThinkingText += b.Text
 				}
 			}
 		}
 		m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
+		if m.ThinkLen > 0 {
+			m.HasReasoningBlock = true
+		}
 		m.StopReason = "end_turn"
 		if d.Status == "incomplete" {
 			m.StopReason = "max_tokens"
@@ -366,6 +418,9 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 			return fmt.Errorf("missing choices")
 		}
 		m.Answer = d.Choices[0].Message.Content
+		if hasReasoningValue(d.Choices[0].Message.ReasoningContent, d.Choices[0].Message.Reasoning) {
+			m.HasReasoningBlock = true
+		}
 		if rt := extractReasoningText(d.Choices[0].Message.ReasoningContent, d.Choices[0].Message.Reasoning); rt != "" {
 			m.ThinkingText = rt
 			m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
@@ -397,7 +452,7 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 			Response      json.RawMessage
 			Usage         map[string]json.RawMessage
 			UsageMetadata *struct {
-				ThoughtsTokenCount int `json:"thoughtsTokenCount"`
+				ThoughtsTokenCount *int `json:"thoughtsTokenCount"`
 			} `json:"usageMetadata"`
 			Error   json.RawMessage
 			Choices []struct {
@@ -415,18 +470,23 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 		if d.Type == "error" || d.Type == "response.failed" || len(d.Error) > 0 {
 			return fmt.Errorf("upstream stream error")
 		}
-		if d.UsageMetadata != nil && d.UsageMetadata.ThoughtsTokenCount > m.ThinkingTokens {
-			m.ThinkingTokens = d.UsageMetadata.ThoughtsTokenCount
+		if d.UsageMetadata != nil && d.UsageMetadata.ThoughtsTokenCount != nil {
+			m.ThinkingTokensReported = true
+			if *d.UsageMetadata.ThoughtsTokenCount > m.ThinkingTokens {
+				m.ThinkingTokens = *d.UsageMetadata.ThoughtsTokenCount
+			}
 		}
 		if protocol == "responses" {
 			switch d.Type {
 			case "response.output_text.delta":
 				m.Answer += d.Delta
 			case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+				m.HasReasoningBlock = true
 				m.ThinkingText += d.Delta
 				m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
 			case "response.completed", "response.incomplete":
 				prevThinking := m.ThinkingText
+				prevHasReasoning := m.HasReasoningBlock
 				m.Answer = ""
 				m.ThinkingText = ""
 				if err := parseCompatibleJSON(d.Response, protocol, m); err != nil {
@@ -436,11 +496,15 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 					m.ThinkingText = prevThinking
 					m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
 				}
+				m.HasReasoningBlock = m.HasReasoningBlock || prevHasReasoning
 				m.StreamComplete = true
 			}
 		} else {
 			for _, c := range d.Choices {
 				m.Answer += c.Delta.Content
+				if hasReasoningValue(c.Delta.ReasoningContent, c.Delta.Reasoning) {
+					m.HasReasoningBlock = true
+				}
 				if rt := extractReasoningText(c.Delta.ReasoningContent, c.Delta.Reasoning); rt != "" {
 					m.ThinkingText += rt
 					m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)

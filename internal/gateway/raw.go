@@ -49,7 +49,8 @@ type RawResult struct {
 // management edits, assistant tool_use turns and extra beta headers.
 func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (RawResult, error) {
 	var out RawResult
-	raw, err := json.Marshal(body)
+	wireBody := c.applyClaudeRawBody(body, "/messages")
+	raw, err := json.Marshal(wireBody)
 	if err != nil {
 		return out, err
 	}
@@ -63,15 +64,7 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 	if err != nil {
 		return out, err
 	}
-	if c.Key != "" {
-		req.Header.Set("x-api-key", c.Key)
-	}
-	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("content-type", "application/json")
-	req.Header.Set("User-Agent", c.ua())
-	if beta != "" {
-		req.Header.Set("anthropic-beta", beta)
-	}
+	c.applyClaudeHeaders(req, beta, "/messages")
 	reqStart := time.Now()
 	resp, err := c.http().Do(req)
 	if err != nil {

@@ -389,3 +389,170 @@ test("positive strictness probes show 通过/未通过 and detail folds expose e
   assert.match(html, /low=84 high=244 tokens/);
   assert.match(html, /data-level="caution"/);
 });
+
+test("token_inflation v2 renders normal, inflated, unattributed reasoning, and pool hop cleanly", () => {
+  const baseV2 = (over = {}) => ({
+    status: "normal",
+    reason: "输入标定增量 +3.8%，输出回声守恒 +2.0%；多轮守恒校验在正常范围内（暂不计分）。",
+    method: "multiturn_conservation_v2",
+    tokenizer_family: "gpt",
+    calibrated_rate: 0.178,
+    fixed_overhead: 10,
+    echo_visible_tokens: 315,
+    echo_reported_output: 1349,
+    echo_thinking_tokens: 1034,
+    echo_effective_output: 315,
+    echo_output_inflation_pct: 0.0,
+    echo_status: "normal",
+    payload_expected_input: 1510,
+    payload_reported_delta: 1523,
+    payload_input_inflation_pct: 0.9,
+    payload_status: "normal",
+    total_estimated_input: 1510,
+    total_reported_input: 1523,
+    input_inflation_pct: 0.9,
+    delta_input_inflation_pct: 0.9,
+    total_estimated_output: 315,
+    total_reported_output: 315,
+    output_inflation_pct: 0.0,
+    rounds: [
+      { index: 1, range: "anchor", role: "anchor", target_input: 1, target_output: 16, input_chars: 2, estimated_input: 1, reported_input: 11, input_reported: true, input_ratio: 11, input_inflation_pct: 1000, output_chars: 20, estimated_output: 7, reported_output: 44, output_reported: true, thinking_tokens: 31, thinking_tokens_reported: true, output_ratio: 1, output_inflation_pct: 0, ms: 900 },
+      { index: 2, range: "generate", role: "generate", target_input: 40, target_output: 300, input_chars: 170, estimated_input: 40, reported_input: 57, input_reported: true, delta_reported_input: 46, input_ratio: 1.4, input_inflation_pct: 40, output_chars: 1419, estimated_output: 310, reported_output: 1349, output_reported: true, thinking_tokens: 1034, thinking_tokens_reported: true, output_ratio: 1.0, output_inflation_pct: 0.0, ms: 4200 },
+      { index: 3, range: "echo", role: "echo", target_input: 360, target_output: 16, input_chars: 1591, estimated_output: 4, estimated_input: 360, reported_input: 378, input_reported: true, delta_reported_input: 321, input_ratio: 1.05, input_inflation_pct: 5, output_chars: 15, reported_output: 59, output_reported: true, thinking_tokens: 49, thinking_tokens_reported: true, output_ratio: 1, output_inflation_pct: 0, ms: 1100 },
+      { index: 4, range: "payload", role: "payload", target_input: 1870, target_output: 16, input_chars: 10462, estimated_input: 1870, reported_input: 1901, input_reported: true, delta_estimated_input: 1510, delta_reported_input: 1523, delta_input_inflation_pct: 0.9, input_ratio: 1.01, input_inflation_pct: 1.0, output_chars: 2, estimated_output: 1, reported_output: 44, output_reported: true, thinking_tokens: 37, thinking_tokens_reported: true, output_ratio: 1, output_inflation_pct: 0, ms: 1400 },
+    ],
+    ...over,
+  });
+
+  const gptFp = { ...verdict().fingerprint, family: "gpt", family_name: "GPT", top_model: "gpt-6.2-sol" };
+
+  // 1) Normal v2 with thinking subtracted
+  const okHtml = render(verdict({ fingerprint: gptFp, token_inflation: baseV2() }), { model: "gpt-6.2-sol" });
+  assert.match(okHtml, /多轮守恒校验（4 轮）/);
+  assert.match(okHtml, /输入倍率（标定增量）/);
+  assert.match(okHtml, /输出守恒（回声实测）/);
+  assert.match(okHtml, /固定开销（Hi 锚点）/);
+  assert.match(okHtml, /已扣思考 1,034/);
+  assert.match(okHtml, /锚点\(Hi\)/);
+  assert.match(okHtml, /纯回声\(OK\)/);
+  assert.match(okHtml, /标定载荷/);
+  assert.match(okHtml, /data-level="ok"/);
+
+  // 2) Inflated v2 with Turn 5 confirm stays non-scoring
+  const infHtml = render(
+    verdict({
+      fingerprint: gptFp,
+      token_inflation: baseV2({
+        status: "inflated",
+        payload_input_inflation_pct: 48.5,
+        input_inflation_pct: 48.5,
+        delta_input_inflation_pct: 48.5,
+        payload_status: "inflated",
+        confirm_turn_used: true,
+        rounds: [
+          ...baseV2().rounds,
+          { index: 5, range: "confirm", role: "confirm", target_input: 2800, target_output: 16, input_chars: 15500, estimated_input: 2800, reported_input: 4100, input_reported: true, delta_estimated_input: 900, delta_reported_input: 1336, delta_input_inflation_pct: 48.4, input_ratio: 1.46, input_inflation_pct: 46, output_chars: 2, estimated_output: 1, reported_output: 2, output_reported: true, output_ratio: 2, output_inflation_pct: 100, ms: 1200 },
+        ],
+      }),
+    }),
+    { model: "gpt-6.2-sol" },
+  );
+  assert.match(infHtml, /明显膨胀/);
+  assert.match(infHtml, /多轮守恒校验（5 轮）/);
+  assert.match(infHtml, /切号复核/);
+  assert.match(infHtml, /\+48\.5%/);
+  assert.match(infHtml, /data-level="ok"/);
+
+  // 3) Unattributed reasoning prevents false-positive red output %
+  const unattrHtml = render(
+    verdict({
+      token_inflation: baseV2({
+        echo_status: "unattributed_reasoning",
+        echo_output_inflation_pct: null,
+        output_inflation_pct: null,
+        echo_thinking_tokens: 0,
+        echo_reported_output: 1427,
+        echo_visible_tokens: 316,
+        rounds: baseV2().rounds.map((r) =>
+          r.role === "generate" ? { ...r, thinking_tokens: 0, thinking_tokens_reported: false, has_reasoning_block: true, reasoning_unattributed: true } : r,
+        ),
+      }),
+    }),
+    { model: "gpt-6.2-sol" },
+  );
+  assert.match(unattrHtml, /含未拆分思考/);
+  assert.match(unattrHtml, /上游报 1,427 \/ 回声正文约 316/);
+  assert.match(unattrHtml, /未拆分/);
+  assert.match(unattrHtml, /该接口未拆分隐藏思考 token/);
+
+  // 4) Pool hop shows neutral account-hop pill and notice
+  const hopHtml = render(
+    verdict({
+      token_inflation: baseV2({
+        payload_status: "pool_hop",
+        pool_hop_detected: true,
+        payload_input_inflation_pct: null,
+        input_inflation_pct: null,
+        rounds: baseV2().rounds.map((r) => (r.role === "payload" ? { ...r, pool_hop: true } : r)),
+      }),
+    }),
+    { model: "gpt-6.3-astra" },
+  );
+  assert.match(hopHtml, /号池切号/);
+  assert.match(hopHtml, /检测到跨轮路由切号/);
+});
+
+test("GPT cache_threshold and visible_injection cards render progress bar and read-triggered points", () => {
+  const gptHidden = verdict({
+    injection: {
+      inj: 254,
+      slope: 0,
+      r2: null,
+      max_residual: null,
+      reliable: true,
+      score: 8,
+      max_score: 10,
+      mode: "cache_threshold",
+      threshold: 770,
+      nominal: 1024,
+      note: "GPT 按缓存首写/首读阈值反推：首触 770 token，名义门槛 1024，隐藏 254。",
+      points: [
+        { n: 2200, input: 750, total: 750, write: 0, read: 0 },
+        { n: 2300, input: 515, total: 770, write: 0, read: 255 },
+      ],
+      cache_header: "",
+    },
+  });
+  const html = render(gptHidden, { model: "gpt-5.6-terra" });
+  assert.match(html, /inject-threshold/);
+  assert.match(html, /首触<\/span>|首触 <b>770<\/b>/);
+  assert.match(html, /名义门槛 <b>1024<\/b>/);
+  assert.match(html, /隐藏 <b>254<\/b>/);
+  assert.match(html, /缓存触发/);
+  assert.match(html, /title="cached_tokens=255"/);
+  assert.match(html, /class="good">255<\/b>/);
+
+  const gptVisible = verdict({
+    injection: {
+      inj: 4340,
+      slope: 1.09,
+      r2: null,
+      max_residual: null,
+      reliable: true,
+      score: 4,
+      max_score: 10,
+      mode: "visible_injection",
+      threshold: 4350,
+      nominal: 1024,
+      note: "GPT 探针最短请求（38 字符）总输入已达 4350 token，实测可见注入约 4340 token。",
+      points: [
+        { n: 38, input: 510, total: 4350, write: 0, read: 3840 },
+        { n: 9280, input: 740, total: 5581, write: 0, read: 4841 },
+      ],
+      cache_header: "",
+    },
+  });
+  const visHtml = render(gptVisible, { model: "gpt-6.3-astra" });
+  assert.match(visHtml, /注入 token/);
+  assert.match(visHtml, /最短探针 38 字符 → 总输入 4350 token/);
+});

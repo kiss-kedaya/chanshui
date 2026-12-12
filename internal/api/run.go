@@ -406,14 +406,29 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		g.Usage = &gateway.UsageTracker{}
 		t.mu.Lock()
 		t.usageTracker = g.Usage
+		switch t.Verdict.ClientMimic {
+		case "claude_code":
+			g.ClaudeCodeMimic = true
+		case "codex_cli":
+			g.CodexCLIMimic = true
+		}
 		t.mu.Unlock()
 	}
 	if clientErr == nil && (selected == nil || (t.Source != "api" && runs == 0 && len(t.Verdict.Sections) > 0)) {
 		// Full fresh runs and scoped web runs (e.g. iq_vision_only) run one tiny
-		// preflight check; retries and public API section calls skip it.
-		if msg := s.preflight(ctx, g, q); msg != "" {
-			s.abortTask(t, msg)
+		// preflight check; retries restore Verdict.ClientMimic and public API section calls skip it.
+		mimicMode, mimicNote, abortMsg := s.preflight(ctx, &g, q)
+		if abortMsg != "" {
+			s.abortTask(t, redact(abortMsg, q.Key))
 			return
+		}
+		if mimicMode != "" {
+			t.mu.Lock()
+			t.Verdict.ClientMimic = mimicMode
+			t.Verdict.ClientMimicNote = mimicNote
+			t.Warning = mimicNote
+			t.mu.Unlock()
+			s.persist(t)
 		}
 	}
 	var wg sync.WaitGroup
@@ -743,6 +758,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			SignatureCapturedAt: sigCapturedAt,
 			ThinkingText:        thinkingText,
 			PriorUser:           prior,
+			ClaudeCodeMimic:     g.ClaudeCodeMimic,
 		}, q.Timeout)
 		t.mu.Lock()
 		t.Verdict.ClaudeDeep = sanitize(v, q.Key)
@@ -997,28 +1013,90 @@ func (s *Server) shortCircuitBlocked(t *Task, q Request, selected map[string]boo
 	s.persist(t)
 }
 
-// preflight sends one tiny request so a wrong key or an unknown model fails in
-// seconds instead of spending every probe on the same error. Transport errors
-// and 5xx still go through the normal probes.
-func (s *Server) preflight(ctx context.Context, g gateway.Client, q Request) string {
+// preflight sends one tiny request so a wrong key, unknown model, or official
+// client gate fails or adapts in seconds instead of spending every probe on
+// the same error. Keep MaxTokens at 8 (never 1) so ClaudeCodeValidator's
+// max_tokens=1 health-check bypass does not hide a client gate.
+func (s *Server) preflight(ctx context.Context, g *gateway.Client, q Request) (mimicMode, mimicNote, abortMsg string) {
 	timeout := q.Timeout
 	if timeout <= 0 || timeout > 20 {
 		timeout = 20
 	}
-	m, err := g.CallMessages(ctx, gateway.CallRequest{Model: q.Model, Prompt: "hi", MaxTokens: 8, TimeoutSeconds: timeout, SuppressDefaultEffort: true})
+	probeReq := gateway.CallRequest{Model: q.Model, Prompt: "hi", MaxTokens: 8, TimeoutSeconds: timeout, SuppressDefaultEffort: true}
+	m, err := g.CallMessages(ctx, probeReq)
 	if err != nil {
 		if ctx.Err() == nil && isHardDeadHostError(err.Error()) {
-			return "整单失败：" + gateway.FriendlyError(0, err.Error(), 1)
+			return "", "", "整单失败：" + gateway.FriendlyError(0, err.Error(), 1)
 		}
-		return ""
+		return "", "", ""
+	}
+	if gate := gateway.ClassifyPreflightClientGate(m); gate != gateway.ClientGateNone {
+		switch {
+		case gate == gateway.ClientGateClaudeCode && g.ProtocolFor(q.Model) == "messages":
+			mimic := *g
+			mimic.ClaudeCodeMimic = true
+			m2, err2 := mimic.CallMessages(ctx, probeReq)
+			if err2 == nil && m2.Status == 200 && m2.Err == "" && gateway.ClassifyPreflightClientGate(m2) == gateway.ClientGateNone {
+				*g = mimic
+				return "claude_code", "上游仅允许官方 Claude Code 客户端，已自动启用兼容模拟完成检测；hi 用量、行为注入与上下文注入已自动补偿或跳过。", ""
+			}
+			return "", "", "整单失败：上游限制仅允许官方 Claude Code 客户端，自动兼容模拟仍被拒绝（" + preflightGateDetail(m2, err2, m) + "）"
+		case gate == gateway.ClientGateCodex && g.ProtocolFor(q.Model) != "messages":
+			mimic := *g
+			mimic.CodexCLIMimic = true
+			m2, err2 := mimic.CallMessages(ctx, probeReq)
+			if err2 == nil && m2.Status == 200 && m2.Err == "" && gateway.ClassifyPreflightClientGate(m2) == gateway.ClientGateNone {
+				*g = mimic
+				return "codex_cli", "上游仅允许官方 Codex 客户端，已自动启用兼容请求头模拟完成检测。", ""
+			}
+			return "", "", "整单失败：上游限制仅允许官方 Codex 客户端，自动兼容模拟仍被拒绝（" + preflightGateDetail(m2, err2, m) + "）"
+		case gate == gateway.ClientGateClaudeCode:
+			return "", "", "整单失败：上游限制仅允许官方 Claude Code 客户端（" + preflightGateDetail(m, nil, m) + "）"
+		default:
+			return "", "", "整单失败：上游限制仅允许官方 Codex 客户端（" + preflightGateDetail(m, nil, m) + "）"
+		}
 	}
 	switch {
 	case m.Status == 401 || m.Status == 403:
-		return "整单失败：" + gateway.FriendlyError(m.Status, m.Err, m.Attempts)
+		return "", "", "整单失败：" + gateway.FriendlyError(m.Status, m.Err, m.Attempts)
 	case m.Status == 404 && strings.Contains(strings.ToLower(m.Err), "model"):
-		return "整单失败：" + gateway.FriendlyError(m.Status, m.Err, m.Attempts)
+		return "", "", "整单失败：" + gateway.FriendlyError(m.Status, m.Err, m.Attempts)
 	}
-	return ""
+	return "", "", ""
+}
+
+func preflightGateDetail(m gateway.Metrics, err error, fallback gateway.Metrics) string {
+	pick := func(v gateway.Metrics) string {
+		if v.Status == 200 && strings.TrimSpace(v.Answer) != "" {
+			return fmt.Sprintf("HTTP 200 %s", strings.TrimSpace(v.Answer))
+		}
+		if strings.TrimSpace(v.Err) != "" {
+			return strings.TrimSpace(v.Err)
+		}
+		if v.Status > 0 {
+			return fmt.Sprintf("HTTP %d", v.Status)
+		}
+		return ""
+	}
+	raw := ""
+	if err != nil {
+		raw = gateway.Redact(err.Error())
+	}
+	if raw == "" {
+		raw = pick(m)
+	}
+	if raw == "" {
+		raw = pick(fallback)
+	}
+	raw = strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	runes := []rune(raw)
+	if len(runes) > 180 {
+		raw = string(runes[:180]) + "…"
+	}
+	if raw == "" {
+		return "未返回详细说明"
+	}
+	return raw
 }
 
 func isHardDeadHostError(errText string) bool {

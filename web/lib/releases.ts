@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.107",
+    title: "掺水？ v0.1.107",
+    published_at: "2026-12-12T14:20:00Z",
+    date: "2026-12-12",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.107",
+    items: [
+      "官方客户端门控兼容：识别 HTTP 200/400/403 Claude Code 与 Codex 客户端限制，支持预检自适应模拟与探针补偿，杜绝误报零 token 作弊",
+      "GPT 1,024 缓存阈值反推注入与多轮守恒 Token 膨胀 v2：GPT 全系新增 1,024 门槛隐藏注入二分检测；Token 膨胀改用 Hi 锚点 + 纯回声守恒 + 分家族标定与隐藏思考免误报",
+    ],
+  },
+  {
     tag: "v0.1.106",
     title: "掺水？ v0.1.106",
     published_at: "2026-12-08T23:45:00Z",
@@ -155,6 +166,10 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.107": [
+    "Adaptive official client gate support: detects HTTP 200/400/403 Claude Code & Codex client gates with one-shot mimic retry, probe compensation & zero false replay anti-cheat",
+    "GPT 1,024-token cache-threshold injection & multi-turn conservation Token Inflation v2: binary-searches hidden GPT prefixes via 1,024 caching; Hi-anchor echo conservation with hidden-reasoning tolerance",
+  ],
   "v0.1.106": [
     "Fixed upstream fingerprint bank 16 MiB truncation: raised sync limit to 64 MiB & widened download timeout, restoring auto-sync for the latest lm-detector bank (+8 models)",
   ],

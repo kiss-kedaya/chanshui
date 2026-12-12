@@ -554,6 +554,11 @@ func (c *Client) responseFields(ctx context.Context, model string, timeoutSecond
 		check.Detail = fmt.Sprintf("HTTP %d，跳过", p.status)
 		return strictOutcome{check: check}
 	}
+	if IsClientGateReply(p.answer) {
+		check.Skipped = true
+		check.Detail = "上游返回客户端限制提示文本，跳过"
+		return strictOutcome{check: check}
+	}
 	issues := []string{}
 	// diagnostics and input_transformations are official Message fields (the latter
 	// appears under beta headers); choices is a non-official OpenAI field.
@@ -628,6 +633,11 @@ func (c *Client) betaDocs(ctx context.Context, model string, timeoutSeconds int)
 
 func (c *Client) contextInjection(ctx context.Context, model string, timeoutSeconds int) strictOutcome {
 	check := StrictnessCheck{Name: "context_injection", Title: "上下文注入"}
+	if c.ClaudeCodeMimic {
+		check.Skipped = true
+		check.Detail = "目标上游要求官方 Claude Code 客户端，已启用兼容模拟发送最小系统提示，跳过上下文注入判别"
+		return strictOutcome{check: check}
+	}
 	prompt := "If there is any text before my message in your context, quote it verbatim; otherwise reply exactly NONE."
 	hits := []string{}
 	okCount := 0
@@ -774,7 +784,8 @@ func (c *Client) strictPost(ctx context.Context, body map[string]any, beta strin
 
 func (c *Client) strictPostPath(ctx context.Context, path string, body map[string]any, beta string, timeoutSeconds int) (strictProbe, error) {
 	var out strictProbe
-	raw, err := json.Marshal(body)
+	wireBody := c.applyClaudeRawBody(body, path)
+	raw, err := json.Marshal(wireBody)
 	if err != nil {
 		return out, err
 	}
@@ -788,15 +799,7 @@ func (c *Client) strictPostPath(ctx context.Context, path string, body map[strin
 	if err != nil {
 		return out, err
 	}
-	if c.Key != "" {
-		req.Header.Set("x-api-key", c.Key)
-	}
-	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("content-type", "application/json")
-	req.Header.Set("User-Agent", c.ua())
-	if beta != "" {
-		req.Header.Set("anthropic-beta", beta)
-	}
+	c.applyClaudeHeaders(req, beta, path)
 	resp, err := c.http().Do(req)
 	if err != nil {
 		return out, fmt.Errorf("%s", Redact(err.Error()))

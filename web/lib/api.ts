@@ -213,6 +213,12 @@ export interface TokenInflationRound {
   cache_write?: number;
   ms: number;
   error?: string;
+  role?: "anchor" | "generate" | "echo" | "payload" | "confirm" | string;
+  thinking_tokens_reported?: boolean;
+  has_reasoning_block?: boolean;
+  reasoning_unattributed?: boolean;
+  pool_hop?: boolean;
+  first_byte_ms?: number;
 }
 export interface TokenInflationVerdict {
   status: "normal" | "elevated" | "inflated" | "unknown" | "blocked" | string;
@@ -232,6 +238,22 @@ export interface TokenInflationVerdict {
   rounds: TokenInflationRound[];
   note?: string;
   error?: string;
+  tokenizer_family?: string;
+  calibrated_rate?: number;
+  fixed_overhead?: number | null;
+  echo_visible_tokens?: number | null;
+  echo_reported_output?: number | null;
+  echo_thinking_tokens?: number | null;
+  echo_effective_output?: number | null;
+  echo_output_inflation_pct?: number | null;
+  echo_status?: "normal" | "elevated" | "inflated" | "unattributed_reasoning" | "pool_hop" | "unknown" | string;
+  payload_expected_input?: number | null;
+  payload_reported_delta?: number | null;
+  payload_input_inflation_pct?: number | null;
+  payload_status?: "normal" | "elevated" | "inflated" | "pool_hop" | "unknown" | string;
+  pool_hop_detected?: boolean;
+  confirm_turn_used?: boolean;
+  effort_used?: string;
 }
 export interface UsageSummary {
   input_tokens: number;
@@ -297,6 +319,8 @@ export interface DetectVerdict {
   timing?: { started_at: string; finished_at?: string; total_ms: number; last_run_ms: number; runs: number };
   usage?: UsageSummary | null;
   protocol?: string;
+  client_mimic?: "claude_code" | "codex_cli" | string;
+  client_mimic_note?: string;
   sections?: string[];
   tools?: CapabilityResult | null;
   web?: CapabilityResult | null;
@@ -359,6 +383,7 @@ export interface DetectVerdict {
       cr?: number;
       total: number;
       write?: number;
+      read?: number;
     }[];
     cache_header: string;
     probe?: {

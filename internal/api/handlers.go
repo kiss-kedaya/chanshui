@@ -96,6 +96,8 @@ type Verdict struct {
 	Timing           *Timing                `json:"timing,omitempty"`
 	Usage            *gateway.UsageSnapshot `json:"usage,omitempty"`
 	Protocol         string                 `json:"protocol,omitempty"`
+	ClientMimic      string                 `json:"client_mimic,omitempty"`
+	ClientMimicNote  string                 `json:"client_mimic_note,omitempty"`
 	Sections         []string               `json:"sections,omitempty"`
 	Tools            any                    `json:"tools"`
 	Web              any                    `json:"web"`

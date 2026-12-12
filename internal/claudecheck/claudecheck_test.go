@@ -957,3 +957,38 @@ func TestBehaviorInjectionCatchesGuardrailAndFinalTagLeak(t *testing.T) {
 		t.Fatalf("mid-stream guardrail and </final> leak must fail behaviorInjection: %+v", check)
 	}
 }
+
+func TestClaudeCodeMimicCompensationAndClientGateGuards(t *testing.T) {
+	// 1. Mimic mode: hi_usage skips within ref+65 (clean mimic ~52 tok) and still fails on real extra injection (>ref+65).
+	cleanHi := hiUsageWithOptions(context.Background(), &fakeCaller{result: Result{Status: 200, InputTokens: 52, Answer: "Hi!"}}, "claude-opus-4-6", Options{ClaudeCodeMimic: true}, 10)
+	if !cleanHi.Skipped || cleanHi.Pass || !strings.Contains(cleanHi.Detail, "兼容模拟模式") {
+		t.Fatalf("mimic hi_usage at 52 should skip cleanly: %+v", cleanHi)
+	}
+	injectedHi := hiUsageWithOptions(context.Background(), &fakeCaller{result: Result{Status: 200, InputTokens: 280, Answer: "Hi!"}}, "claude-opus-4-6", Options{ClaudeCodeMimic: true}, 10)
+	if injectedHi.Pass || injectedHi.Skipped || !strings.Contains(injectedHi.Detail, "额外注入") {
+		t.Fatalf("mimic hi_usage at 280 must fail as extra upstream injection: %+v", injectedHi)
+	}
+
+	// 2. Mimic mode: behaviorInjection skips immediately with zero upstream calls.
+	var calls int
+	countingCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		calls++
+		return Result{Status: 200, Answer: "You are Claude Code, Anthropic's official CLI for Claude."}, nil
+	})
+	mimicInj := behaviorInjectionWithOptions(context.Background(), countingCaller, "claude-opus-4-6", Options{ClaudeCodeMimic: true}, 10)
+	if !mimicInj.Skipped || mimicInj.Pass || calls != 0 {
+		t.Fatalf("mimic behaviorInjection must skip with 0 calls: check=%+v calls=%d", mimicInj, calls)
+	}
+
+	// 3. Non-mimic belt-and-suspenders: synthetic HTTP 200 client-gate reply (report 881eaa99)
+	// MUST NOT false-pass behaviorInjection or hiUsage.
+	gateCaller := &fakeCaller{result: Result{Status: 200, InputTokens: 0, OutputTokens: 0, Answer: "Please use the official Claude Code client to access this service."}}
+	gateInj := behaviorInjection(context.Background(), gateCaller, "claude-opus-4-8", 10)
+	if !gateInj.Skipped || gateInj.Pass {
+		t.Fatalf("client-gate 200 reply must skip (never pass) behaviorInjection: %+v", gateInj)
+	}
+	gateHi := hiUsage(context.Background(), gateCaller, "claude-opus-4-8", 10)
+	if !gateHi.Skipped || gateHi.Pass {
+		t.Fatalf("client-gate 200 reply must skip hiUsage: %+v", gateHi)
+	}
+}

@@ -99,6 +99,18 @@ func IsKimi(model string) bool {
 	return strings.HasPrefix(m, "kimi") || strings.HasPrefix(m, "moonshot-") || strings.HasPrefix(m, "moonshot.")
 }
 
+// IsGPTCacheModel reports whether model belongs to the OpenAI/Codex families
+// that support the 1,024-token prompt-caching threshold.
+func IsGPTCacheModel(model string) bool {
+	m := modelWithoutProvider(model)
+	for _, prefix := range []string{"gpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "gpt-6", "o1", "o3", "o4", "codex-"} {
+		if strings.HasPrefix(m, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func Protocol(model string) string {
 	m := modelWithoutProvider(model)
 	if IsClaude(m) {
@@ -161,6 +173,9 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 		if q.StopOnInvalidSignature && m.Status == 400 && strings.Contains(strings.ToLower(m.Err), "signature") {
 			break
 		}
+		if (m.Status == 400 || m.Status == 403) && (IsClaudeCodeClientGateText(m.Err) || IsCodexClientGateText(m.Err)) {
+			break
+		}
 		adapted := false
 		lowerErr := strings.ToLower(m.Err)
 		// Correct a stream-only endpoint on the same path before considering
@@ -202,11 +217,21 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 				adapted = true
 			}
 		}
+		// Drop prompt_cache_key once if an OpenAI-compatible proxy rejects unknown
+		// top-level fields on /v1/responses.
+		if !adapted && q.PromptCacheKey != "" && (m.Status == 400 || m.Status == 422) &&
+			(strings.Contains(lowerErr, "prompt_cache_key") || strings.Contains(lowerErr, "unknown") || strings.Contains(lowerErr, "unrecognized")) {
+			q.PromptCacheKey = ""
+			adapted = true
+		}
 		// 上游不认识 effort 字段时会回 400/422。丢掉本站默认值再试一次，
 		// 只回退一次，后续仍按普通参数错误处理。
-		// "none" is only sent to switch thinking off; an upstream that does not
-		// know it should get the same no-effort retry as the host default.
-		if !adapted && (autoEffort || q.Effort == "none" || q.Effort == "high") && q.Effort != "" && (m.Status == 400 || m.Status == 422) {
+		// "none"/"high" fall back unconditionally; explicit "low"/"minimal" only
+		// fall back when the 400/422 error actually rejects effort/reasoning so
+		// unrelated bad-request errors never silently strip an explicit effort.
+		if !adapted && q.Effort != "" && (m.Status == 400 || m.Status == 422) &&
+			(autoEffort || q.Effort == "none" || q.Effort == "high" ||
+				((q.Effort == "low" || q.Effort == "minimal") && isEffortRejectionError(lowerErr))) {
 			q.Effort = ""
 			effortFallback = true
 			adapted = true
@@ -246,6 +271,15 @@ func requiresStream(reason string) bool {
 	return strings.Contains(lower, "stream") && (strings.Contains(lower, "streaming is required") ||
 		strings.Contains(lower, "stream must be true") || strings.Contains(lower, "stream=true") ||
 		strings.Contains(lower, `only accepts "stream": true`) || strings.Contains(lower, "only supports streaming"))
+}
+
+func isEffortRejectionError(lower string) bool {
+	for _, kw := range []string{"effort", "reasoning", "output_config", "minimal", "not supported", "unsupported"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // Upstream5xxBackoff is the first wait after a 5xx or a 429. Some gateways
@@ -295,6 +329,10 @@ func FriendlyError(status int, reason string, attempts int) string {
 		message = "上游响应流被提前中断（连接在传输中途结束），可重试"
 	case strings.Contains(lower, "不允许访问"):
 		message = "目标地址不可用于公网检测"
+	case (status == 400 || status == 403) && IsClaudeCodeClientGateText(reason):
+		message = "上游限制仅允许官方 Claude Code 客户端访问"
+	case (status == 400 || status == 403) && IsCodexClientGateText(reason):
+		message = "上游限制仅允许官方 Codex 客户端访问"
 	case status == 401 || status == 403:
 		message = "上游拒绝鉴权，请检查密钥与模型权限"
 	case status == 429:

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiss-kedaya/chanshui/internal/tokeninflation"
 )
@@ -24,14 +25,29 @@ func TestPublicAuditTokenInflationSectionNonScoring(t *testing.T) {
 			} `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		estIn := 0
+		// Tokenize using claude_new calibrated rate (~0.331 tok/char) and inflate 1.50x.
+		trueIn := 0
 		for _, m := range body.Messages {
 			if s, ok := m.Content.(string); ok {
-				estIn += tokeninflation.EstimateTokens(s)
+				if s == "Hi" || s == "OK" {
+					trueIn += 1
+				} else {
+					trueIn += int(math.Round(float64(utf8.RuneCountInString(s)) * 0.331))
+				}
 			}
 		}
-		replyText := strings.Repeat("Clear harbor winds moved across the stone pier at dawn. ", int(n*12))
-		estOut := tokeninflation.EstimateTokens(replyText)
+		trueIn += (len(body.Messages) / 2) * 7
+
+		replyText := "OK"
+		if n == 1 {
+			replyText = "Hello!"
+		} else if n == 2 {
+			replyText = strings.Repeat("Clear harbor winds moved across the stone pier at dawn. ", 24)
+		}
+		trueOut := 1
+		if replyText != "OK" {
+			trueOut = int(math.Round(float64(utf8.RuneCountInString(replyText)) * 0.331))
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id":          "msg_ti",
@@ -40,8 +56,11 @@ func TestPublicAuditTokenInflationSectionNonScoring(t *testing.T) {
 			"stop_reason": "end_turn",
 			"content":     []map[string]any{{"type": "text", "text": replyText}},
 			"usage": map[string]any{
-				"input_tokens":  int(math.Round(float64(estIn) * 1.50)),
-				"output_tokens": int(math.Round(float64(estOut) * 1.50)),
+				"input_tokens":  int(math.Round(float64(trueIn)*1.50)) + 10,
+				"output_tokens": int(math.Round(float64(trueOut) * 1.50)),
+				"output_tokens_details": map[string]any{
+					"thinking_tokens": 0,
+				},
 			},
 		})
 	}))
@@ -95,17 +114,24 @@ func TestPublicAuditTokenInflationSectionNonScoring(t *testing.T) {
 	if final.Status != "done" {
 		t.Fatalf("final status = %q, probes = %+v", final.Status, final.Probes)
 	}
-	if calls.Load() != 3 {
-		t.Fatalf("expected 3 upstream requests for token_inflation, got %d", calls.Load())
+	// 4 standard turns + conditional T5 confirm triggered by 1.50x payload inflation.
+	if calls.Load() != 5 {
+		t.Fatalf("expected 5 upstream requests for 1.5x inflated token_inflation, got %d", calls.Load())
 	}
 	if final.Verdict.TokenInflation == nil {
 		t.Fatal("missing verdict.token_inflation")
 	}
+	if final.Verdict.TokenInflation.Method != tokeninflation.MethodName {
+		t.Fatalf("method = %q, want %q", final.Verdict.TokenInflation.Method, tokeninflation.MethodName)
+	}
 	if final.Verdict.TokenInflation.Status != "inflated" {
 		t.Fatalf("status = %q, want inflated (reason=%s)", final.Verdict.TokenInflation.Status, final.Verdict.TokenInflation.Reason)
 	}
-	if len(final.Verdict.TokenInflation.Rounds) != 3 {
-		t.Fatalf("rounds = %d, want 3", len(final.Verdict.TokenInflation.Rounds))
+	if !final.Verdict.TokenInflation.ConfirmTurnUsed {
+		t.Fatal("expected confirm_turn_used = true on 1.5x inflation")
+	}
+	if len(final.Verdict.TokenInflation.Rounds) != 5 {
+		t.Fatalf("rounds = %d, want 5", len(final.Verdict.TokenInflation.Rounds))
 	}
 	if final.Verdict.Total != nil {
 		for _, p := range final.Verdict.Total.Parts {

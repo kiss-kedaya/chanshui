@@ -492,6 +492,13 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
       outPct: fmt(ti.output_inflation_pct),
     });
   }
+  if (v.client_mimic === "claude_code") {
+    add("note", "上游限制官方 Claude Code，已自动启用兼容模拟完成检测");
+  } else if (v.client_mimic === "codex_cli") {
+    add("note", "上游限制官方 Codex 客户端，已自动启用请求头模拟完成检测");
+  } else if (v.client_mimic) {
+    add("note", "已自动启用官方客户端兼容模拟完成检测");
+  }
   // A probe that errored is scored 0 by the backend, which reads as "bad" when
   // it only means "no answer". Count them so the score is not over-trusted.
   const iq = v.iq;
@@ -614,6 +621,9 @@ export function channelChips(v: DetectVerdict): Chip[] {
     if (force.forced === true) push("force", "强制缓存", "强制", "no");
     else if (force.forced === false) push("force", "强制缓存", "透传", "ok");
     else push("force", "强制缓存", "不定", "unsure");
+  }
+  if (v.client_mimic === "claude_code") {
+    push("mimic", "兼容模拟", "Claude Code", "info");
   }
   return out;
 }

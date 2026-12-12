@@ -588,3 +588,42 @@ func TestAntiCheatPenalizesMultiLayerClaudeCounterfeit(t *testing.T) {
 		t.Fatalf("clean official channel must not trigger anticheat, got %+v", acClean)
 	}
 }
+
+func TestAntiCheatZeroFalsePositiveOnClientGate200AndZeroEarnedBoilerplate(t *testing.T) {
+	// Exact Report 881eaa99 pattern: 9 IQ questions, all HTTP 200, input=0/output=0,
+	// FirstByteMs == Ms, <500ms, earned=0, synthetic client-gate text.
+	gateQs := make([]map[string]any, 0, 9)
+	for i := 1; i <= 9; i++ {
+		gateQs = append(gateQs, map[string]any{
+			"id":     fmt.Sprintf("Q%d", i),
+			"earned": 0,
+			"answer": "Please use the official Claude Code client to access this service.",
+			"metrics": map[string]any{
+				"Ms": 209, "FirstByteMs": 208,
+				"InputTokens": 0, "OutputTokens": 0,
+				"UsagePresent": true, "OutputReported": true,
+			},
+		})
+	}
+	if ac := evaluateAntiCheat(Verdict{IQ: map[string]any{"score": 0, "per_question": gateQs}}, "claude-opus-4-8"); ac != nil {
+		t.Fatalf("report 881eaa99 client-gate 200 must NOT trigger iq_zero_token_replay: %+v", ac)
+	}
+
+	// Unknown zero-score HTTP 200 error boilerplate must also never trigger iq_zero_token_replay.
+	maintQs := []map[string]any{
+		{"id": "Q1", "earned": 0, "answer": "Service temporarily under maintenance.", "metrics": map[string]any{"Ms": 120, "FirstByteMs": 120, "InputTokens": 0, "OutputTokens": 0, "UsagePresent": true}},
+		{"id": "Q2", "earned": 0, "answer": "Service temporarily under maintenance.", "metrics": map[string]any{"Ms": 115, "FirstByteMs": 115, "InputTokens": 0, "OutputTokens": 0, "UsagePresent": true}},
+	}
+	if ac := evaluateAntiCheat(Verdict{IQ: map[string]any{"score": 0, "per_question": maintQs}}, "claude-opus-4-8"); ac != nil {
+		t.Fatalf("zero-score HTTP 200 boilerplate must NOT trigger iq_zero_token_replay: %+v", ac)
+	}
+
+	// Even if a client-gate text somehow got non-zero earned, belt-and-suspenders guard still excludes it.
+	gateEarned := []map[string]any{
+		{"id": "Q1", "earned": 10, "answer": "Please use the official Claude Code client to access this service.", "metrics": map[string]any{"Ms": 180, "FirstByteMs": 180, "InputTokens": 0, "OutputTokens": 0, "UsagePresent": true}},
+		{"id": "Q2", "earned": 10, "answer": "Please use the official Claude Code client to access this service.", "metrics": map[string]any{"Ms": 190, "FirstByteMs": 190, "InputTokens": 0, "OutputTokens": 0, "UsagePresent": true}},
+	}
+	if ac := evaluateAntiCheat(Verdict{IQ: map[string]any{"score": 20, "per_question": gateEarned}}, "claude-opus-4-8"); ac != nil {
+		t.Fatalf("client-gate reply text must always be excluded from iq_zero_token_replay: %+v", ac)
+	}
+}

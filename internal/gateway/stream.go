@@ -73,7 +73,8 @@ func parseStream(body io.Reader, m *Metrics) error {
 		case "content_block_start":
 			m.Blocks = append(m.Blocks, e.ContentBlock.Type)
 			m.Answer += e.ContentBlock.Text
-			if e.ContentBlock.Type == "thinking" || e.ContentBlock.Thinking != "" || e.ContentBlock.Signature != "" {
+			if e.ContentBlock.Type == "thinking" || e.ContentBlock.Type == "redacted_thinking" || e.ContentBlock.Thinking != "" || e.ContentBlock.Signature != "" {
+				m.HasReasoningBlock = true
 				tb := getThinking(e.Index)
 				tb.thinking += e.ContentBlock.Thinking
 				tb.signature += e.ContentBlock.Signature
@@ -84,6 +85,7 @@ func parseStream(body io.Reader, m *Metrics) error {
 		case "content_block_delta":
 			m.Answer += e.Delta.Text
 			if e.Delta.Type == "thinking_delta" || e.Delta.Type == "signature_delta" || e.Delta.Thinking != "" || e.Delta.Signature != "" {
+				m.HasReasoningBlock = true
 				tb := getThinking(e.Index)
 				tb.thinking += e.Delta.Thinking
 				tb.signature += e.Delta.Signature
@@ -177,13 +179,31 @@ func parseStream(body io.Reader, m *Metrics) error {
 					}
 				}
 			case "output_tokens_details":
-				var d struct {
-					Thinking int `json:"thinking_tokens"`
-				}
-				if err := json.Unmarshal(v, &d); err != nil {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(v, &fields); err != nil {
 					return err
 				}
-				m.ThinkingTokens = d.Thinking
+				for _, rk := range []string{"thinking_tokens", "reasoning_tokens"} {
+					if rawTok, ok := fields[rk]; ok && string(rawTok) != "null" {
+						m.ThinkingTokensReported = true
+						var tok int
+						if err := json.Unmarshal(rawTok, &tok); err != nil {
+							return err
+						}
+						if tok > m.ThinkingTokens {
+							m.ThinkingTokens = tok
+						}
+					}
+				}
+			case "thinking_tokens", "reasoning_tokens":
+				m.ThinkingTokensReported = true
+				var tok int
+				if err := json.Unmarshal(v, &tok); err != nil {
+					return err
+				}
+				if tok > m.ThinkingTokens {
+					m.ThinkingTokens = tok
+				}
 			}
 		}
 		if len(thinkingOrder) > 0 {
@@ -195,6 +215,9 @@ func parseStream(body io.Reader, m *Metrics) error {
 		}
 		m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
 		m.SigLen = len(m.Signature)
+		if m.ThinkLen > 0 || m.SigLen > 0 {
+			m.HasReasoningBlock = true
+		}
 		return nil
 	}
 	for sc.Scan() {

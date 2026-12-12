@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -401,4 +403,468 @@ func TestMeasureClaude4096ThresholdEstablishesWrite(t *testing.T) {
 	if maxN < 40960 {
 		t.Fatalf("maxN = %d, expected doubling beyond 2400 reps to clear 4096 threshold", maxN)
 	}
+}
+
+func withFastGPTWarmDelay(t *testing.T) {
+	t.Helper()
+	old := gptWarmDelay
+	gptWarmDelay = time.Millisecond
+	t.Cleanup(func() { gptWarmDelay = old })
+}
+
+type gptTestReq struct {
+	Model          string `json:"model"`
+	PromptCacheKey string `json:"prompt_cache_key"`
+	Reasoning      *struct {
+		Effort string `json:"effort"`
+	} `json:"reasoning"`
+	Input []struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	} `json:"input"`
+}
+
+func decodeGPTTestReq(t *testing.T, r *http.Request) (gptTestReq, string, int) {
+	t.Helper()
+	var req gptTestReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		t.Fatalf("decode responses req: %v", err)
+	}
+	sys := ""
+	for _, msg := range req.Input {
+		if msg.Role == "system" {
+			sys = msg.Content
+			break
+		}
+	}
+	// Match o200k_base density on "cache threshold probe " (22 chars = 3 tokens)
+	// plus ~10 tokens for base prefix + nonce + user turn.
+	reps := strings.Count(sys, "cache threshold probe") - 1
+	if reps < 0 {
+		reps = 0
+	}
+	toks := 12 + reps*3
+	return req, sys, toks
+}
+
+func writeGPTTestResp(w http.ResponseWriter, inputTokens, cachedTokens, writeTokens int) {
+	details := map[string]any{"cached_tokens": cachedTokens}
+	if writeTokens > 0 {
+		details["cached_creation_tokens"] = writeTokens
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"output": []any{map[string]any{
+			"type":    "message",
+			"content": []any{map[string]string{"type": "output_text", "text": "OK"}},
+		}},
+		"usage": map[string]any{
+			"input_tokens":         inputTokens,
+			"output_tokens":        2,
+			"input_tokens_details": details,
+		},
+	})
+}
+
+func TestMeasureGPTCleanSingleShotReadTrigger(t *testing.T) {
+	withFastGPTWarmDelay(t)
+	var seenKey string
+	var calls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		req, _, toks := decodeGPTTestReq(t, r)
+		if !strings.HasPrefix(req.PromptCacheKey, "pck-") {
+			t.Errorf("prompt_cache_key = %q, want neutral pck- prefix", req.PromptCacheKey)
+		}
+		if strings.Contains(strings.ToLower(req.PromptCacheKey), "chanshui") {
+			t.Errorf("prompt_cache_key must not contain fingerprint string: %q", req.PromptCacheKey)
+		}
+		if seenKey == "" {
+			seenKey = req.PromptCacheKey
+		} else if req.PromptCacheKey != seenKey {
+			t.Errorf("prompt_cache_key drifted: got %q, want %q", req.PromptCacheKey, seenKey)
+		}
+		cached := 0
+		if toks >= 1014 {
+			cached = (toks / 128) * 128
+			if cached == 0 {
+				cached = 128
+			}
+		}
+		writeGPTTestResp(w, toks, cached, 0)
+	}))
+	defer s.Close()
+
+	r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-5.6-terra")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if r.Mode != "cache_threshold" || r.Nominal != 1024 || !r.Reliable || r.Inj != 0 || r.Score == nil || *r.Score != 10 {
+		t.Fatalf("clean single-shot GPT misclassified: %+v", r)
+	}
+	if r.Threshold < 1010 || r.Threshold > 1035 {
+		t.Fatalf("unexpected threshold=%d (calls=%d)", r.Threshold, calls.Load())
+	}
+	hasRead := false
+	for _, p := range r.Points {
+		if p.Read > 0 {
+			hasRead = true
+			break
+		}
+	}
+	if !hasRead {
+		t.Fatalf("expected Read > 0 recorded on triggered GPT points: %+v", r.Points)
+	}
+	if !strings.HasPrefix(r.Note, "GPT 按缓存首写/首读阈值反推：首触 ") {
+		t.Fatalf("unexpected note: %q", r.Note)
+	}
+}
+
+func TestMeasureGPTCleanTwoShotWarmReadTrigger(t *testing.T) {
+	withFastGPTWarmDelay(t)
+	var mu sync.Mutex
+	seenPrefix := map[string]int{}
+	sawLowEffort := false
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, sys, toks := decodeGPTTestReq(t, r)
+		if req.Reasoning != nil && req.Reasoning.Effort == "low" {
+			sawLowEffort = true
+		}
+		mu.Lock()
+		seenPrefix[sys]++
+		hits := seenPrefix[sys]
+		mu.Unlock()
+		cached := 0
+		if hits >= 2 && toks >= 1024 {
+			cached = (toks / 128) * 128
+		}
+		writeGPTTestResp(w, toks, cached, 0)
+	}))
+	defer s.Close()
+
+	r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-6.2-sol")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if !sawLowEffort {
+		t.Fatalf("expected reasoning.effort=low for gpt-6 model")
+	}
+	if r.Mode != "cache_threshold" || r.Nominal != 1024 || !r.Reliable || r.Inj != 0 || r.Score == nil || *r.Score != 10 {
+		t.Fatalf("clean two-shot GPT misclassified: %+v", r)
+	}
+	if r.Threshold < 1020 || r.Threshold > 1060 {
+		t.Fatalf("unexpected two-shot threshold=%d", r.Threshold)
+	}
+}
+
+func TestMeasureGPTHiddenUnbilled250Injection(t *testing.T) {
+	withFastGPTWarmDelay(t)
+	const hiddenInjected = 250
+	var mu sync.Mutex
+	seenPrefix := map[string]int{}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, sys, toks := decodeGPTTestReq(t, r)
+		mu.Lock()
+		seenPrefix[sys]++
+		hits := seenPrefix[sys]
+		mu.Unlock()
+		cached := 0
+		if hits >= 2 && toks+hiddenInjected >= 1024 {
+			cached = ((toks + hiddenInjected) / 128) * 128
+			if cached > toks {
+				cached = toks
+			}
+		}
+		writeGPTTestResp(w, toks, cached, 0)
+	}))
+	defer s.Close()
+
+	r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-5.4")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if r.Mode != "cache_threshold" || !r.Reliable || r.Score == nil || *r.Score != 8 {
+		t.Fatalf("hidden 250 GPT misclassified: %+v", r)
+	}
+	if r.Inj < 220 || r.Inj > 270 {
+		t.Fatalf("hidden inj=%d, want near 250 (threshold=%d)", r.Inj, r.Threshold)
+	}
+}
+
+func TestMeasureGPTHiddenUnbilled1500Injection(t *testing.T) {
+	withFastGPTWarmDelay(t)
+	t.Run("deducted_cached_tokens", func(t *testing.T) {
+		var calls atomic.Int32
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			_, _, toks := decodeGPTTestReq(t, r)
+			// 1,500-token hidden unbilled prefix means even reps=0 triggers cache.
+			writeGPTTestResp(w, toks, toks, 0)
+		}))
+		defer s.Close()
+
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-5.4")
+		if err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if r.Mode != "cache_threshold" || !r.Reliable || r.Inj < 1000 || r.Score == nil || *r.Score > 6 {
+			t.Fatalf("hidden 1500 GPT misclassified: %+v", r)
+		}
+		if !strings.Contains(r.Note, "隐藏前缀已达或超过 1,024 token。") {
+			t.Fatalf("expected floor warning in note, got %q", r.Note)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("expected 2 calls when reps=0 already triggers, got %d", calls.Load())
+		}
+	})
+
+	t.Run("leaked_unbilled_cached_tokens", func(t *testing.T) {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _, toks := decodeGPTTestReq(t, r)
+			// Relay deducts 1,500 hidden tokens from input_tokens but leaks cached_tokens=1408.
+			writeGPTTestResp(w, toks, 1408, 0)
+		}))
+		defer s.Close()
+
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-5.4")
+		if err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if r.Mode != "cache_threshold" || !r.Reliable || r.Threshold >= 200 || r.Inj < 1380 || r.Score == nil || *r.Score > 6 {
+			t.Fatalf("hidden 1500 leaked-cached GPT misclassified: %+v", r)
+		}
+		if !strings.Contains(r.Note, "隐藏前缀已达或超过 1,024 token。") {
+			t.Fatalf("expected floor warning in note, got %q", r.Note)
+		}
+	})
+}
+
+func TestMeasureGPTLargeVisibleBilledInjectionFastPath(t *testing.T) {
+	withFastGPTWarmDelay(t)
+	var calls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _, toks := decodeGPTTestReq(t, r)
+		total := 4338 + toks
+		writeGPTTestResp(w, total, 4224, 0)
+	}))
+	defer s.Close()
+
+	r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-6.3-astra")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2-request fast-path stop, got %d calls", calls.Load())
+	}
+	if r.Mode != "visible_injection" || !r.Reliable || r.Inj < 4325 || r.Inj > 4365 || r.Score == nil || *r.Score != 4 {
+		t.Fatalf("large visible GPT injection misclassified: %+v", r)
+	}
+	if !strings.Contains(r.Note, "实测可见注入约") || strings.Contains(r.Note, "首触") {
+		t.Fatalf("unexpected fast-path note: %q", r.Note)
+	}
+}
+
+func TestMeasureGPTNonCachingFallbackToLinearRegression(t *testing.T) {
+	withFastGPTWarmDelay(t)
+	var calls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _, toks := decodeGPTTestReq(t, r)
+		// Never reports cache read or write; adds 320 visible overhead tokens.
+		writeGPTTestResp(w, 320+toks, 0, 0)
+	}))
+	defer s.Close()
+
+	r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-4o-mini")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if c := calls.Load(); c < 3 || c > 4 {
+		t.Fatalf("expected 3-4 requests for non-caching fallback, got %d", c)
+	}
+	if r.Mode != "" || !r.Reliable || r.Inj < 315 || r.Inj > 340 || r.Score == nil || *r.Score != 8 {
+		t.Fatalf("non-caching GPT fallback misclassified: %+v", r)
+	}
+	if r.Note != "两次独立采样估计固定开销（上游未触发 1,024 缓存门槛，已自动回退线性拟合）。" {
+		t.Fatalf("unexpected fallback note: %q", r.Note)
+	}
+}
+
+func TestMeasureGPTModerateVisibleInjectionAndHeavyCompressionExpansion(t *testing.T) {
+	withFastGPTWarmDelay(t)
+
+	t.Run("moderate_visible_injection_post_binary_search", func(t *testing.T) {
+		// 450-token visible billed prefix (< 1024 so doesn't take 2-req fast-path),
+		// triggers caching once total >= 1024; must classify as visible_injection with （首触 ...）.
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _, toks := decodeGPTTestReq(t, r)
+			total := 450 + toks
+			cached := 0
+			if total >= 1024 {
+				cached = (total / 128) * 128
+			}
+			writeGPTTestResp(w, total, cached, 0)
+		}))
+		defer s.Close()
+
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-5.4")
+		if err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if r.Mode != "visible_injection" || !r.Reliable || r.Inj < 445 || r.Inj > 475 || r.Score == nil || *r.Score != 8 {
+			t.Fatalf("moderate visible GPT injection misclassified: %+v", r)
+		}
+		if !strings.Contains(r.Note, "（首触 ") || !strings.Contains(r.Note, "实测可见注入约") {
+			t.Fatalf("expected post-search visible injection note with 首触, got %q", r.Note)
+		}
+	})
+
+	t.Run("heavy_compression_expands_to_840_and_falls_back_in_4_calls", func(t *testing.T) {
+		var calls atomic.Int32
+		maxReps := 0
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			_, sys, _ := decodeGPTTestReq(t, r)
+			reps := strings.Count(sys, "cache threshold probe") - 1
+			if reps < 0 {
+				reps = 0
+			}
+			if reps > maxReps {
+				maxReps = reps
+			}
+			// Heavy tokenizer compression: 1.5 tokens/rep -> reps=420 is only 642 tokens (< 1088).
+			total := 12 + (reps*3)/2
+			writeGPTTestResp(w, total, 0, 0)
+		}))
+		defer s.Close()
+
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-5.4")
+		if err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if maxReps != 840 {
+			t.Fatalf("expected expansion to 840 reps, got maxReps=%d", maxReps)
+		}
+		if calls.Load() != 4 {
+			t.Fatalf("expected exactly 4 calls (p0 + 420 + 840 cold + 840 warm), got %d", calls.Load())
+		}
+		if r.Mode != "" || !r.Reliable || r.Score == nil || *r.Score != 10 {
+			t.Fatalf("heavy-compression non-caching fallback failed: %+v", r)
+		}
+	})
+}
+
+func TestMeasureGPTPoolHopProtection(t *testing.T) {
+	withFastGPTWarmDelay(t)
+	var calls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		_, _, toks := decodeGPTTestReq(t, r)
+		// Req 1 (p0) hops onto a bloated account (5000 tokens), req 2 (pHiCold)
+		// lands on a clean account (1272 tokens) -> negative slope triggers p0 retry.
+		if n == 1 {
+			writeGPTTestResp(w, 5000, 0, 0)
+			return
+		}
+		cached := 0
+		if toks >= 1024 {
+			cached = (toks / 128) * 128
+		}
+		writeGPTTestResp(w, toks, cached, 0)
+	}))
+	defer s.Close()
+
+	r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-5.4")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if r.Mode != "cache_threshold" || !r.Reliable || r.Inj != 0 || r.Score == nil || *r.Score != 10 {
+		t.Fatalf("pool-hop recovery failed: %+v", r)
+	}
+	for _, p := range r.Points {
+		if p.Total >= 4000 {
+			t.Fatalf("stale anomalous p0 point leaked into result.Points: %+v", r.Points)
+		}
+	}
+}
+
+func TestMeasureClaudeCodeMimicCompensation(t *testing.T) {
+	newMimicServer := func(t *testing.T, extraBilled int) *httptest.Server {
+		t.Helper()
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				System []struct {
+					Text string `json:"text"`
+				} `json:"system"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode claude req: %v", err)
+			}
+			if len(body.System) != 3 {
+				t.Fatalf("expected 3 system blocks under ClaudeCodeMimic (billing+identity+probe), got %d", len(body.System))
+			}
+			probeToks := len(body.System[2].Text) / 4
+			mimicToks := gateway.DefaultClaudeMimicSystemTokens
+			prefixToks := mimicToks + extraBilled + probeToks
+			usage := map[string]int{"input_tokens": prefixToks + 11, "output_tokens": 1}
+			if prefixToks >= 512 {
+				usage = map[string]int{"input_tokens": 11, "output_tokens": 1, "cache_creation_input_tokens": prefixToks}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content":     []any{map[string]string{"type": "text", "text": "OK"}},
+				"usage":       usage,
+				"stop_reason": "end_turn",
+			})
+		}))
+	}
+
+	t.Run("clean_mimic_stays_cache_threshold_zero_hidden", func(t *testing.T) {
+		s := newMimicServer(t, 0)
+		defer s.Close()
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true, ClaudeCodeMimic: true}, "claude-sonnet-5-5")
+		if err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if r.Mode != "cache_threshold" || !r.Reliable || r.Inj != 0 || r.Score == nil || *r.Score != 10 {
+			t.Fatalf("clean mimic Claude misclassified: %+v", r)
+		}
+		if strings.Contains(r.Note, "兼容模拟") {
+			t.Fatalf("cache_threshold note should stay canonical for trNote regex, got %q", r.Note)
+		}
+	})
+
+	t.Run("borderline_extra_does_not_false_trigger_due_to_mimic_overhead", func(t *testing.T) {
+		// 165 upstream + 11 framing + 44 mimic = 220 raw intercept (>= 200),
+		// but subtracting 44 mimic overhead brings it to 176 (< 200).
+		s := newMimicServer(t, 165)
+		defer s.Close()
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true, ClaudeCodeMimic: true}, "claude-sonnet-5-5")
+		if err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if r.Mode != "cache_threshold" {
+			t.Fatalf("expected mimic overhead subtraction to avoid false visible_injection, got %+v", r)
+		}
+	})
+
+	t.Run("real_visible_injection_subtracts_mimic_overhead", func(t *testing.T) {
+		// 300 upstream visible injection + 11 framing + 44 mimic = 355 raw -> ~311 after deducting 44.
+		s := newMimicServer(t, 300)
+		defer s.Close()
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true, ClaudeCodeMimic: true}, "claude-sonnet-5-5")
+		if err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if r.Mode != "visible_injection" || !r.Reliable || r.Score == nil || *r.Score != 8 {
+			t.Fatalf("visible injection under mimic misclassified: %+v", r)
+		}
+		if r.Inj < 295 || r.Inj > 325 {
+			t.Fatalf("visible inj=%d, expected ~311 after deducting %d mimic tokens", r.Inj, gateway.DefaultClaudeMimicSystemTokens)
+		}
+		if !strings.HasSuffix(r.Note, " 已扣除兼容模拟固定系统提示开销。") {
+			t.Fatalf("expected mimic compensation suffix in note, got %q", r.Note)
+		}
+	})
 }

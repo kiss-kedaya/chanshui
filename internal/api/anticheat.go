@@ -159,7 +159,10 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 		isClaude := gateway.IsClaude(model)
 		zeroTokenSuspects := []string{}
 		for _, q := range iqRes.PerQuestion {
-			if q.Error != "" || q.Skipped || strings.TrimSpace(q.Answer) == "" {
+			if q.Error != "" || q.Skipped || q.Earned <= 0 || strings.TrimSpace(q.Answer) == "" {
+				continue
+			}
+			if gateway.IsClientGateReply(q.Answer) {
 				continue
 			}
 			if !isZeroTokenReported(q.Metrics) {
@@ -167,7 +170,7 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 			}
 			singlePacket := q.Metrics.Ms > 0 && q.Metrics.FirstByteMs > 0 && abs64(q.Metrics.Ms-q.Metrics.FirstByteMs) <= 10
 			instant := q.Metrics.Ms > 0 && q.Metrics.Ms < 500
-			claudeNoThink := isClaude && strings.TrimSpace(q.ThinkingText) == "" && strings.TrimSpace(q.Signature) == "" && q.Earned > 0
+			claudeNoThink := isClaude && strings.TrimSpace(q.ThinkingText) == "" && strings.TrimSpace(q.Signature) == ""
 			if singlePacket || instant || claudeNoThink {
 				zeroTokenSuspects = append(zeroTokenSuspects, q.ID)
 			}

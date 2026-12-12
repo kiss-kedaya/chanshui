@@ -2,12 +2,16 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/history"
 )
 
 func TestPreflightAbortsOnAuthError(t *testing.T) {
@@ -59,5 +63,204 @@ func TestPreflightAbortsOnDeadHostTransportError(t *testing.T) {
 	}
 	if isHardDeadHostError("context deadline exceeded") {
 		t.Fatal("slow timeout must not abort via hard dead-host guard")
+	}
+}
+
+func isValidClaudeCodeMimicReq(r *http.Request, body map[string]any) bool {
+	if r.Header.Get("X-App") != "cli" || r.Header.Get("anthropic-beta") == "" || r.Header.Get("x-stainless-lang") == "" {
+		return false
+	}
+	sys, ok := body["system"].([]any)
+	if !ok || len(sys) < 2 {
+		return false
+	}
+	meta, _ := body["metadata"].(map[string]any)
+	uid, _ := meta["user_id"].(string)
+	return strings.HasPrefix(uid, "user_") && strings.Contains(uid, "_session_")
+}
+
+func TestPreflightAdaptiveClaudeCodeMimicOnHTTP200And400Gates(t *testing.T) {
+	for _, mode := range []string{"http200_zero_token", "http400_bilingual"} {
+		t.Run(mode, func(t *testing.T) {
+			s, _, _, _ := testSetup(t)
+			var calls atomic.Int32
+			var mimicCalls atomic.Int32
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				w.Header().Set("Content-Type", "application/json")
+				if !isValidClaudeCodeMimicReq(r, body) {
+					if mode == "http200_zero_token" {
+						w.WriteHeader(http.StatusOK)
+						fmt.Fprint(w, `{"id":"msg_gate","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Please use the official Claude Code client to access this service."}],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}}`)
+						return
+					}
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"该分组只允许 Claude Code 客户端，请使用官方 Claude Code / This group only allows Claude Code clients. Use the official Claude Code CLI."}}`)
+					return
+				}
+				mimicCalls.Add(1)
+				w.WriteHeader(http.StatusOK)
+				fmt.Fprint(w, `{"id":"msg_ok","type":"message","role":"assistant","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":52,"output_tokens":2}}`)
+			}))
+			defer up.Close()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reportID, err := history.NewReportID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Format(time.RFC3339)
+			if _, err := s.store.CreateJob(ctx, history.Record{
+				ReportID: reportID, CreatedAt: now, BaseURL: up.URL, Model: "claude-opus-4-8",
+				Verdict: json.RawMessage(`{}`), Questions: json.RawMessage(`[]`),
+			}, json.RawMessage(`[]`), "ctrl", "vis"); err != nil {
+				t.Fatal(err)
+			}
+			task := &Task{
+				ID: reportID, ReportID: reportID, Source: "web", Status: "running",
+				Model: "claude-opus-4-8", BaseURL: up.URL, CreatedAt: now,
+				Verdict: Verdict{Sections: []string{"iq"}},
+				Probes:  []Probe{{ID: "Q1", Status: "queued"}},
+				cancel:  cancel,
+				answers: map[string]QuestionResult{},
+			}
+			s.run(ctx, task, Request{Model: "claude-opus-4-8", BaseURL: up.URL, Timeout: 10}, map[string]bool{"iq": true})
+			if task.Verdict.ClientMimic != "claude_code" {
+				t.Fatalf("ClientMimic = %q, want claude_code", task.Verdict.ClientMimic)
+			}
+			if !strings.Contains(task.Warning, "Claude Code") || task.Verdict.ClientMimicNote == "" {
+				t.Fatalf("expected warning & mimic note, got warning=%q note=%q", task.Warning, task.Verdict.ClientMimicNote)
+			}
+			if calls.Load() != 2 || mimicCalls.Load() != 1 {
+				t.Fatalf("expected 1 gated + 1 mimic preflight call, got calls=%d mimic=%d", calls.Load(), mimicCalls.Load())
+			}
+			rec, err := s.store.GetByReportID(reportID)
+			if err != nil || !strings.Contains(string(rec.Verdict), `"client_mimic":"claude_code"`) {
+				t.Fatalf("persisted verdict missing client_mimic: err=%v verdict=%s", err, string(rec.Verdict))
+			}
+		})
+	}
+}
+
+func TestPreflightAbortsCleanlyWhenMimicStillRejected(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{"id":"msg_gate","type":"message","role":"assistant","content":[{"type":"text","text":"Please use the official Claude Code client to access this service."}],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}}`)
+	}))
+	defer up.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	task := &Task{
+		Source: "api", Status: "running", Verdict: Verdict{},
+		Probes: []Probe{{ID: "fingerprint", Status: "queued"}, {ID: "Q1", Status: "queued"}},
+		cancel: cancel,
+	}
+	s.run(ctx, task, Request{Model: "claude-opus-4-8", BaseURL: up.URL, Timeout: 10}, nil)
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2 (1 bare + 1 mimic retry)", calls.Load())
+	}
+	if task.Status != "partial" {
+		t.Fatalf("status = %q, want partial", task.Status)
+	}
+	for _, probe := range task.Probes {
+		if probe.Status != "error" || !strings.Contains(probe.Error, "整单失败") || !strings.Contains(probe.Error, "Claude Code") {
+			t.Fatalf("probe = %+v", probe)
+		}
+	}
+}
+
+func TestPreflightCodexOfficialClientGateMimicAndAbort(t *testing.T) {
+	t.Run("adaptive_codex_headers_succeed", func(t *testing.T) {
+		s, _, _, _ := testSetup(t)
+		var calls atomic.Int32
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if !strings.HasPrefix(r.Header.Get("User-Agent"), "codex-tui/") || r.Header.Get("X-Codex-Window-ID") == "" {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":{"type":"forbidden","message":"This account only allows Codex official clients"}}`)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"id":"resp_ok","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":10,"output_tokens":2}}`)
+		}))
+		defer up.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		task := &Task{
+			Source: "web", Status: "running",
+			Verdict: Verdict{Sections: []string{"iq"}},
+			Probes:  []Probe{{ID: "Q1", Status: "queued"}},
+			cancel:  cancel,
+			answers: map[string]QuestionResult{},
+		}
+		s.run(ctx, task, Request{Model: "gpt-6.1-sol", BaseURL: up.URL, Timeout: 10}, map[string]bool{"iq": true})
+		if task.Verdict.ClientMimic != "codex_cli" || calls.Load() != 2 {
+			t.Fatalf("ClientMimic=%q calls=%d", task.Verdict.ClientMimic, calls.Load())
+		}
+	})
+
+	t.Run("codex_version_gate_still_rejected_aborts", func(t *testing.T) {
+		s, _, _, _ := testSetup(t)
+		var calls atomic.Int32
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"error":{"type":"forbidden","message":"Your Codex version (0.146.0) is below the minimum required version (0.200.0). Please update Codex."}}`)
+		}))
+		defer up.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		task := &Task{
+			Source: "api", Status: "running", Verdict: Verdict{},
+			Probes: []Probe{{ID: "fingerprint", Status: "queued"}},
+			cancel: cancel,
+		}
+		s.run(ctx, task, Request{Model: "gpt-6.1-sol", BaseURL: up.URL, Timeout: 10}, nil)
+		if calls.Load() != 2 || task.Status != "partial" || !strings.Contains(task.Probes[0].Error, "Codex") {
+			t.Fatalf("calls=%d status=%q err=%q", calls.Load(), task.Status, task.Probes[0].Error)
+		}
+	})
+}
+
+func TestRetryPreservesPersistedClientMimicWithoutPreflight(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	var sawMimic atomic.Bool
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if isValidClaudeCodeMimicReq(r, body) {
+			sawMimic.Store(true)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{"id":"msg_ok","type":"message","role":"assistant","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":52,"output_tokens":2}}`)
+	}))
+	defer up.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	task := &Task{
+		Source:  "web",
+		Status:  "running",
+		Verdict: Verdict{ClientMimic: "claude_code", Timing: &Timing{Runs: 1}},
+		Probes:  []Probe{{ID: "tools", Status: "queued"}},
+		cancel:  cancel,
+		answers: map[string]QuestionResult{},
+	}
+	s.run(ctx, task, Request{Model: "claude-opus-4-8", BaseURL: up.URL, Timeout: 10}, map[string]bool{"tools": true})
+	if !sawMimic.Load() {
+		t.Fatal("retry run lost persisted Verdict.ClientMimic=claude_code")
 	}
 }

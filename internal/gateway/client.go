@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	DefaultUA           = "claude-cli/2.1.284 (external, claude-desktop-3p, agent-sdk/0.3.284)"
+	DefaultUA           = "claude-cli/" + DefaultCLIVersion + " (external, cli)"
 	DefaultCompatibleUA = "openai-go/1.0"
 )
 
@@ -75,6 +75,9 @@ type CallRequest struct {
 	// Betas are extra anthropic-beta flags the caller asked for. They are
 	// merged with the flags this client adds itself, never replaced.
 	Betas []string
+	// PromptCacheKey is forwarded as body["prompt_cache_key"] on OpenAI
+	// /v1/responses requests to keep multi-turn probes pinned to one cache lane.
+	PromptCacheKey string
 	// TimeoutSeconds overrides the per-request timeout when > 0. When 0 the
 	// request runs under the context deadline only.
 	TimeoutSeconds int
@@ -140,17 +143,20 @@ type Metrics struct {
 	StopReason         string
 	RefusalCategory    string
 	InputTokens        int
+	RawInputTokens     int
 	OutputTokens       int
 	OutputReported     bool
 	// ThinkingTokens comes from usage.output_tokens_details.thinking_tokens.
-	ThinkingTokens  int
-	CacheCreation5m int
-	CacheCreation1h int
-	CacheRead       int
-	ThinkLen        int
-	SigLen          int
-	ThinkingText    string
-	Signature       string
+	ThinkingTokens         int
+	ThinkingTokensReported bool
+	HasReasoningBlock      bool
+	CacheCreation5m        int
+	CacheCreation1h        int
+	CacheRead              int
+	ThinkLen               int
+	SigLen                 int
+	ThinkingText           string
+	Signature              string
 	// CacheHeader is the first non-empty of x-cache / cf-cache-status.
 	CacheHeader string
 	// Via is "direct" for plain HTTP transport, "proxy" once a proxy
@@ -167,14 +173,18 @@ type Client struct {
 	Mode string
 	// DefaultEffort is used when a request does not set one. Detection runs at
 	// "medium"; a rejected effort falls back to sending nothing.
-	DefaultEffort string
-	NoRetry       bool
-	RetryDelay    time.Duration
-	BaseURL       string
-	Key           string
-	HTTP          *http.Client
-	UA            string
-	Usage         *UsageTracker
+	DefaultEffort   string
+	NoRetry         bool
+	RetryDelay      time.Duration
+	BaseURL         string
+	Key             string
+	HTTP            *http.Client
+	UA              string
+	Usage           *UsageTracker
+	ClaudeCodeMimic bool
+	CodexCLIMimic   bool
+	ClientDeviceID  string
+	ClientSessionID string
 }
 
 func apiBase(raw string) string {
@@ -203,11 +213,16 @@ type wireThinking struct {
 	BudgetTokens int    `json:"budget_tokens,omitempty"`
 }
 
+type wireMetadata struct {
+	UserID string `json:"user_id"`
+}
+
 type wireRequest struct {
 	Temperature  *float64          `json:"temperature,omitempty"`
 	Tools        []any             `json:"tools,omitempty"`
 	ToolChoice   any               `json:"tool_choice,omitempty"`
 	OutputConfig map[string]string `json:"output_config,omitempty"`
+	Metadata     *wireMetadata     `json:"metadata,omitempty"`
 	Model        string            `json:"model"`
 	MaxTokens    int               `json:"max_tokens"`
 	Stream       bool              `json:"stream"`
@@ -298,6 +313,10 @@ func (c *Client) callMessagesOnce(ctx context.Context, req CallRequest) (Metrics
 	}
 	wire.Temperature = req.Temperature
 	wire.Tools, wire.ToolChoice = toolWire(req, "messages")
+	wire.Metadata = &wireMetadata{UserID: c.metadataUserID()}
+	if c.ClaudeCodeMimic {
+		wire.System = c.prependMimicWireSystem(wire.System, firstUserTextFromWire(wire.Messages))
+	}
 	body, err := json.Marshal(wire)
 	if err != nil {
 		return Metrics{}, fmt.Errorf("marshal request: %w", err)
@@ -314,13 +333,7 @@ func (c *Client) callMessagesOnce(ctx context.Context, req CallRequest) (Metrics
 	if err != nil {
 		return Metrics{}, fmt.Errorf("build request: %w", err)
 	}
-	httpReq.Header.Set("x-api-key", c.Key)
-	httpReq.Header.Set("anthropic-version", "2023-06-01")
-	httpReq.Header.Set("content-type", "application/json")
-	httpReq.Header.Set("user-agent", c.ua())
-	if beta := betaHeader(req); beta != "" {
-		httpReq.Header.Set("anthropic-beta", beta)
-	}
+	c.applyClaudeHeaders(httpReq, betaHeader(req), "/messages")
 
 	start := time.Now()
 	httpResp, err := c.http().Do(httpReq)
@@ -510,6 +523,14 @@ func parseMessagesBody(raw []byte, m *Metrics) error {
 			}
 		}
 	}
+	var outputDetailFields map[string]json.RawMessage
+	if json.Unmarshal(usageFields["output_tokens_details"], &outputDetailFields) == nil {
+		for _, field := range []string{"thinking_tokens", "reasoning_tokens"} {
+			if v := outputDetailFields[field]; v != nil && string(v) != "null" {
+				m.ThinkingTokensReported = true
+			}
+		}
+	}
 	var resp messagesResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		if m.Err != "" {
@@ -521,7 +542,8 @@ func parseMessagesBody(raw []byte, m *Metrics) error {
 	for _, b := range resp.Content {
 		m.Blocks = append(m.Blocks, b.Type)
 		switch b.Type {
-		case "thinking":
+		case "thinking", "redacted_thinking":
+			m.HasReasoningBlock = true
 			thinkBlocks = append(thinkBlocks, thinkingBlock{thinking: b.Thinking, signature: b.Signature})
 		case "text":
 			m.Answer += b.Text
@@ -531,6 +553,9 @@ func parseMessagesBody(raw []byte, m *Metrics) error {
 		m.ThinkingText, m.Signature = selectThinkingBlock(thinkBlocks)
 		m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
 		m.SigLen = len(m.Signature)
+		if m.ThinkLen > 0 || m.SigLen > 0 {
+			m.HasReasoningBlock = true
+		}
 	}
 	m.StopReason = resp.StopReason
 	if resp.StopDetails != nil {
@@ -541,6 +566,7 @@ func parseMessagesBody(raw []byte, m *Metrics) error {
 		}
 	}
 	m.InputTokens = resp.Usage.InputTokens
+	m.RawInputTokens = resp.Usage.InputTokens
 	m.OutputTokens = resp.Usage.OutputTokens
 	if resp.Usage.CacheCreation != nil {
 		m.CacheCreation5m = resp.Usage.CacheCreation.Ephemeral5m

@@ -631,3 +631,24 @@ test("presentedTotal keeps anti-cheat-zeroed injection at 0 even when effInj.ove
   assert.equal(res.score, 25);
   assert.equal(res.parts.find((p) => p.key === "injection").contribution, 0);
 });
+
+test("client_mimic adds neutral note without downgrading verdict level or score", () => {
+  const cc = reportVerdict(clean({ client_mimic: "claude_code" }), "match");
+  assert.equal(cc.level, "ok");
+  assert.equal(cc.tone, "ok");
+  assert.equal(cc.findings.length, 1);
+  assert.equal(cc.findings[0].tone, "note");
+  assert.equal(cc.findings[0].text, "上游限制官方 Claude Code，已自动启用兼容模拟完成检测");
+  assert.ok(cc.findings[0].text.length <= 60);
+
+  const ccChips = channelChips({ client_mimic: "claude_code" });
+  assert.equal(chip(ccChips, "mimic").label, "兼容模拟");
+  assert.equal(chip(ccChips, "mimic").value, "Claude Code");
+  assert.equal(chip(ccChips, "mimic").state, "info");
+
+  const codex = reportVerdict(clean({ client_mimic: "codex_cli" }), "match");
+  assert.equal(codex.level, "ok");
+  assert.equal(codex.findings[0].tone, "note");
+  assert.equal(codex.findings[0].text, "上游限制官方 Codex 客户端，已自动启用请求头模拟完成检测");
+  assert.ok(codex.findings[0].text.length <= 60);
+});

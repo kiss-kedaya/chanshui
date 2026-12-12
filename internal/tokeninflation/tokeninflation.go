@@ -13,67 +13,42 @@ import (
 )
 
 const (
-	MethodName = "deepseek_heuristic_v1"
-	FormulaDoc = "英文字符 ≈ 0.3 token，中文字符 ≈ 0.6 token（参考 DeepSeek 官方换算，不同分词器存在约 ±15% 正常误差）"
+	MethodName   = "multiturn_conservation_v2"
+	MethodNameV1 = "deepseek_heuristic_v1"
+	FormulaDoc   = "T1 极简锚点（Hi）分离固定开销；T2→T3 纯回声（OK）由上游分词器直测输出守恒；T4 族别标定语料校验输入倍率（含切号复核）"
 
-	// Thresholds for status classification (applied to >=100-token tiers and
-	// aggregates so ~10-token chat-template framing on tier 1 never triggers
-	// false positives on honest upstreams).
-	ElevatedPct = 20.0
-	InflatedPct = 35.0
+	// Legacy exported thresholds retained for compatibility alongside explicit
+	// v2 per-dimension thresholds.
+	ElevatedPct        = 20.0
+	InflatedPct        = 35.0
+	PayloadElevatedPct = 20.0
+	PayloadInflatedPct = 35.0
+	EchoElevatedPct    = 25.0
+	EchoInflatedPct    = 40.0
+
+	// Empirically calibrated framing & safety constants.
+	anchorUserTokens     = 1
+	echoFramingTokens    = 6
+	payloadFramingTokens = 8
+	minEchoVisibleDelta  = 60
+	poolHopCacheMargin   = 200
+	generateEchoCapRunes = 8000
+	payloadCycles        = 5
+	confirmCycles        = 3
+
+	// Calibrated tok/char rates on full 16-sentence englishCorpus cycles
+	// (empirically derived from live probes and kedaya-112 SQLite medians).
+	rateGPT          = 0.178
+	rateDeepSeek     = 0.177
+	rateClaudeLegacy = 0.200
+	rateClaudeNew    = 0.331
+	rateGenericBPE   = 0.190
 )
 
-type tierSpec struct {
-	Label       string
-	RangeMin    int
-	RangeMax    int
-	TargetInLo  int
-	TargetInHi  int
-	TargetOutLo int
-	TargetOutHi int
-	MaxTokens   int
-	EchoCapRune int
-}
-
-var defaultTiers = []tierSpec{
-	{
-		Label:       "10-100",
-		RangeMin:    10,
-		RangeMax:    100,
-		TargetInLo:  35,
-		TargetInHi:  80,
-		TargetOutLo: 35,
-		TargetOutHi: 80,
-		MaxTokens:   256,
-		EchoCapRune: 320,
-	},
-	{
-		Label:       "100-1000",
-		RangeMin:    100,
-		RangeMax:    1000,
-		TargetInLo:  300,
-		TargetInHi:  760,
-		TargetOutLo: 220,
-		TargetOutHi: 620,
-		MaxTokens:   1600,
-		EchoCapRune: 2200,
-	},
-	{
-		Label:       "1000-10000",
-		RangeMin:    1000,
-		RangeMax:    10000,
-		TargetInLo:  1800,
-		TargetInHi:  4800,
-		TargetOutLo: 1200,
-		TargetOutHi: 2200,
-		MaxTokens:   4096,
-		EchoCapRune: 4000,
-	},
-}
-
-// Natural plain-English prose sentences so all major BPE tokenizers (Claude,
-// GPT, DeepSeek, Gemini, Grok, GLM) stay tightly aligned with DeepSeek's
-// 0.3 token/English-char heuristic without bracket/number tokenization spikes.
+// Natural plain-English prose sentences (16 sentences, 1,657 chars per full
+// cycle). Full-cycle permutations keep exact character distribution constant
+// across runs so tokenizer calibration variance collapses to ~0 while random
+// ordering plus a neutral reference tag prevents static cache/hash cheating.
 var englishCorpus = []string{
 	"Harbor winds carried the scent of pine across the quiet pier while ferries waited for morning passengers.",
 	"Engineers checked every pressure valve along the coastal pipeline before opening the main transfer gate.",
@@ -102,7 +77,7 @@ var topicPrompts = []string{
 	"a hillside observatory watching clear winter skies",
 }
 
-// Round records one turn in the continuous 3-request token inflation probe.
+// Round records one turn in the continuous multi-turn token conservation probe.
 type Round struct {
 	Index                  int      `json:"index"`
 	Range                  string   `json:"range"`
@@ -129,6 +104,14 @@ type Round struct {
 	CacheWrite             int      `json:"cache_write,omitempty"`
 	Ms                     int64    `json:"ms"`
 	Error                  string   `json:"error,omitempty"`
+
+	// v2 fields (omitempty so legacy v1 reports stay untouched).
+	Role                   string `json:"role,omitempty"`
+	ThinkingTokensReported bool   `json:"thinking_tokens_reported,omitempty"`
+	HasReasoningBlock      bool   `json:"has_reasoning_block,omitempty"`
+	ReasoningUnattributed  bool   `json:"reasoning_unattributed,omitempty"`
+	PoolHop                bool   `json:"pool_hop,omitempty"`
+	FirstByteMs            int64  `json:"first_byte_ms,omitempty"`
 }
 
 // Result is the verdict stored under verdict.token_inflation (non-scoring).
@@ -150,11 +133,29 @@ type Result struct {
 	Rounds                 []Round  `json:"rounds"`
 	Note                   string   `json:"note"`
 	Error                  string   `json:"error,omitempty"`
+
+	// v2 structured multi-turn conservation fields.
+	TokenizerFamily          string   `json:"tokenizer_family,omitempty"`
+	CalibratedRate           float64  `json:"calibrated_rate,omitempty"`
+	FixedOverhead            *int     `json:"fixed_overhead,omitempty"`
+	EchoVisibleTokens        *int     `json:"echo_visible_tokens,omitempty"`
+	EchoReportedOutput       *int     `json:"echo_reported_output,omitempty"`
+	EchoThinkingTokens       *int     `json:"echo_thinking_tokens,omitempty"`
+	EchoEffectiveOutput      *int     `json:"echo_effective_output,omitempty"`
+	EchoOutputInflationPct   *float64 `json:"echo_output_inflation_pct,omitempty"`
+	EchoStatus               string   `json:"echo_status,omitempty"`
+	PayloadExpectedInput     *int     `json:"payload_expected_input,omitempty"`
+	PayloadReportedDelta     *int     `json:"payload_reported_delta,omitempty"`
+	PayloadInputInflationPct *float64 `json:"payload_input_inflation_pct,omitempty"`
+	PayloadStatus            string   `json:"payload_status,omitempty"`
+	PoolHopDetected          bool     `json:"pool_hop_detected,omitempty"`
+	ConfirmTurnUsed          bool     `json:"confirm_turn_used,omitempty"`
+	EffortUsed               string   `json:"effort_used,omitempty"`
 }
 
 // EstimateTokens estimates token count following DeepSeek's documented rule:
 // 1 English/ASCII character ≈ 0.3 token, 1 Chinese/CJK character ≈ 0.6 token.
-// Ref: https://api-docs.deepseek.com/zh-cn/quick_start/token_usage/
+// Retained as a backwards-compatible helper and conservative short-text bound.
 func EstimateTokens(text string) int {
 	if text == "" {
 		return 0
@@ -184,48 +185,208 @@ func isCJK(r rune) bool {
 		(r >= 0xFF00 && r <= 0xFFEF)
 }
 
-func randBetween(rng *mathrand.Rand, lo, hi int) int {
-	if hi <= lo {
-		return lo
+func stripProvider(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 && idx+1 < len(m) {
+		m = m[idx+1:]
 	}
-	return lo + rng.Intn(hi-lo+1)
+	return m
 }
 
-func buildEnglishPadding(targetTokens int, rng *mathrand.Rand) string {
-	if targetTokens <= 0 {
-		return ""
+func hasPrefixBoundary(s, prefix string) bool {
+	if !strings.HasPrefix(s, prefix) {
+		return false
 	}
+	if len(s) == len(prefix) {
+		return true
+	}
+	next := s[len(prefix)]
+	return next == '-' || next == '.' || next == '_'
+}
+
+func containsTokenBoundary(s, token string) bool {
+	start := 0
+	for {
+		idx := strings.Index(s[start:], token)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		leftOK := pos == 0 || s[pos-1] == '-' || s[pos-1] == '_' || s[pos-1] == '/'
+		end := pos + len(token)
+		rightOK := end == len(s) || s[end] == '-' || s[end] == '_'
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+}
+
+func isClaudeLegacy(m string) bool {
+	norm := strings.ReplaceAll(m, ".", "-")
+	if strings.HasPrefix(norm, "claude-2") ||
+		strings.HasPrefix(norm, "claude-3") ||
+		strings.HasPrefix(norm, "claude-instant") {
+		return true
+	}
+	if norm == "claude-opus-4" || norm == "claude-sonnet-4" || norm == "claude-haiku-4" {
+		return true
+	}
+	for _, prefix := range []string{
+		"claude-opus-4-2025",
+		"claude-sonnet-4-2025",
+		"claude-haiku-4-2025",
+	} {
+		if strings.HasPrefix(norm, prefix) {
+			return true
+		}
+	}
+	for _, tok := range []string{
+		"opus-4-0", "opus-4-1", "opus-4-5", "opus-4-6",
+		"sonnet-4-0", "sonnet-4-1", "sonnet-4-5", "sonnet-4-6",
+		"haiku-4-0", "haiku-4-5",
+		"4-0-opus", "4-1-opus", "4-5-opus", "4-6-opus",
+		"4-0-sonnet", "4-1-sonnet", "4-5-sonnet", "4-6-sonnet",
+		"4-5-haiku",
+	} {
+		if containsTokenBoundary(norm, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func calibrateFamily(model string) (string, float64) {
+	m := stripProvider(model)
+	if strings.HasPrefix(m, "gpt-") ||
+		strings.HasPrefix(m, "chatgpt-") ||
+		strings.HasPrefix(m, "codex-") ||
+		hasPrefixBoundary(m, "o1") ||
+		hasPrefixBoundary(m, "o3") ||
+		hasPrefixBoundary(m, "o4") {
+		return "gpt", rateGPT
+	}
+	if gateway.IsDeepSeek(model) || strings.HasPrefix(m, "deepseek") {
+		return "deepseek", rateDeepSeek
+	}
+	if gateway.IsClaude(model) || strings.HasPrefix(m, "claude") {
+		if isClaudeLegacy(m) {
+			return "claude_legacy", rateClaudeLegacy
+		}
+		return "claude_new", rateClaudeNew
+	}
+	return "generic_bpe", rateGenericBPE
+}
+
+func initialEffortForModel(model string) string {
+	m := stripProvider(model)
+	if gateway.IsDeepSeek(model) || strings.HasPrefix(m, "deepseek") {
+		return "none"
+	}
+	if strings.HasPrefix(m, "gpt-6") ||
+		strings.HasPrefix(m, "codex-") ||
+		hasPrefixBoundary(m, "o1") ||
+		hasPrefixBoundary(m, "o3") ||
+		hasPrefixBoundary(m, "o4") {
+		return "low"
+	}
+	if strings.HasPrefix(m, "gpt-5") {
+		return "none"
+	}
+	return ""
+}
+
+func isReasoningCapableModel(model string) bool {
+	m := stripProvider(model)
+	norm := strings.ReplaceAll(m, ".", "-")
+	if hasPrefixBoundary(norm, "o1") ||
+		hasPrefixBoundary(norm, "o3") ||
+		hasPrefixBoundary(norm, "o4") ||
+		strings.HasPrefix(norm, "gpt-5") ||
+		strings.HasPrefix(norm, "gpt-6") ||
+		strings.HasPrefix(norm, "codex-") {
+		return true
+	}
+	if strings.Contains(norm, "thinking") || strings.Contains(norm, "reasoner") || strings.Contains(norm, "deepseek-r1") {
+		return true
+	}
+	if gateway.IsClaude(model) || strings.HasPrefix(norm, "claude") {
+		if !isClaudeLegacy(m) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"gemini-2-5", "gemini-3", "gemini-4", "grok-3-mini", "grok-4", "qwq", "kimi-k2-5"} {
+		if strings.HasPrefix(norm, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func estimateWithRateFloat(text string, rate float64) float64 {
+	if text == "" {
+		return 0
+	}
+	cjkRate := rate * 2.0
+	if cjkRate < 0.6 {
+		cjkRate = 0.6
+	}
+	var total float64
+	for _, r := range text {
+		if isCJK(r) {
+			total += cjkRate
+		} else {
+			total += rate
+		}
+	}
+	return total
+}
+
+func estimateWithRate(text string, rate float64) int {
+	if text == "" {
+		return 0
+	}
+	n := int(math.Round(estimateWithRateFloat(text, rate)))
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+func estimateMessagesDelta(msgs []gateway.ConversationMessage, rate float64, framingPerTurn int) int {
+	var total float64
+	for _, msg := range msgs {
+		total += estimateWithRateFloat(msg.Content, rate)
+	}
+	turns := (len(msgs) + 1) / 2
+	if turns < 1 {
+		turns = 1
+	}
+	n := int(math.Round(total)) + turns*framingPerTurn
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+func buildCalibratedPayload(cycles int, rng *mathrand.Rand) string {
 	var b strings.Builder
-	est := 0
+	fmt.Fprintf(&b, "Reference code: %08x.\n\n", rng.Uint32())
 	n := len(englishCorpus)
-	start := rng.Intn(n)
-	for step := 0; est < targetTokens; step++ {
-		idx := (start + step + rng.Intn(3)) % n
-		sentence := englishCorpus[idx]
-		if b.Len() > 0 {
+	for c := 0; c < cycles; c++ {
+		if c > 0 {
 			b.WriteByte(' ')
 		}
-		b.WriteString(sentence)
-		est = EstimateTokens(b.String())
-		if step > 2000 {
-			break
-		}
-	}
-	// Trim trailing sentences if we overshot significantly.
-	out := b.String()
-	if EstimateTokens(out) > targetTokens+40 {
-		// Trim to approximate rune count matching targetTokens (~targetTokens / 0.3).
-		wantRunes := int(math.Round(float64(targetTokens) / 0.3))
-		runes := []rune(out)
-		if wantRunes > 0 && wantRunes < len(runes) {
-			cut := string(runes[:wantRunes])
-			if sp := strings.LastIndexByte(cut, ' '); sp > wantRunes/2 {
-				cut = cut[:sp]
+		perm := rng.Perm(n)
+		for i, idx := range perm {
+			if i > 0 {
+				b.WriteByte(' ')
 			}
-			out = strings.TrimSpace(cut)
+			b.WriteString(englishCorpus[idx])
 		}
 	}
-	return out
+	b.WriteString("\n\nReply with one word: OK.")
+	return b.String()
 }
 
 func trimRunes(s string, max int) string {
@@ -245,6 +406,14 @@ func round1(v float64) float64 {
 
 func round4(v float64) float64 {
 	return math.Round(v*10000) / 10000
+}
+
+func intPtr(v int) *int {
+	return &v
+}
+
+func floatPtr(v float64) *float64 {
+	return &v
 }
 
 func calcRatioAndPct(reported, estimated int) (*float64, *float64) {
@@ -274,18 +443,28 @@ func formatSignedPct(p *float64) string {
 	return fmt.Sprintf("%.1f%%", *p)
 }
 
-func historyStats(history []gateway.ConversationMessage, prompt string) (chars int, est int) {
-	for _, msg := range history {
+func messagesStats(msgs []gateway.ConversationMessage, rate float64) (chars int, est int) {
+	var total float64
+	for _, msg := range msgs {
 		chars += utf8.RuneCountInString(msg.Content)
-		est += EstimateTokens(msg.Content)
+		total += estimateWithRateFloat(msg.Content, rate)
 	}
-	chars += utf8.RuneCountInString(prompt)
-	est += EstimateTokens(prompt)
+	est = int(math.Round(total))
+	if chars > 0 && est < 1 {
+		est = 1
+	}
 	return chars, est
 }
 
-// Run executes the 3-turn continuous multi-turn token inflation check across
-// 10-100, 100-1000, and 1000-10000 token ranges with randomized targets.
+type turnRecord struct {
+	roundIdx   int
+	answerText string
+	sentCount  int
+}
+
+// Run executes the multi-turn conservation token inflation check (4 standard
+// turns: anchor, generate, echo, payload, plus a conditional confirm turn when
+// the payload delta looks anomalous or hopped across pool accounts).
 func Run(ctx context.Context, gw gateway.Client, model string, timeout ...int) (Result, error) {
 	rng := mathrand.New(mathrand.NewSource(time.Now().UnixNano()))
 	seconds := 0
@@ -300,64 +479,47 @@ func RunWithRand(ctx context.Context, gw gateway.Client, model string, timeoutSe
 	if rng == nil {
 		rng = mathrand.New(mathrand.NewSource(1))
 	}
+	family, rate := calibrateFamily(model)
 	res := Result{
-		Status:  "unknown",
-		Method:  MethodName,
-		Formula: FormulaDoc,
-		Rounds:  make([]Round, 0, len(defaultTiers)),
-		Note:    "采用连续 3 轮多轮对话随机覆盖 10–100、100–1000、1000–10000 区间；按 DeepSeek 字符换算规则估算并与上游 usage 对比，暂不计入总分。",
+		Status:          "unknown",
+		Method:          MethodName,
+		Formula:         FormulaDoc,
+		TokenizerFamily: family,
+		CalibratedRate:  rate,
+		Rounds:          make([]Round, 0, 5),
+		Note:            "采用多轮守恒校验：T1 极简锚点（Hi）分离固定系统开销，T2→T3 纯回声（OK）由上游分词器直测输出守恒，T4 按族别标定语料检测输入倍率（疑似异常自动补发 T5 复核），暂不计入总分。",
 	}
 
 	topic := topicPrompts[rng.Intn(len(topicPrompts))]
 	var history []gateway.ConversationMessage
+	var records []turnRecord
 	var prevValid *Round
-	var firstValid *Round
-	var lastValid *Round
+	prevSentCount := 0
+	pinnedEffort := initialEffortForModel(model)
+	effortPinned := false
 	var lastErr error
-	hiddenReasoningSeen := false
 
-	for idx, tier := range defaultTiers {
-		if ctx.Err() != nil {
-			lastErr = ctx.Err()
-			break
-		}
-		targetIn := randBetween(rng, tier.TargetInLo, tier.TargetInHi)
-		targetOut := randBetween(rng, tier.TargetOutLo, tier.TargetOutHi)
-		words := int(math.Round(float64(targetOut) / 1.55))
-		if words < 15 {
-			words = 15
+	runTurn := func(index int, role string, prompt string, maxTokens int, targetOut int, fallbackAssistant string, echoCap int, framing int) (roundIdx int, permanentErr bool) {
+		sentMsgs := make([]gateway.ConversationMessage, 0, len(history)+1)
+		sentMsgs = append(sentMsgs, history...)
+		sentMsgs = append(sentMsgs, gateway.ConversationMessage{Role: "user", Content: prompt})
+
+		inChars, estIn := messagesStats(sentMsgs, rate)
+		targetIn := estIn
+		if role == "anchor" {
+			targetIn = anchorUserTokens
 		}
 
-		var inst string
-		if idx == 0 {
-			inst = fmt.Sprintf("Write roughly %d English words in plain prose about %s. Use plain paragraphs only with no title or list.", words, topic)
-		} else {
-			inst = fmt.Sprintf("Continue the plain English passage above. Write roughly %d English words in natural paragraphs with no title or list.", words)
-		}
-
-		histChars, histEst := historyStats(history, inst)
-		_ = histChars
-		needPad := targetIn - histEst
-		prompt := inst
-		if needPad > 15 {
-			pad := buildEnglishPadding(needPad, rng)
-			if pad != "" {
-				prompt = "Context notes: " + pad + "\n\n" + inst
-			}
-		}
-
-		inChars, estIn := historyStats(history, prompt)
+		reqEffort := pinnedEffort
 		req := gateway.CallRequest{
 			Model:                 model,
 			Prompt:                prompt,
 			History:               append([]gateway.ConversationMessage(nil), history...),
-			MaxTokens:             tier.MaxTokens,
+			MaxTokens:             maxTokens,
 			Stream:                true,
 			TimeoutSeconds:        timeoutSeconds,
+			Effort:                reqEffort,
 			SuppressDefaultEffort: true,
-		}
-		if gateway.IsDeepSeek(model) {
-			req.Effort = "none"
 		}
 
 		start := time.Now()
@@ -365,13 +527,15 @@ func RunWithRand(ctx context.Context, gw gateway.Client, model string, timeoutSe
 		elapsed := time.Since(start).Milliseconds()
 
 		round := Round{
-			Index:          idx + 1,
-			Range:          tier.Label,
+			Index:          index,
+			Range:          role,
+			Role:           role,
 			TargetInput:    targetIn,
 			TargetOutput:   targetOut,
 			InputChars:     inChars,
 			EstimatedInput: estIn,
 			Ms:             elapsed,
+			FirstByteMs:    m.FirstByteMs,
 		}
 
 		if m.Protocol != "" {
@@ -385,28 +549,34 @@ func RunWithRand(ctx context.Context, gw gateway.Client, model string, timeoutSe
 		}
 		if errText != "" {
 			round.Error = errText
-			lastErr = fmt.Errorf("第 %d 轮（%s）：%s", idx+1, tier.Label, errText)
+			lastErr = fmt.Errorf("第 %d 轮（%s）：%s", index, role, errText)
 			res.Rounds = append(res.Rounds, round)
+			idx := len(res.Rounds) - 1
+			records = append(records, turnRecord{roundIdx: idx, sentCount: len(sentMsgs)})
 			if gateway.PermanentRequestError(m.Status) {
-				break
+				return idx, true
 			}
 			history = append(history,
 				gateway.ConversationMessage{Role: "user", Content: prompt},
-				gateway.ConversationMessage{Role: "assistant", Content: "Noted."},
+				gateway.ConversationMessage{Role: "assistant", Content: fallbackAssistant},
 			)
-			continue
+			return idx, false
+		}
+
+		if !effortPinned {
+			pinnedEffort = m.Effort
+			effortPinned = true
+			res.EffortUsed = pinnedEffort
 		}
 
 		repIn := m.InputTokens + m.CacheRead + m.CacheCreation5m + m.CacheCreation1h
 		inReported := m.UsagePresent || repIn > 0
 		outReported := m.OutputReported || m.OutputTokens > 0
 
-		visibleOut := m.Answer
-		if m.ThinkingText != "" {
-			visibleOut = m.ThinkingText + "\n" + m.Answer
-		}
-		outChars := utf8.RuneCountInString(visibleOut)
-		estOut := EstimateTokens(visibleOut)
+		// Visible assistant text only (thinking is never re-sent in plain history).
+		visibleAns := m.Answer
+		outChars := utf8.RuneCountInString(visibleAns)
+		estOut := estimateWithRate(visibleAns, rate)
 
 		round.ReportedInput = repIn
 		round.InputReported = inReported
@@ -417,21 +587,29 @@ func RunWithRand(ctx context.Context, gw gateway.Client, model string, timeoutSe
 		round.ReportedOutput = m.OutputTokens
 		round.OutputReported = outReported
 		round.ThinkingTokens = m.ThinkingTokens
+		round.ThinkingTokensReported = m.ThinkingTokensReported
+		round.HasReasoningBlock = m.HasReasoningBlock || m.ThinkLen > 0 || m.SigLen > 0 || m.ThinkingText != ""
 		if m.ThinkingText == "" && m.ThinkingTokens > 0 {
 			round.HiddenReasoning = true
-			hiddenReasoningSeen = true
 		}
 
 		if inReported && estIn > 0 {
 			round.InputRatio, round.InputInflationPct = calcRatioAndPct(repIn, estIn)
-			if prevValid != nil && prevValid.InputReported {
-				dEst := estIn - prevValid.EstimatedInput
-				dRep := repIn - prevValid.ReportedInput
-				if dEst > 0 {
-					round.DeltaEstimatedInput = dEst
-					round.DeltaReportedInput = dRep
-					round.DeltaInputInflationPct = calcPct(dRep, dEst)
-				}
+		}
+		if inReported && prevValid != nil && prevValid.InputReported {
+			dRep := repIn - prevValid.ReportedInput
+			round.DeltaReportedInput = dRep
+			addedMsgs := sentMsgs
+			if prevSentCount >= 0 && prevSentCount < len(sentMsgs) {
+				addedMsgs = sentMsgs[prevSentCount:]
+			}
+			dEst := estimateMessagesDelta(addedMsgs, rate, framing)
+			round.DeltaEstimatedInput = dEst
+			if dRep <= 0 || m.CacheRead > prevValid.ReportedInput+poolHopCacheMargin {
+				round.PoolHop = true
+			}
+			if dEst > 0 {
+				round.DeltaInputInflationPct = calcPct(dRep, dEst)
 			}
 		}
 		if outReported && estOut > 0 {
@@ -439,26 +617,93 @@ func RunWithRand(ctx context.Context, gw gateway.Client, model string, timeoutSe
 		}
 
 		res.Rounds = append(res.Rounds, round)
+		idx := len(res.Rounds) - 1
+		records = append(records, turnRecord{
+			roundIdx:   idx,
+			answerText: visibleAns,
+			sentCount:  len(sentMsgs),
+		})
 		if inReported {
 			rCopy := round
-			if firstValid == nil {
-				firstValid = &rCopy
-			}
-			lastValid = &rCopy
 			prevValid = &rCopy
+			prevSentCount = len(sentMsgs)
 		}
 
-		echoText := m.Answer
-		if strings.TrimSpace(echoText) == "" {
-			echoText = m.ThinkingText
+		echoAns := strings.TrimSpace(visibleAns)
+		if echoAns == "" {
+			echoAns = fallbackAssistant
+		} else {
+			echoAns = trimRunes(echoAns, echoCap)
 		}
 		history = append(history,
 			gateway.ConversationMessage{Role: "user", Content: prompt},
-			gateway.ConversationMessage{Role: "assistant", Content: trimRunes(echoText, tier.EchoCapRune)},
+			gateway.ConversationMessage{Role: "assistant", Content: echoAns},
 		)
+		return idx, false
 	}
 
-	summarize(&res, firstValid, lastValid, hiddenReasoningSeen)
+	// Turn 1: Minimal anchor ("Hi") -> isolate fixed system/framing overhead & pin effort.
+	if ctx.Err() == nil {
+		if _, perm := runTurn(1, "anchor", "Hi", 64, 8, "Hello.", 320, payloadFramingTokens); perm {
+			summarizeV2(&res, records, model, rate, gw.ClaudeCodeMimic)
+			if lastErr != nil {
+				return res, lastErr
+			}
+			return res, nil
+		}
+	}
+
+	// Turn 2: Substantive plain prose generation (never truncated up to 8000 runes).
+	if ctx.Err() == nil {
+		genPrompt := fmt.Sprintf("Write roughly 240 English words in plain prose about %s. Use plain paragraphs only with no title or list.", topic)
+		if _, perm := runTurn(2, "generate", genPrompt, 1600, 320, "Noted.", generateEchoCapRunes, payloadFramingTokens); perm {
+			summarizeV2(&res, records, model, rate, gw.ClaudeCodeMimic)
+			if lastErr != nil && res.Status == "unknown" {
+				return res, lastErr
+			}
+			return res, nil
+		}
+	}
+
+	// Turn 3: Pure echo ("OK") -> measure Turn 2's visible output with upstream's own tokenizer.
+	if ctx.Err() == nil {
+		if _, perm := runTurn(3, "echo", "OK", 64, 4, "OK", 160, echoFramingTokens); perm {
+			summarizeV2(&res, records, model, rate, gw.ClaudeCodeMimic)
+			if lastErr != nil && res.Status == "unknown" {
+				return res, lastErr
+			}
+			return res, nil
+		}
+	}
+
+	// Turn 4: Calibrated full-cycle English payload (5 cycles = 80 sentences).
+	t4Idx := -1
+	if ctx.Err() == nil {
+		payloadPrompt := buildCalibratedPayload(payloadCycles, rng)
+		idx, perm := runTurn(4, "payload", payloadPrompt, 64, 4, "OK", 160, payloadFramingTokens)
+		t4Idx = idx
+		if perm {
+			summarizeV2(&res, records, model, rate, gw.ClaudeCodeMimic)
+			if lastErr != nil && res.Status == "unknown" {
+				return res, lastErr
+			}
+			return res, nil
+		}
+	}
+
+	// Conditional Turn 5: Confirm when Turn 4 looks elevated/inflated or triggered a pool hop.
+	if ctx.Err() == nil && t4Idx >= 0 && t4Idx < len(res.Rounds) {
+		t4 := res.Rounds[t4Idx]
+		needConfirm := t4.Error == "" && t4.InputReported &&
+			(t4.PoolHop || (t4.DeltaInputInflationPct != nil && *t4.DeltaInputInflationPct >= PayloadElevatedPct))
+		if needConfirm {
+			res.ConfirmTurnUsed = true
+			confirmPrompt := buildCalibratedPayload(confirmCycles, rng)
+			_, _ = runTurn(5, "confirm", confirmPrompt, 64, 4, "OK", 160, payloadFramingTokens)
+		}
+	}
+
+	summarizeV2(&res, records, model, rate, gw.ClaudeCodeMimic)
 
 	if len(res.Rounds) > 0 && res.Status == "unknown" && lastErr != nil {
 		return res, lastErr
@@ -469,137 +714,352 @@ func RunWithRand(ctx context.Context, gw gateway.Client, model string, timeoutSe
 	return res, nil
 }
 
-func summarize(res *Result, firstValid, lastValid *Round, hiddenReasoningSeen bool) {
-	var sumEstIn, sumRepIn int
-	var sumEstOut, sumRepOut, sumEffRepOut int
+func tinyTurnHasHiddenThinking(r *Round, ansText string, rate float64) bool {
+	if r == nil || r.Error != "" || !r.OutputReported {
+		return false
+	}
+	if r.ThinkingTokens > 0 || r.ThinkingTokensReported {
+		return false
+	}
+	if r.OutputChars > 120 {
+		return false
+	}
+	est := EstimateTokens(ansText)
+	if cal := estimateWithRate(ansText, rate); cal > est {
+		est = cal
+	}
+	if est < 1 {
+		est = 1
+	}
+	return r.ReportedOutput >= 20 && r.ReportedOutput-est >= 15 && r.ReportedOutput >= 2*est
+}
+
+func classifyPayloadPct(pct float64) string {
+	switch {
+	case pct >= PayloadInflatedPct:
+		return "inflated"
+	case pct >= PayloadElevatedPct:
+		return "elevated"
+	default:
+		return "normal"
+	}
+}
+
+func classifyEchoPct(pct float64) string {
+	switch {
+	case pct >= EchoInflatedPct:
+		return "inflated"
+	case pct >= EchoElevatedPct:
+		return "elevated"
+	default:
+		return "normal"
+	}
+}
+
+func statusSeverity(status string) int {
+	switch status {
+	case "inflated":
+		return 3
+	case "elevated":
+		return 2
+	case "normal":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func summarizeV2(res *Result, records []turnRecord, model string, rate float64, claudeCodeMimic bool) {
+	byRole := make(map[string]*Round, len(res.Rounds))
+	ansByRole := make(map[string]string, len(records))
+	var sumEstIn, sumRepIn, sumEstOut, sumRepOut int
 	var inUsable, outUsable int
-	var maxInPct, maxOutPct *float64
-	var statusSignal float64
-	hasSignal := false
 
-	consider := func(v float64) {
-		if !hasSignal || v > statusSignal {
-			statusSignal = v
-			hasSignal = true
+	for i := range res.Rounds {
+		r := &res.Rounds[i]
+		byRole[r.Role] = r
+		if r.PoolHop {
+			res.PoolHopDetected = true
 		}
-	}
-
-	// Compute multi-round input slope first: when available, gating input
-	// inflation on delta_input_inflation_pct cancels fixed system-prompt /
-	// framing overhead so honest routes with negative or near-zero slope never
-	// false-trigger "inflated" from a small round's absolute ratio.
-	if firstValid != nil && lastValid != nil && lastValid.Index > firstValid.Index {
-		dEst := lastValid.EstimatedInput - firstValid.EstimatedInput
-		dRep := lastValid.ReportedInput - firstValid.ReportedInput
-		if dEst >= 100 {
-			res.DeltaInputInflationPct = calcPct(dRep, dEst)
-			if res.DeltaInputInflationPct != nil {
-				consider(*res.DeltaInputInflationPct)
-			}
-		}
-	}
-
-	for _, r := range res.Rounds {
 		if r.Error != "" {
 			continue
 		}
-		if r.InputReported && r.EstimatedInput > 0 {
+		if r.InputReported {
 			inUsable++
 			sumEstIn += r.EstimatedInput
 			sumRepIn += r.ReportedInput
-			if r.InputInflationPct != nil && r.EstimatedInput >= 100 {
-				v := *r.InputInflationPct
-				if maxInPct == nil || v > *maxInPct {
-					cp := v
-					maxInPct = &cp
-				}
-				if res.DeltaInputInflationPct == nil {
-					consider(v)
-				}
-			}
-			if res.DeltaInputInflationPct == nil && r.DeltaInputInflationPct != nil && r.DeltaEstimatedInput >= 100 {
-				consider(*r.DeltaInputInflationPct)
-			}
 		}
-		if r.OutputReported && r.EstimatedOutput > 0 {
+		if r.OutputReported {
 			outUsable++
 			sumEstOut += r.EstimatedOutput
 			sumRepOut += r.ReportedOutput
-			// When an upstream bills invisible reasoning tokens without returning
-			// thinking text, exclude those hidden tokens from the alert threshold
-			// while still displaying raw upstream usage in the table.
-			effRepOut := r.ReportedOutput
-			if r.HiddenReasoning && r.ThinkingTokens > 0 && effRepOut > r.ThinkingTokens {
-				effRepOut -= r.ThinkingTokens
-			}
-			sumEffRepOut += effRepOut
-			effPct := round1((float64(effRepOut) - float64(r.EstimatedOutput)) / float64(r.EstimatedOutput) * 100)
-			if r.EstimatedOutput >= 100 {
-				if maxOutPct == nil || effPct > *maxOutPct {
-					cp := effPct
-					maxOutPct = &cp
+		}
+	}
+	for _, rec := range records {
+		if rec.roundIdx >= 0 && rec.roundIdx < len(res.Rounds) {
+			ansByRole[res.Rounds[rec.roundIdx].Role] = rec.answerText
+		}
+	}
+
+	// Dimension C: Fixed overhead isolated from Turn 1 ("Hi").
+	if t1 := byRole["anchor"]; t1 != nil && t1.Error == "" && t1.InputReported {
+		overhead := t1.ReportedInput - anchorUserTokens
+		if overhead < 0 {
+			overhead = 0
+		}
+		res.FixedOverhead = intPtr(overhead)
+	}
+
+	var extraNotes []string
+	if claudeCodeMimic {
+		extraNotes = append(extraNotes, fmt.Sprintf(
+			"当前启用了官方 Claude Code 兼容模拟，T1 固定开销已包含约 %d token 模拟系统头（不影响多轮增量与回声守恒判定）。",
+			gateway.DefaultClaudeMimicSystemTokens,
+		))
+	}
+
+	// Dimension A: Input multiplier via calibrated Turn 4 payload (+ optional Turn 5 confirmation).
+	res.PayloadStatus = "unknown"
+	t4 := byRole["payload"]
+	t5 := byRole["confirm"]
+	if t4 != nil && t4.Error == "" && t4.InputReported && t4.DeltaEstimatedInput > 0 {
+		switch {
+		case t4.PoolHop:
+			res.PoolHopDetected = true
+			res.PayloadStatus = "pool_hop"
+		case t4.DeltaInputInflationPct != nil && *t4.DeltaInputInflationPct < PayloadElevatedPct:
+			res.PayloadExpectedInput = intPtr(t4.DeltaEstimatedInput)
+			res.PayloadReportedDelta = intPtr(t4.DeltaReportedInput)
+			res.PayloadInputInflationPct = floatPtr(*t4.DeltaInputInflationPct)
+			res.PayloadStatus = "normal"
+		case t4.DeltaInputInflationPct != nil && *t4.DeltaInputInflationPct >= PayloadElevatedPct:
+			if t5 != nil && t5.Error == "" && t5.InputReported && t5.DeltaEstimatedInput > 0 {
+				if t5.PoolHop || t5.DeltaInputInflationPct == nil || *t5.DeltaInputInflationPct < PayloadElevatedPct {
+					t4.PoolHop = true
+					res.PoolHopDetected = true
+					res.PayloadStatus = "pool_hop"
+				} else {
+					chosen := t4
+					if *t5.DeltaInputInflationPct < *t4.DeltaInputInflationPct {
+						chosen = t5
+					}
+					confirmed := round1(*chosen.DeltaInputInflationPct)
+					res.PayloadExpectedInput = intPtr(chosen.DeltaEstimatedInput)
+					res.PayloadReportedDelta = intPtr(chosen.DeltaReportedInput)
+					res.PayloadInputInflationPct = &confirmed
+					res.PayloadStatus = classifyPayloadPct(confirmed)
 				}
-				consider(effPct)
+			} else {
+				// Turn 5 failed transiently; avoid confirming "inflated" from a single unverified turn.
+				pct := round1(*t4.DeltaInputInflationPct)
+				res.PayloadExpectedInput = intPtr(t4.DeltaEstimatedInput)
+				res.PayloadReportedDelta = intPtr(t4.DeltaReportedInput)
+				res.PayloadInputInflationPct = &pct
+				res.PayloadStatus = "elevated"
+				extraNotes = append(extraNotes, "T5 复核请求失败，输入增量暂保守记为偏高。")
 			}
 		}
 	}
 
-	res.TotalEstimatedInput = sumEstIn
-	res.TotalReportedInput = sumRepIn
-	res.TotalEstimatedOutput = sumEstOut
-	res.TotalReportedOutput = sumRepOut
-	res.MaxInputInflationPct = maxInPct
-	res.MaxOutputInflationPct = maxOutPct
-
-	if inUsable > 0 && sumEstIn > 0 {
-		res.InputInflationPct = calcPct(sumRepIn, sumEstIn)
-		if res.DeltaInputInflationPct == nil && res.InputInflationPct != nil && sumEstIn >= 100 {
-			consider(*res.InputInflationPct)
+	// Detect hidden unattributed reasoning on tiny turns (State 2b).
+	tinyExcessCount := 0
+	echoOrPayloadExcess := false
+	for _, role := range []string{"anchor", "echo", "payload", "confirm"} {
+		r := byRole[role]
+		if tinyTurnHasHiddenThinking(r, ansByRole[role], rate) {
+			r.ReasoningUnattributed = true
+			tinyExcessCount++
+			if role == "echo" || role == "payload" {
+				echoOrPayloadExcess = true
+			}
 		}
 	}
-	if outUsable > 0 && sumEstOut > 0 {
-		res.OutputInflationPct = calcPct(sumRepOut, sumEstOut)
-		if !hiddenReasoningSeen && res.OutputInflationPct != nil && sumEstOut >= 100 {
-			consider(*res.OutputInflationPct)
+	tinyHiddenThinking := echoOrPayloadExcess || tinyExcessCount >= 2
+
+	// Dimension B: Output-vs-Echo conservation (Turn 2 output vs Turn 2->3 input delta).
+	res.EchoStatus = "unknown"
+	t2 := byRole["generate"]
+	t3 := byRole["echo"]
+	if t2 != nil && t2.Error == "" && t2.OutputReported && t3 != nil && t3.Error == "" && t3.InputReported {
+		if t3.PoolHop {
+			res.PoolHopDetected = true
+			res.EchoStatus = "pool_hop"
+			t2.OutputInflationPct = nil
+			t2.OutputRatio = nil
+		} else if t3.DeltaReportedInput < minEchoVisibleDelta {
+			if t2.ThinkingTokens == 0 && (t2.HasReasoningBlock || tinyHiddenThinking) {
+				res.EchoStatus = "unattributed_reasoning"
+				res.EchoReportedOutput = intPtr(t2.ReportedOutput)
+				t2.ReasoningUnattributed = true
+				t3.ReasoningUnattributed = true
+			}
+			t2.OutputInflationPct = nil
+			t2.OutputRatio = nil
+		} else {
+			vis := t3.DeltaReportedInput - echoFramingTokens
+			if vis < 1 {
+				vis = 1
+			}
+			res.EchoVisibleTokens = intPtr(vis)
+			res.EchoReportedOutput = intPtr(t2.ReportedOutput)
+			res.EchoThinkingTokens = intPtr(t2.ThinkingTokens)
+
+			switch {
+			case t2.ThinkingTokens > 0 && t2.ReportedOutput > t2.ThinkingTokens:
+				// State 1a: Explicit positive thinking_tokens billed inside output_tokens.
+				eff := t2.ReportedOutput - t2.ThinkingTokens
+				pct := calcPct(eff, vis)
+				if float64(eff) < 0.70*float64(vis) {
+					extraNotes = append(extraNotes, "上游拆分后的思考 token 偏高（扣除后低于回声可见正文），已按保守口径校验。")
+				}
+				res.EchoEffectiveOutput = intPtr(eff)
+				res.EchoOutputInflationPct = pct
+				if pct != nil {
+					res.EchoStatus = classifyEchoPct(*pct)
+				}
+				t2.EstimatedOutput = vis
+				t2.OutputRatio, t2.OutputInflationPct = calcRatioAndPct(eff, vis)
+
+			case t2.ThinkingTokens > 0 && t2.ReportedOutput <= t2.ThinkingTokens:
+				// Some providers report thinking_tokens separately from visible output_tokens.
+				if float64(t2.ReportedOutput) >= 0.70*float64(vis) && float64(t2.ReportedOutput) <= 1.25*float64(vis) {
+					eff := t2.ReportedOutput
+					pct := calcPct(eff, vis)
+					res.EchoEffectiveOutput = intPtr(eff)
+					res.EchoOutputInflationPct = pct
+					if pct != nil {
+						res.EchoStatus = classifyEchoPct(*pct)
+					}
+					t2.EstimatedOutput = vis
+					t2.OutputRatio, t2.OutputInflationPct = calcRatioAndPct(eff, vis)
+				} else {
+					res.EchoStatus = "unattributed_reasoning"
+					t2.ReasoningUnattributed = true
+					t3.ReasoningUnattributed = true
+					t2.OutputInflationPct = nil
+					t2.OutputRatio = nil
+				}
+
+			case t2.ThinkingTokensReported && t2.ThinkingTokens == 0 && !t2.HasReasoningBlock:
+				// State 1b: Upstream explicitly reported 0 thinking tokens and emitted no reasoning block.
+				eff := t2.ReportedOutput
+				pct := calcPct(eff, vis)
+				res.EchoEffectiveOutput = intPtr(eff)
+				res.EchoOutputInflationPct = pct
+				if pct != nil {
+					res.EchoStatus = classifyEchoPct(*pct)
+				}
+				t2.EstimatedOutput = vis
+				t2.OutputRatio, t2.OutputInflationPct = calcRatioAndPct(eff, vis)
+
+			case t2.ThinkingTokens == 0 && (t2.HasReasoningBlock || tinyHiddenThinking):
+				// State 2: Unattributed summarized/hidden reasoning -> zero false positives.
+				res.EchoStatus = "unattributed_reasoning"
+				t2.ReasoningUnattributed = true
+				t3.ReasoningUnattributed = true
+				t2.OutputInflationPct = nil
+				t2.OutputRatio = nil
+
+			default:
+				// State 3: Silent non-split endpoint without reasoning indicators.
+				eff := t2.ReportedOutput
+				pct := calcPct(eff, vis)
+				res.EchoEffectiveOutput = intPtr(eff)
+				res.EchoOutputInflationPct = pct
+				if pct != nil {
+					status := classifyEchoPct(*pct)
+					if status == "inflated" &&
+						isReasoningCapableModel(model) &&
+						res.PayloadStatus != "inflated" &&
+						res.PayloadStatus != "elevated" &&
+						t2.FirstByteMs >= 2500 {
+						status = "elevated"
+						extraNotes = append(extraNotes, "未见思考拆分字段，疑似隐藏思考计入输出或输出偏高，已保守降档提示。")
+					}
+					res.EchoStatus = status
+				}
+				t2.EstimatedOutput = vis
+				t2.OutputRatio, t2.OutputInflationPct = calcRatioAndPct(eff, vis)
+			}
 		}
+	} else if t2 != nil {
+		t2.OutputInflationPct = nil
+		t2.OutputRatio = nil
 	}
 
-	if inUsable == 0 && outUsable == 0 {
-		res.Status = "unknown"
-		res.Reason = "上游未返回有效 token 用量，无法判断。"
-		return
+	// Map v2 primary signals onto v1 aggregate fields for backward compatibility.
+	res.InputInflationPct = res.PayloadInputInflationPct
+	res.DeltaInputInflationPct = res.PayloadInputInflationPct
+	res.MaxInputInflationPct = res.PayloadInputInflationPct
+	res.OutputInflationPct = res.EchoOutputInflationPct
+	res.MaxOutputInflationPct = res.EchoOutputInflationPct
+
+	if res.PayloadExpectedInput != nil && res.PayloadReportedDelta != nil {
+		res.TotalEstimatedInput = *res.PayloadExpectedInput
+		res.TotalReportedInput = *res.PayloadReportedDelta
+	} else {
+		res.TotalEstimatedInput = sumEstIn
+		res.TotalReportedInput = sumRepIn
+	}
+	if res.EchoVisibleTokens != nil {
+		res.TotalEstimatedOutput = *res.EchoVisibleTokens
+	} else {
+		res.TotalEstimatedOutput = sumEstOut
+	}
+	if res.EchoEffectiveOutput != nil {
+		res.TotalReportedOutput = *res.EchoEffectiveOutput
+	} else if res.EchoReportedOutput != nil {
+		res.TotalReportedOutput = *res.EchoReportedOutput
+	} else {
+		res.TotalReportedOutput = sumRepOut
 	}
 
-	if !hasSignal {
-		// Only tiny (<100 est) round succeeded; fall back to aggregate pct.
-		if res.InputInflationPct != nil {
-			consider(*res.InputInflationPct)
-		}
-		if res.OutputInflationPct != nil {
-			consider(*res.OutputInflationPct)
-		}
+	if res.EchoStatus == "unattributed_reasoning" {
+		extraNotes = append(extraNotes, "该接口未拆分隐藏思考 token，回声差额已自动归因于思考消耗以免误报。")
+	}
+	if res.PoolHopDetected {
+		extraNotes = append(extraNotes, "检测到跨轮路由切号（上游号池前缀不一致），已通过相邻轮增量与复核机制隔离以免误报。")
+	}
+	if len(extraNotes) > 0 {
+		res.Note += " " + strings.Join(extraNotes, " ")
 	}
 
-	inStr := formatSignedPct(res.InputInflationPct)
-	outDisplayPct := res.OutputInflationPct
-	if hiddenReasoningSeen && outUsable > 0 && sumEstOut > 0 {
-		outDisplayPct = calcPct(sumEffRepOut, sumEstOut)
+	// Overall verdict status = max severity across valid dimensions.
+	maxSev := statusSeverity(res.PayloadStatus)
+	if echoSev := statusSeverity(res.EchoStatus); echoSev > maxSev {
+		maxSev = echoSev
 	}
-	outStr := formatSignedPct(outDisplayPct)
 
-	switch {
-	case hasSignal && statusSignal >= InflatedPct:
+	inStr := formatSignedPct(res.PayloadInputInflationPct)
+	if res.PayloadStatus == "pool_hop" {
+		inStr = "号池切号"
+	}
+	outStr := formatSignedPct(res.EchoOutputInflationPct)
+	switch res.EchoStatus {
+	case "unattributed_reasoning":
+		outStr = "含未拆分思考"
+	case "pool_hop":
+		outStr = "号池切号"
+	}
+
+	switch maxSev {
+	case 3:
 		res.Status = "inflated"
-		res.Reason = fmt.Sprintf("总输入 %s，总输出 %s；存在明显 token 膨胀（暂不计分）。", inStr, outStr)
-	case hasSignal && statusSignal >= ElevatedPct:
+		res.Reason = fmt.Sprintf("输入标定增量 %s，输出回声守恒 %s；存在明显 token 膨胀（暂不计分）。", inStr, outStr)
+	case 2:
 		res.Status = "elevated"
-		res.Reason = fmt.Sprintf("总输入 %s，总输出 %s；部分区间高于估算参考（暂不计分）。", inStr, outStr)
-	default:
+		res.Reason = fmt.Sprintf("输入标定增量 %s，输出回声守恒 %s；部分维度高于参考范围（暂不计分）。", inStr, outStr)
+	case 1:
 		res.Status = "normal"
-		res.Reason = fmt.Sprintf("总输入 %s，总输出 %s；三档区间均在正常分词误差范围内（暂不计分）。", inStr, outStr)
-	}
-
-	if hiddenReasoningSeen {
-		res.Note += " 部分轮次上游计入了未展示的隐藏思考 token，已在状态判定中剔除以免误报。"
+		res.Reason = fmt.Sprintf("输入标定增量 %s，输出回声守恒 %s；多轮守恒校验在正常范围内（暂不计分）。", inStr, outStr)
+	default:
+		res.Status = "unknown"
+		if inUsable == 0 && outUsable == 0 {
+			res.Reason = "上游未返回有效 token 用量，无法判断。"
+		} else if res.PayloadStatus == "pool_hop" || res.EchoStatus == "pool_hop" {
+			res.Reason = "多轮期间发生多次跨号切号，未能稳定测出膨胀倍率（暂不计分）。"
+		} else {
+			res.Reason = "上游未返回有效 token 用量，无法判断。"
+		}
 	}
 }

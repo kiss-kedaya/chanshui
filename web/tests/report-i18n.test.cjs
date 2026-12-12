@@ -366,3 +366,50 @@ test("new Claude deep anti-spoofing titles and detail templates translate cleanl
     }
   }
 });
+
+test("v2 token inflation, GPT cache threshold, and client mimic strings translate cleanly across all non-zh locales", () => {
+  const { translate } = appRequire("@/lib/i18n");
+  const { translateError } = appRequire("@/lib/error-i18n");
+  const staticKeys = [
+    ["GPT 按缓存首写/首读阈值反推：首触 {threshold} token，名义门槛 {nominal}，隐藏 {hidden}。", { threshold: 770, nominal: 1024, hidden: 254 }],
+    ["GPT 探针最短请求（{chars} 字符）总输入已达 {total} token，实测可见注入约 {inj} token。", { chars: 38, total: 4350, inj: 4340 }],
+    ["两次独立采样估计固定开销（上游未触发 1,024 缓存门槛，已自动回退线性拟合）。"],
+    ["通过连续多轮守恒检验 Token 计量：T1 极简锚点（Hi）分离固定系统开销；T2→T3 纯回声（OK）由上游自身分词器直测输出守恒；T4 族别标定语料检测输入倍率膨胀（含切号复核）。未拆分隐藏思考自动免误报，暂不计分。"],
+    ["输入标定增量 {inPct}，输出回声守恒 {outPct}；多轮守恒校验在正常范围内（暂不计分）。", { inPct: "+0.9%", outPct: "0.0%" }],
+    ["输入标定增量 {inPct}，输出回声守恒 {outPct}；存在明显 token 膨胀（暂不计分）。", { inPct: "+48.5%", outPct: "+0.0%" }],
+    ["上游限制官方 Claude Code，已自动启用兼容模拟完成检测"],
+    ["上游限制官方 Codex 客户端，已自动启用请求头模拟完成检测"],
+    ["兼容模拟"],
+    ["含未拆分思考"],
+    ["号池切号"],
+  ];
+  const errorDetails = [
+    "整单失败：上游限制仅允许官方 Claude Code 客户端，自动兼容模拟仍被拒绝（HTTP 400）",
+    "整单失败：上游限制仅允许官方 Codex 客户端，自动兼容模拟仍被拒绝（HTTP 403）",
+    "上游限制仅允许官方 Claude Code 客户端访问（HTTP 403）",
+    "上游限制仅允许官方 Codex 客户端访问（HTTP 403）",
+    "目标上游要求官方 Claude Code 客户端，已启用兼容模拟发送最小系统提示，跳过上下文注入判别",
+    "上游返回客户端限制提示文本，未进入真实模型，按不定处理",
+    "上游返回客户端限制提示文本，跳过",
+    "兼容模拟模式（总输入=52，参考 8+~44 模拟开销），未检出额外注入，按不定处理",
+    "兼容模拟模式总输入=150 远超参考 8+65，判定存在额外注入",
+    "第 4 轮（标定载荷）：上游响应超时；已尝试 3 次",
+  ];
+  for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
+    const tr = (src, vars) => translate(lang, src, vars);
+    for (const [key, vars] of staticKeys) {
+      const out = tr(key, vars);
+      assert.ok(out && (lang === "zh-Hant" || out !== key), `Missing ${lang} translation for "${key}"`);
+      if (lang === "en" || lang === "ru") {
+        assert.doesNotMatch(out, /[\u4e00-\u9fff]/, `Leaked CJK in ${lang} for "${key}": ${out}`);
+      }
+    }
+    for (const raw of errorDetails) {
+      const out = translateError(raw, tr);
+      assert.ok(out && out !== raw, `Missing ${lang} error-i18n translation for "${raw}"`);
+      if (lang === "en" || lang === "ru") {
+        assert.doesNotMatch(out, /[\u4e00-\u9fff]/, `Leaked CJK in ${lang} error "${raw}": ${out}`);
+      }
+    }
+  }
+});

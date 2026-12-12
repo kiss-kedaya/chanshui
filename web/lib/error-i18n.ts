@@ -49,8 +49,42 @@ export function translateError(text: string, tr: Translator): string {
   if (inflStep) {
     return tr("第 {n} 轮（{range}）：{detail}", {
       n: inflStep[1],
-      range: inflStep[2],
+      range: tr(inflStep[2]),
       detail: translateError(inflStep[3], tr),
+    });
+  }
+
+  // Official client-gate preflight abort wrappers (Claude Code / Codex)
+  const ccGateAbort = trimmed.match(/^上游限制仅允许官方 Claude Code 客户端，自动兼容模拟仍被拒绝（([\s\S]+)）$/);
+  if (ccGateAbort) {
+    return tr("上游限制仅允许官方 Claude Code 客户端，自动兼容模拟仍被拒绝（{detail}）", {
+      detail: translateError(ccGateAbort[1], tr),
+    });
+  }
+
+  const codexGateAbort = trimmed.match(/^上游限制仅允许官方 Codex 客户端，自动兼容模拟仍被拒绝（([\s\S]+)）$/);
+  if (codexGateAbort) {
+    return tr("上游限制仅允许官方 Codex 客户端，自动兼容模拟仍被拒绝（{detail}）", {
+      detail: translateError(codexGateAbort[1], tr),
+    });
+  }
+
+  // Mimic hi_usage compensated skip/fail details
+  const mimicHiSkip = trimmed.match(/^兼容模拟模式（总输入=(\d+)，参考 (\d+)\+~(\d+) 模拟开销），未检出额外注入，按不定处理$/);
+  if (mimicHiSkip) {
+    return tr("兼容模拟模式（总输入={total}，参考 {ref}+~{overhead} 模拟开销），未检出额外注入，按不定处理", {
+      total: mimicHiSkip[1],
+      ref: mimicHiSkip[2],
+      overhead: mimicHiSkip[3],
+    });
+  }
+
+  const mimicHiFail = trimmed.match(/^兼容模拟模式总输入=(\d+) 远超参考 (\d+)\+(\d+)，判定存在额外注入$/);
+  if (mimicHiFail) {
+    return tr("兼容模拟模式总输入={total} 远超参考 {ref}+{slack}，判定存在额外注入", {
+      total: mimicHiFail[1],
+      ref: mimicHiFail[2],
+      slack: mimicHiFail[3],
     });
   }
 

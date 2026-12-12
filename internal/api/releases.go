@@ -63,6 +63,11 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.107", Title: "掺水？ v0.1.107", PublishedAt: "2026-12-12T14:20:00Z", Date: "2026-12-12",
+		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.107",
+		Items: []string{"官方客户端门控兼容：识别 HTTP 200/400/403 Claude Code 与 Codex 客户端限制，支持预检自适应模拟与探针补偿，杜绝误报零 token 作弊", "GPT 1,024 缓存阈值反推注入与多轮守恒 Token 膨胀 v2：GPT 全系新增 1,024 门槛隐藏注入二分检测；Token 膨胀改用 Hi 锚点 + 纯回声守恒 + 分家族标定与隐藏思考免误报"},
+	},
+	{
 		Tag: "v0.1.106", Title: "掺水？ v0.1.106", PublishedAt: "2026-12-08T23:45:00Z", Date: "2026-12-09",
 		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.106",
 		Items: []string{"修复上游指纹库大体积截断：同步上限由 16 MiB 提至 64 MiB 并放宽下载超时，恢复自动同步最新 lm-detector 指纹库（新增 8 个模型）"},
