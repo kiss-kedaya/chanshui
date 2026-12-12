@@ -63,6 +63,14 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.109", Title: "掺水？ v0.1.109", PublishedAt: "2026-12-12T16:50:00Z", Date: "2026-12-13",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.109",
+		Items: []string{
+			"修复 Anthropic 官方 1P 两处兼容误伤与 Q6/Q8 正则误杀：补全 does not support 识别、effort/thinking 优先同协议重试（修复 haiku-4-5 联网误降级），以及 parseNum 精准提取 k1+k2=N 避免误抓 k1 下标",
+			"评分升级为「渠道真实度 + 模型能力实测」双口径：主分仅计真伪与渠道协议（含识图连通），推理与 20 根 K 线收盘价直接求和独立展示在能力实测副卡，老/轻模型官 Key 不再误扣渠道分",
+		},
+	},
+	{
 		Tag: "v0.1.108", Title: "掺水？ v0.1.108", PublishedAt: "2026-12-12T14:42:00Z", Date: "2026-12-12",
 		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.108",
 		Items: []string{"修复 GPT 注入探针非流式 429 与缓存抖动：全量切为 stream:true，热重放间隔提至 1200ms 并增 >=1024 二次防抖确认"},

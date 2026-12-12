@@ -76,6 +76,9 @@ func TestTemperatureRejectionVariantsAndBedrockMarkers(t *testing.T) {
 	for _, errMsg := range []string{
 		"`temperature` is deprecated for this model.",
 		"temperature is not supported on claude-opus-5-5",
+		"This model does not support the temperature parameter.",
+		"'claude-opus-5-5' does not support temperature.",
+		"temperature is unsupported on claude-opus-5-5",
 		"parameter `temperature` has been removed",
 		"invalid temperature value for adaptive thinking",
 	} {

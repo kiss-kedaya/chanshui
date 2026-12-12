@@ -115,6 +115,15 @@ func TestIQVisionOnlyModeSchedulesAndScoresOnlyIQAndVision(t *testing.T) {
 	if strings.Join(applicable, ",") != "iq,vision" || coeffSum != 100 {
 		t.Fatalf("applicable=%v coeffSum=%d, want iq,vision summing to 100", applicable, coeffSum)
 	}
+	if total.Mode != "ability" {
+		t.Fatalf("iq_vision_only total.Mode = %q, want ability", total.Mode)
+	}
+	if final.Verdict.ScoringVersion != "2026-12-13-v11-channel-split" {
+		t.Fatalf("scoring_version = %q, want 2026-12-13-v11-channel-split", final.Verdict.ScoringVersion)
+	}
+	if final.Verdict.Capability == nil {
+		t.Fatalf("expected capability summary on iq_vision_only run")
+	}
 }
 
 type SavedReportView struct {
@@ -188,6 +197,9 @@ func TestIQVisionOnlyRetryPreservesScopedTotal(t *testing.T) {
 	if strings.Join(applicable, ",") != "iq,vision" {
 		t.Fatalf("retry total applicable=%v, want [iq vision]", applicable)
 	}
+	if total.Mode != "ability" {
+		t.Fatalf("retry total.Mode = %q, want ability", total.Mode)
+	}
 }
 
 func TestIQVisionOnlyBlockedDomainStaysScoped(t *testing.T) {
@@ -228,5 +240,8 @@ func TestIQVisionOnlyBlockedDomainStaysScoped(t *testing.T) {
 	}
 	if strings.Join(applicable, ",") != "iq,vision" {
 		t.Fatalf("blocked applicable=%v, want [iq vision]", applicable)
+	}
+	if total.Mode != "ability" {
+		t.Fatalf("blocked total.Mode = %q, want ability", total.Mode)
 	}
 }

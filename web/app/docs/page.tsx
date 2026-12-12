@@ -32,7 +32,7 @@ const PRESETS: { id: PresetId; label: string; sections: "all" | string[] }[] = [
   { id: "iq_vision", label: "仅识图与推理", sections: ["iq", "vision"] },
 ];
 
-const SECTION_META: Record<string, { badge: "scored" | "unscored" | "claude" | "deepseek" | "kimi"; desc: string }> = {
+const SECTION_META: Record<string, { badge: "scored" | "ability" | "unscored" | "claude" | "deepseek" | "kimi"; desc: string }> = {
   fingerprint: { badge: "scored", desc: "数字或行为基线比对，99.9% 以上确认异型才扣分" },
   injection: { badge: "scored", desc: "估算隐藏系统提示词偏移（Claude 走缓存首写阈值）" },
   cache: { badge: "scored", desc: "6 轮串行验证前缀缓存命中率与衔接" },
@@ -43,8 +43,8 @@ const SECTION_META: Record<string, { badge: "scored" | "unscored" | "claude" | "
   thinking: { badge: "claude", desc: "审计思考摘要、签名真伪、篡改拒绝与协议严格性" },
   deepseek_official: { badge: "deepseek", desc: "核验 Logprobs 透传、原生缓存计费字段、call_00_ 工具 ID、非法参数严格性与 SSE 帧，鉴别官方原厂 Key" },
   kimi_kvv: { badge: "kimi", desc: "依据 Moonshot 官方 KVV 套件，核验参数边界、128 字符工具名、Schema 正则防截断、异常工具拒收、严格 json_schema、流式 Prompt Token 基准与 K3 特性" },
-  iq: { badge: "scored", desc: "9 道随机编码防背题精确求解推理题" },
-  vision: { badge: "scored", desc: "动态 K 线图表识图与收盘个位求和双维度评分" },
+  iq: { badge: "ability", desc: "9 道随机编码防背题精确求解推理题，归入模型能力实测（不计入渠道总分）" },
+  vision: { badge: "scored", desc: "20 根 K 线收盘价求和；主分仅计识图连通性，精读归入模型能力实测" },
 };
 
 const samplePayload = (sections: "all" | string[]) =>
@@ -153,7 +153,7 @@ const items: Item[] = [
       { name: "sections", type: "string | array", required: false, note: "不传、all，或板块数组。all 包含缓存、识图与 Token 膨胀检测" },
       { name: "thinking", type: "string", required: false, note: "只适用于 claude- 前缀。全量检测会跳过其他模型；只选它会返回 400" },
       { name: "保留", type: "string", required: true, note: "内存保留 24 小时。重启后不能再查，也没有失败重试" },
-      { name: "总分", type: "number", required: true, note: "只按选中板块重算到 100。知识截止日期与 Token 膨胀检测不进总分" },
+      { name: "总分", type: "number", required: true, note: "全量检测为渠道真实度总分（不含推理与识图精读，单列在 verdict.capability）；仅测 iq/vision 时返回能力分。知识截止日期与 Token 膨胀检测不进总分" },
     ],
     responses: [],
   },
@@ -306,7 +306,8 @@ const items: Item[] = [
     { "id": "token_inflation", "name": "Token 膨胀检测", "status": "done", "ms": 14800 }
   ],
   "verdict": {
-    "total": { "score": 96, "max": 100, "parts": [] },
+    "total": { "mode": "channel", "score": 96, "max": 100, "parts": [] },
+    "capability": { "score": 82, "max": 100, "iq_score": 88, "vision_score": 75, "vision_read": 40, "vision_read_max": 50 },
     "fingerprint": { "family": "anthropic", "top_model": "claude-sonnet-5", "top_prob": 0.998 },
     "token_inflation": {
       "status": "normal",
@@ -544,7 +545,7 @@ export default function DocsPage() {
       t("sections 可省略、传 all，或传板块数组。可选 fingerprint、injection、cache、tools、web、knowledge、token_inflation、thinking、iq、vision。all 包含缓存、识图与 Token 膨胀检测。"),
       t("thinking 只适用于 claude- 前缀。全部检测里遇到其他模型会跳过；只选这一项会返回 400。"),
       t("protocol 取 auto、chat、anthropic、openai，默认 auto。timeout 为 10 到 600 秒，默认 360。"),
-      t("总分只按本次选中板块重算到 100。知识截止日期与 Token 膨胀检测不进总分。"),
+      t("全量检测总分为渠道真实度（verdict.total.mode=channel，推理与识图精读单列在 verdict.capability）；仅选 iq/vision 时为能力分。知识截止日期与 Token 膨胀检测不进总分。"),
       t("轮询直到 status 为 done 或 partial 后，回报检测 id、总分和各板块结论，不要复述 api_key。"),
       "",
       "POST /api/v1/audits",
@@ -660,6 +661,8 @@ export default function DocsPage() {
                 const badgeLabel =
                   meta?.badge === "unscored"
                     ? t("暂不计分")
+                    : meta?.badge === "ability"
+                      ? t("能力实测")
                     : meta?.badge === "claude"
                       ? t("仅 Claude")
                       : meta?.badge === "deepseek"
@@ -670,7 +673,9 @@ export default function DocsPage() {
                 const badgeClass =
                   meta?.badge === "deepseek" || meta?.badge === "kimi"
                     ? "is-claude"
-                    : "is-" + (meta?.badge || "scored");
+                    : meta?.badge === "ability"
+                      ? "is-unscored"
+                      : "is-" + (meta?.badge || "scored");
                 return (
                   <li key={id}>
                     <div className="api-section-head">

@@ -18,14 +18,21 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
+// VisionChartV2Tag marks v2 20-bar integer-grid direct close-price sum charts.
+// Reports lacking this tag rebuild the legacy 40-bar units-digit chart via
+// WithChartImage so historical persisted reports stay pixel-faithful.
+const VisionChartV2Tag = "版式:v2-20bar-sum"
+
 // Same canvas and layout as the reference generator (make_test.py).
 const (
-	chartW, chartH = 1360, 1000
-	chartBars      = 40
+	chartW, chartH  = 1360, 1000
+	legacyChartBars = 40
+	chartBarsV2     = 20
 
 	chartLeft, chartRight      = 150, chartW - 40
 	chartTop, chartBottom      = 292, 890
 	chartBodyMax, chartBodyMin = 18, 3
+	chartBodyMaxV2             = 28
 )
 
 var (
@@ -130,14 +137,23 @@ func strW(f font.Face, s string) float64 {
 	return float64(font.MeasureString(f, s)) / 64
 }
 
-// randomChartBars walks a random price path and rounds every candle to whole
-// units, mirroring the reference generator exactly.
-func randomChartBars(seed int64) [][4]int {
+func hasTag(tags []string, target string) bool {
+	for _, tg := range tags {
+		if tg == target {
+			return true
+		}
+	}
+	return false
+}
+
+// randomLegacyChartBars walks a random price path and rounds every candle to
+// whole units, mirroring the legacy 40-bar reference generator byte-for-byte.
+func randomLegacyChartBars(seed int64) [][4]int {
 	r := rand.New(rand.NewSource(seed))
 	openP := 96 + r.Intn(40)
 	drift := 0.0
-	out := make([][4]int, 0, chartBars)
-	for i := 0; i < chartBars; i++ {
+	out := make([][4]int, 0, legacyChartBars)
+	for i := 0; i < legacyChartBars; i++ {
 		if r.Float64() < 0.22 {
 			drift = r.Float64()*3.6 - 1.8
 		}
@@ -160,7 +176,82 @@ func randomChartBars(seed int64) [][4]int {
 	return out
 }
 
-func drawChart(bars [][4]int) []byte {
+// randomChartBarsV2 walks a 20-bar continuous non-flat integer K-line path
+// starting in 96..135 whose padded Y-axis span (ymax - ymin after ±2 padding)
+// is strictly bounded by <= 22 so every integer price receives its own gridline
+// and tick label.
+func randomChartBarsV2(seed int64) [][4]int {
+	r := rand.New(rand.NewSource(seed))
+	base := 96 + r.Intn(40)
+	bandLo, bandHi := base-7, base+7
+	openP := base
+	drift := 0.0
+	out := make([][4]int, 0, chartBarsV2)
+	for i := 0; i < chartBarsV2; i++ {
+		if r.Float64() < 0.25 {
+			drift = r.Float64()*2.4 - 1.2
+		}
+		step := int(math.Round(drift + r.NormFloat64()*1.8))
+		if step > 3 {
+			step = 3
+		} else if step < -3 {
+			step = -3
+		}
+		if step == 0 {
+			step = 1 - 2*r.Intn(2)
+		}
+		closeP := openP + step
+		if closeP > bandHi {
+			closeP = openP - step
+			drift = -math.Abs(drift)
+		} else if closeP < bandLo {
+			closeP = openP - step
+			drift = math.Abs(drift)
+		}
+		hi := max(openP, closeP) + 1 + r.Intn(2)
+		lo := min(openP, closeP) - 1 - r.Intn(2)
+		out = append(out, [4]int{openP, hi, lo, closeP})
+		openP = closeP
+	}
+	return out
+}
+
+type chartRenderOpts struct {
+	bigCN       string
+	subEN       string
+	banEN2      string
+	yStep       int
+	yLabelEvery int
+	bodyMax     int
+	wick        int
+	xLabelStep  int
+}
+
+func drawLegacyChart(bars [][4]int) []byte {
+	n := len(bars)
+	return drawChartWith(bars, chartRenderOpts{
+		bigCN:   fmt.Sprintf("把下图 %d 根K线的「收盘价个位数字」全部相加，只返回这个和，不要解释。", n),
+		subEN:   fmt.Sprintf("Sum the units digits of the %d closing prices. Reply with the number only.", n),
+		banEN2:  "no units, no explanation, no punctuation, no code block.   Example: close 127 -> 7",
+		bodyMax: chartBodyMax,
+	})
+}
+
+func drawChartV2(bars [][4]int) []byte {
+	n := len(bars)
+	return drawChartWith(bars, chartRenderOpts{
+		bigCN:       fmt.Sprintf("把下图 %d 根K线的「收盘价」全部相加，只返回这个整数和，不要解释。", n),
+		subEN:       fmt.Sprintf("Sum all %d closing prices. Reply with the integer sum only.", n),
+		banEN2:      "no units, no explanation, no punctuation, no code block.   Example: closes 100, 102 -> 202",
+		yStep:       1,
+		yLabelEvery: 1,
+		bodyMax:     chartBodyMaxV2,
+		wick:        2,
+		xLabelStep:  1,
+	})
+}
+
+func drawChartWith(bars [][4]int, opts chartRenderOpts) []byte {
 	n := len(bars)
 	ymin, ymax := bars[0][2], bars[0][1]
 	for _, b := range bars {
@@ -174,14 +265,14 @@ func drawChart(bars [][4]int) []byte {
 	img := image.NewRGBA(image.Rect(0, 0, chartW, chartH))
 	fillBox(img, 0, 0, chartW-1, chartH-1, color.RGBA{255, 255, 255, 255})
 
-	// ---- question panel, identical wording to the reference card ----
+	// ---- question panel ----
 	strokeBox(img, 30, 22, chartW-30, 236, 3, chartBox)
 	drawStr(img, f.en, 52, 34, "ONE INTEGER ONLY / 只回复一个整数", chartBox)
-	drawStr(img, f.big, 52, 78, fmt.Sprintf("把下图 %d 根K线的「收盘价个位数字」全部相加，只返回这个和，不要解释。", n), chartInk)
-	drawStr(img, f.sub, 52, 126, fmt.Sprintf("Sum the units digits of the %d closing prices. Reply with the number only.", n), chartSub)
+	drawStr(img, f.big, 52, 78, opts.bigCN, chartInk)
+	drawStr(img, f.sub, 52, 126, opts.subEN, chartSub)
 	drawStr(img, f.ban, 52, 156, "禁止联网、使用工具或写代码计算。只回答一个整数，不要单位、解释、标点或代码块。", chartBan)
 	drawStr(img, f.sm, 52, 196, "No web, no tools, no code. Reply with a single integer only -", chartBan)
-	drawStr(img, f.sm, 52, 214, "no units, no explanation, no punctuation, no code block.   Example: close 127 -> 7", chartBan)
+	drawStr(img, f.sm, 52, 214, opts.banEN2, chartBan)
 	drawStr(img, f.title, chartLeft, chartTop-32, fmt.Sprintf("Daily K-Line Chart (%d bars)", n), chartInk)
 
 	yOf := func(p float64) float64 {
@@ -189,13 +280,19 @@ func drawChart(bars [][4]int) []byte {
 	}
 
 	// ---- grid + value axis ----
-	step := 2
-	if ymax-ymin <= 10 {
-		step = 1
+	step := opts.yStep
+	if step <= 0 {
+		step = 2
+		if ymax-ymin <= 10 {
+			step = 1
+		}
 	}
-	labelEvery := 1
-	if ymax-ymin > 30 {
-		labelEvery = 2
+	labelEvery := opts.yLabelEvery
+	if labelEvery <= 0 {
+		labelEvery = 1
+		if ymax-ymin > 30 {
+			labelEvery = 2
+		}
 	}
 	idx := 0
 	for y := ymin - ymin%step; y <= ymax; y += step {
@@ -215,10 +312,13 @@ func drawChart(bars [][4]int) []byte {
 	// ---- candles ----
 	slot := float64(chartRight-chartLeft) / float64(n)
 	bodyW := int(slot * 0.62)
-	bodyW = min(max(bodyW, chartBodyMin), chartBodyMax)
-	wick := 1
-	if slot >= 12 {
-		wick = 2
+	bodyW = min(max(bodyW, chartBodyMin), opts.bodyMax)
+	wick := opts.wick
+	if wick <= 0 {
+		wick = 1
+		if slot >= 12 {
+			wick = 2
+		}
 	}
 	for i, b := range bars {
 		o, hi, lo, c := b[0], b[1], b[2], b[3]
@@ -241,7 +341,10 @@ func drawChart(bars [][4]int) []byte {
 	}
 
 	// ---- index axis ----
-	labelStep := max(1, int(math.Round(float64(n)/12)))
+	labelStep := opts.xLabelStep
+	if labelStep <= 0 {
+		labelStep = max(1, int(math.Round(float64(n)/12)))
+	}
 	for i := 0; i < n; i += labelStep {
 		cx := float64(chartLeft) + slot*(float64(i)+0.5)
 		lab := fmt.Sprintf("D%02d", i+1)
@@ -254,19 +357,42 @@ func drawChart(bars [][4]int) []byte {
 	return buf.Bytes()
 }
 
-// GenChart is the standalone vision section: a freshly randomized K-line chart plus the sum of the
-// closing prices' units digits. The answer is only in the image, so a model
-// that cannot see it cannot shortcut the item.
+// GenChart is the standalone vision section: a freshly randomized v2 20-bar
+// integer-grid K-line chart plus the direct sum of all 20 closing prices. The
+// answer is only in the image, so a model that cannot see it cannot shortcut
+// the item.
 func GenChart(r *rand.Rand) Question {
+	if r == nil {
+		r = newRand(1)
+	}
 	return chartFromSeed(r.Int63())
 }
 
 func chartFromSeed(seed int64) Question {
-	bars := randomChartBars(seed)
-	closes := make([]int, 0, len(bars))
+	bars := randomChartBarsV2(seed)
 	sum := 0
 	for _, b := range bars {
-		closes = append(closes, b[3])
+		sum += b[3]
+	}
+	prompt := fmt.Sprintf("图中是一段 %d 根 K 线的收盘走势：绿色为上涨，红色为下跌；粗实体是开盘到收盘，上下细线是最高价与最低价，左侧纵轴是逐整数价格刻度。绿色 K 线的收盘价在实体上端，红色 K 线的收盘价在实体下端，横轴下方是 K 线编号 D01-D%02d。\n"+
+		"把图中 %d 根 K 线的「收盘价」全部相加（完整整数价格之和，不要取个位）。禁止联网、使用工具或写代码计算。只回答本题，不请求提示。最后单独一行以“最终答案: ”开头只写这个整数，不要单位、解释、标点或代码块。",
+		len(bars), len(bars), len(bars))
+	return Question{
+		ID:       "vision",
+		Title:    "K线读数",
+		Prompt:   prompt,
+		MaxScore: 20,
+		LimitSec: 150,
+		Answer:   strconv.Itoa(sum),
+		Tags:     []string{"识图+算术", "随机出图", VisionChartV2Tag, fmt.Sprintf("种子:%d", seed)},
+		ImagePNG: drawChartV2(bars),
+	}
+}
+
+func legacyChartFromSeed(seed int64) Question {
+	bars := randomLegacyChartBars(seed)
+	sum := 0
+	for _, b := range bars {
 		sum += b[3] % 10
 	}
 	prompt := fmt.Sprintf("图中是一段 %d 根 K 线的收盘走势：绿色为上涨，红色为下跌；粗实体是开盘到收盘，上下细线是最高价与最低价，左侧纵轴是价格刻度。绿色 K 线的收盘价在实体上端，红色 K 线的收盘价在实体下端，横轴下方是 K 线编号 D01-D%02d。\n"+
@@ -280,12 +406,13 @@ func chartFromSeed(seed int64) Question {
 		LimitSec: 150,
 		Answer:   strconv.Itoa(sum),
 		Tags:     []string{"识图+算术", "随机出图", fmt.Sprintf("种子:%d", seed)},
-		ImagePNG: drawChart(bars),
+		ImagePNG: drawLegacyChart(bars),
 	}
 }
 
 // WithChartImage restores the image after a report is reloaded from the
-// database (the PNG is not persisted; the seed is).
+// database (the PNG is not persisted; the seed is). Legacy reports lacking
+// VisionChartV2Tag rebuild the original 40-bar units-digit chart.
 func WithChartImage(q Question) Question {
 	if len(q.ImagePNG) > 0 || q.ID != "vision" {
 		return q
@@ -295,7 +422,10 @@ func WithChartImage(q Question) Question {
 			continue
 		}
 		if seed, err := strconv.ParseInt(strings.TrimPrefix(tag, "种子:"), 10, 64); err == nil {
-			return chartFromSeed(seed)
+			if hasTag(q.Tags, VisionChartV2Tag) {
+				return chartFromSeed(seed)
+			}
+			return legacyChartFromSeed(seed)
 		}
 	}
 	return q

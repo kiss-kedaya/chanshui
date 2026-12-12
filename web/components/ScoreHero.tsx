@@ -130,14 +130,71 @@ export default function ScoreHero({
   const shown = result.findings.slice(0, SHOWN);
   const more = result.findings.length - shown.length;
   const parts = (total.parts ?? []).filter((item) => item.applicable);
+  const isChannelMode = total.mode === "channel";
   const sectionSet = verdict.sections && verdict.sections.length > 0 ? new Set(verdict.sections) : null;
   const scopedAbilityOnly = Boolean(
-    sectionSet &&
+    total.mode === "ability" ||
+    (sectionSet &&
       !sectionSet.has("fingerprint") &&
       !sectionSet.has("injection") &&
       !sectionSet.has("tools") &&
-      !sectionSet.has("thinking"),
+      !sectionSet.has("thinking")),
   );
+  const lowAlertFinding = result.findings.some((item) => item.text === "能力实测异常偏低：推理 {n}/100");
+  const capability = (() => {
+    if (!isChannelMode) return null;
+    const defaultNote =
+      "推理表现与 K 线精读反映模型原生能力，不计入渠道真实度总分；仅当缺少数字指纹核验且推理低于 40 分时触发异常预警。";
+    const iqFallback =
+      verdict.iq && !verdict.iq.error && typeof verdict.iq.score === "number"
+        ? verdict.iq.score
+        : undefined;
+    const visionFallbackScore =
+      verdict.vision &&
+      !verdict.vision.error &&
+      !verdict.vision.skipped &&
+      typeof verdict.vision.score === "number"
+        ? verdict.vision.score
+        : undefined;
+    const visionFallbackRead =
+      verdict.vision &&
+      !verdict.vision.error &&
+      !verdict.vision.skipped &&
+      typeof verdict.vision.answer_score === "number"
+        ? verdict.vision.answer_score
+        : undefined;
+    const visionFallbackMax = verdict.vision?.answer_max || 50;
+
+    if (verdict.capability) {
+      const c = verdict.capability;
+      return {
+        score: c.score,
+        max: c.max || 100,
+        iqScore: typeof c.iq_score === "number" ? c.iq_score : iqFallback,
+        visionRead: typeof c.vision_read === "number" ? c.vision_read : visionFallbackRead,
+        visionReadMax: c.vision_read_max || visionFallbackMax,
+        lowAlert: Boolean(c.low_alert) || lowAlertFinding,
+        note: c.note || defaultNote,
+      };
+    }
+    if (!verdict.iq && !verdict.vision) return null;
+    if (iqFallback === undefined && visionFallbackScore === undefined) return null;
+    const score =
+      iqFallback !== undefined && visionFallbackScore !== undefined
+        ? Math.round((iqFallback * 24 + visionFallbackScore * 15) / 39)
+        : iqFallback !== undefined
+          ? Math.round(iqFallback)
+          : Math.round(visionFallbackScore!);
+    return {
+      score,
+      max: 100,
+      iqScore: iqFallback,
+      visionRead: visionFallbackRead,
+      visionReadMax: visionFallbackMax,
+      lowAlert: lowAlertFinding,
+      note: defaultNote,
+    };
+  })();
   const showClaudeChannel =
     claude && (!sectionSet || sectionSet.has("thinking") || Boolean(verdict.thinking || verdict.claude_deep || verdict.force_cache));
   const chips = showClaudeChannel ? channelChips(verdict) : [];
@@ -161,10 +218,18 @@ export default function ScoreHero({
     <section className="result-card score-hero" data-level={result.level} aria-labelledby="score-hero-title">
       <div className="sh-top">
         <h2 className="sh-kicker" id="score-hero-title">
-          {tr("检测结论")}
+          {isChannelMode ? tr("渠道真实度") : tr("检测结论")}
           <Hint
-            label="总分说明"
-            text="总分按各板块权重加权，没有适用的板块不占分，其余按比例补足到 100。指纹只在数字基线 99.9% 以上确认是别的模型时才扣分。知识截止日期与 Token 膨胀检测只展示，不计分。"
+            label={isChannelMode ? tr("渠道真实度说明") : "总分说明"}
+            text={
+              isChannelMode
+                ? total.reason
+                  ? tr(total.reason)
+                  : tr(
+                      "渠道真实度总分 100，仅计指纹、注入、工具、联网、思维链、识图连通及原厂/深度协议校验，不因模型原生推理或密图精度扣分；推理与识图精读单独展示在模型能力实测。",
+                    )
+                : "总分按各板块权重加权，没有适用的板块不占分，其余按比例补足到 100。指纹只在数字基线 99.9% 以上确认是别的模型时才扣分。知识截止日期与 Token 膨胀检测只展示，不计分。"
+            }
           />
         </h2>
       </div>
@@ -248,6 +313,54 @@ export default function ScoreHero({
             );
           })}
         </ul>
+      )}
+      {capability && (
+        <div
+          className="sh-capability"
+          data-alert={capability.lowAlert ? "warn" : "none"}
+          aria-label={tr("模型能力实测")}
+        >
+          <div className="sh-cap-head">
+            <span className="sh-cap-title">
+              {tr("模型能力实测")}
+              <Hint
+                label={tr("模型能力实测说明")}
+                text={tr(capability.note)}
+              />
+            </span>
+            <span className="sh-cap-badge is-pill">{tr("不计入渠道总分")}</span>
+          </div>
+          <div className="sh-cap-metrics">
+            <div className="sh-cap-primary">
+              <strong className="sh-cap-score">
+                <AnimatedNumber value={capability.score} />
+              </strong>
+              <span className="sh-cap-max">/ {capability.max}</span>
+            </div>
+            {(capability.iqScore !== undefined || capability.visionRead !== undefined) && (
+              <div className="sh-cap-items">
+                {capability.iqScore !== undefined && (
+                  <span className="sh-cap-item">
+                    <i>{tr("推理表现")}</i>
+                    <b>
+                      {capability.iqScore}
+                      <small> / 100</small>
+                    </b>
+                  </span>
+                )}
+                {capability.visionRead !== undefined && (
+                  <span className="sh-cap-item">
+                    <i>{tr("识图精读")}</i>
+                    <b>
+                      {capability.visionRead}
+                      <small> / {capability.visionReadMax}</small>
+                    </b>
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       )}
       {usage && usage.total_tokens > 0 && (
         <div className="sh-usage" aria-label={tr("实测 token 消耗")}>

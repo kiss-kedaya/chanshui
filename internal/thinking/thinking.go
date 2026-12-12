@@ -205,6 +205,9 @@ func audit(ctx context.Context, c Caller, model, source, priorUser string, m Met
 			strings.Contains(lowerTempErr, "temperature") &&
 			(strings.Contains(lowerTempErr, "deprecated") ||
 				strings.Contains(lowerTempErr, "not supported") ||
+				strings.Contains(lowerTempErr, "does not support") ||
+				strings.Contains(lowerTempErr, "doesn't support") ||
+				strings.Contains(lowerTempErr, "unsupported") ||
 				strings.Contains(lowerTempErr, "removed") ||
 				strings.Contains(lowerTempErr, "invalid")) {
 			v.TemperatureRejected = true

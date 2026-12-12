@@ -118,6 +118,7 @@ type Verdict struct {
 	Integrity        any                    `json:"integrity"`
 	AntiCheat        any                    `json:"anticheat,omitempty"`
 	Total            any                    `json:"total,omitempty"`
+	Capability       any                    `json:"capability,omitempty"`
 	IQ               any                    `json:"iq"`
 }
 type Task struct {
@@ -395,7 +396,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	rng := mathrand.New(mathrand.NewSource(time.Now().UnixNano()))
 	t.questions = append(iq.GenerateBattery(rng), iq.GenChart(rng))
 	t.Verdict.Protocol = q.Protocol
-	t.Verdict.ScoringVersion = "2026-11-28-v10-encoded-iq"
+	t.Verdict.ScoringVersion = "2026-12-13-v11-channel-split"
 	var selected map[string]bool
 	if q.IQVisionOnly {
 		q.Cache = false

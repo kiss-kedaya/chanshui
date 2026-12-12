@@ -1034,6 +1034,118 @@ html[data-mode="dark"] .results-loading .skeleton-line::after {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.sh-capability {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: var(--r-ctrl);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sh-capability[data-alert="warn"] {
+  border-color: var(--warn-border);
+  background: color-mix(in srgb, var(--warn-bg) 52%, var(--surface-subtle));
+}
+.sh-cap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.sh-cap-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.sh-cap-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-chip);
+  border: 1px solid var(--line);
+  background: var(--card);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--muted);
+  white-space: nowrap;
+  max-width: 100%;
+}
+.sh-cap-metrics {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.sh-cap-primary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  flex: none;
+}
+.sh-cap-score {
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.sh-capability[data-alert="warn"] .sh-cap-score {
+  color: var(--warn);
+}
+.sh-cap-max {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.sh-cap-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-left: auto;
+  min-width: 0;
+}
+.sh-cap-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--card);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+  max-width: 100%;
+}
+.sh-cap-item > i {
+  font-style: normal;
+  color: var(--muted);
+}
+.sh-cap-item > b {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.sh-cap-item > b > small {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
 .sh-usage {
   display: flex;
   align-items: center;
@@ -1093,9 +1205,28 @@ html[data-mode="dark"] .results-loading .skeleton-line::after {
     grid-column: 2;
     justify-content: flex-start;
   }
+  .sh-cap-metrics {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .sh-cap-items {
+    margin-left: 0;
+    width: 100%;
+    gap: 6px 8px;
+  }
+  .sh-cap-item {
+    flex: 1 1 130px;
+    justify-content: space-between;
+  }
   .sh-usage-breakdown {
     margin-left: 0;
     width: 100%;
+  }
+}
+@media (max-width: 480px) {
+  .sh-cap-badge {
+    white-space: normal;
   }
 }
 
@@ -1111,12 +1242,14 @@ html[data-mode="dark"] .results-loading .skeleton-line::after {
   .report-boot-card .stage-button,
   .inflation-kpis > div,
   .inflation-table-wrap,
+  .sh-capability,
   .sh-usage {
     corner-shape: squircle;
   }
 
   .sh-part > i,
   .sh-chip,
+  .sh-cap-badge,
   .stage-track,
   .stage-emblem,
   .stage-spin,

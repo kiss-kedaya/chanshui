@@ -364,4 +364,15 @@ func TestStrictnessPrefillCoverageResponseFieldsAndAuthSkips(t *testing.T) {
 	if !pn.Pass || pn.Detail != "报错保留了参数名 thinking" {
 		t.Fatalf("paramName = %+v", pn)
 	}
+
+	// randomThinkingSig skips (never false-passes) on active-voice "'model' does not support thinking."
+	noThinkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"'claude-3-5-haiku-20241022' does not support thinking."}}`)
+	}))
+	defer noThinkSrv.Close()
+	rt := (&Client{BaseURL: noThinkSrv.URL, Key: "k"}).randomThinkingSig(context.Background(), "claude-3-5-haiku-20241022", 10).check
+	if !rt.Skipped || rt.Pass {
+		t.Fatalf("active-voice thinking unsupported should skip random_thinking_sig, got %+v", rt)
+	}
 }

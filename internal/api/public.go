@@ -235,7 +235,7 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 		answers:   map[string]QuestionResult{},
 	}
 	t.Verdict.Protocol = q.Protocol
-	t.Verdict.ScoringVersion = "2026-11-28-v10-encoded-iq"
+	t.Verdict.ScoringVersion = "2026-12-13-v11-channel-split"
 	names := map[string]string{
 		"fingerprint": "模型指纹归因", "injection": "注入大小", "cache": "缓存读写验证",
 		"tools": "工具调用检测", "web": "联网检测", "knowledge": "知识截止日期", "token_inflation": "Token 膨胀检测", "thinking": "思维链回传", "deepseek_official": "DeepSeek 原厂鉴定", "kimi_kvv": "Kimi KVV 校验",
@@ -325,7 +325,7 @@ func publicOpenAPI() map[string]any {
 		"info": map[string]any{
 			"title":       "掺水？公共检测 API",
 			"version":     "v1",
-			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果只留在内存 24 小时，不写入全站检测历史。省略 sections 或传 all 时跑全部板块，包含缓存和识图。非 claude- 模型会跳过 thinking；非 deepseek- 模型会跳过 deepseek_official；非 kimi-/moonshot- 模型会跳过 kimi_kvv。总分只按本次选中的板块重算到 100。知识截止日期与 Token 膨胀检测不进总分。",
+			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果只留在内存 24 小时，不写入全站检测历史。省略 sections 或传 all 时跑全部板块，包含缓存和识图。非 claude- 模型会跳过 thinking；非 deepseek- 模型会跳过 deepseek_official；非 kimi-/moonshot- 模型会跳过 kimi_kvv。常规检测（total.mode=channel）总分只按渠道真实度板块（含识图连通，不含推理分）重算到 100，推理与识图精读单独返回在 verdict.capability；仅选推理/识图时（total.mode=ability）按能力分合成到 100。知识截止日期与 Token 膨胀检测不进总分。",
 		},
 		"servers": []any{map[string]any{"url": "/"}},
 		"paths": map[string]any{
@@ -455,7 +455,31 @@ func publicOpenAPI() map[string]any {
 											"verdict": map[string]any{
 												"type": "object",
 												"properties": map[string]any{
-													"total":             map[string]any{"type": "object"},
+													"total": map[string]any{
+														"type": "object",
+														"properties": map[string]any{
+															"score":  map[string]any{"type": "integer"},
+															"max":    map[string]any{"type": "integer"},
+															"mode":   map[string]any{"type": "string", "enum": []string{"channel", "ability"}, "description": "channel = 渠道真实度主分（不含推理，识图仅计连通性）；ability = 仅测推理/识图的能力分"},
+															"parts":  map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+															"reason": map[string]any{"type": "string"},
+														},
+													},
+													"capability": map[string]any{
+														"type":        "object",
+														"description": "模型能力实测副卡（推理表现与 K 线精读汇总，不计入 channel 模式渠道真实度主分）",
+														"properties": map[string]any{
+															"score":           map[string]any{"type": "integer"},
+															"max":             map[string]any{"type": "integer"},
+															"iq_score":        map[string]any{"type": "integer"},
+															"iq_complete":     map[string]any{"type": "boolean"},
+															"vision_score":    map[string]any{"type": "integer"},
+															"vision_read":     map[string]any{"type": "integer"},
+															"vision_read_max": map[string]any{"type": "integer"},
+															"low_alert":       map[string]any{"type": "boolean"},
+															"note":            map[string]any{"type": "string"},
+														},
+													},
 													"fingerprint":       map[string]any{"type": "object"},
 													"injection":         map[string]any{"type": "object"},
 													"cache":             map[string]any{"type": "object"},

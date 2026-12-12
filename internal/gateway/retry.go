@@ -178,33 +178,23 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 		}
 		adapted := false
 		lowerErr := strings.ToLower(m.Err)
+		isParamErr := m.Status == 400 || m.Status == 422
 		// Correct a stream-only endpoint on the same path before considering
-		// tool compatibility. This also applies to explicitly selected protocols.
-		if (m.Status == 400 || m.Status == 422) && !q.Stream && requiresStream(m.Err) {
+		// parameter or protocol fallbacks. This also applies to explicitly selected protocols.
+		if isParamErr && !q.Stream && requiresStream(m.Err) {
 			q.Stream = true
 			adapted = true
 		}
-		// Some gateways and newer Claude models (Opus 5.5 / Sonnet 5.5 / Fable 5.1+)
-		// reject forced tool selection even though they accept the declared tool.
-		// Drop ForceTool on the current protocol BEFORE falling back to chat so
-		// /v1/messages models stay on /v1/messages.
-		forceWasSet := q.ForceTool != ""
-		if !adapted && (m.Status == 400 || m.Status == 422) && forceWasSet {
-			q.ForceTool = ""
-			adapted = true
-		}
-		if !adapted && (c.Mode == "" || c.Mode == "auto") && q.protocolOverride == "" {
-			baseProtocol := c.ProtocolFor(q.Model)
-			unsupportedPath := m.Status == 404 || m.Status == 405
-			toolCompatibility := m.Status == 400 && (len(q.Tools) > 0 || q.WebSearch)
-			if (baseProtocol == "responses" && unsupportedPath) || ((baseProtocol == "responses" || baseProtocol == "messages") && toolCompatibility) {
-				q.protocolOverride = "chat"
-				adapted = true
-			}
-		}
+		// Same-protocol parameter-specific recoveries must run before dropping
+		// ForceTool or falling back to /v1/chat/completions so models that
+		// natively support /v1/messages (or /v1/responses) tools/web_search
+		// recover on the current protocol when 400/422 explicitly rejects
+		// thinking, prompt_cache_key, or effort/output_config.
+		//
 		// 老 Claude（如 4.5 系列）不接受 adaptive thinking：先回退一次到
 		// enabled（budget_tokens=1024, max_tokens>=2048），仍被拒再丢掉 thinking。
-		if !adapted && q.Thinking != nil && (m.Status == 400 || m.Status == 422) && strings.Contains(lowerErr, "thinking") {
+		if !adapted && isParamErr && q.Thinking != nil &&
+			(strings.Contains(lowerErr, "thinking") || (q.Thinking.Type == "adaptive" && strings.Contains(lowerErr, "adaptive"))) {
 			if q.Thinking.Type == "adaptive" && !triedEnabledThinking && strings.Contains(lowerErr, "adaptive") {
 				triedEnabledThinking = true
 				q.Thinking = &ThinkingConfig{Type: "enabled", BudgetTokens: 1024}
@@ -217,21 +207,48 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 				adapted = true
 			}
 		}
-		// Drop prompt_cache_key once if an OpenAI-compatible proxy rejects unknown
-		// top-level fields on /v1/responses.
-		if !adapted && q.PromptCacheKey != "" && (m.Status == 400 || m.Status == 422) &&
-			(strings.Contains(lowerErr, "prompt_cache_key") || strings.Contains(lowerErr, "unknown") || strings.Contains(lowerErr, "unrecognized")) {
+		// Drop prompt_cache_key once if an OpenAI-compatible proxy rejects
+		// prompt_cache_key (or unknown/unrecognized non-tool/effort fields) on
+		// /v1/responses.
+		if !adapted && isParamErr && q.PromptCacheKey != "" && isPromptCacheKeyRejectionError(lowerErr) {
 			q.PromptCacheKey = ""
 			adapted = true
 		}
-		// 上游不认识 effort 字段时会回 400/422。丢掉本站默认值再试一次，
-		// 只回退一次，后续仍按普通参数错误处理。
-		// "none"/"high" fall back unconditionally; explicit "low"/"minimal" only
-		// fall back when the 400/422 error actually rejects effort/reasoning so
-		// unrelated bad-request errors never silently strip an explicit effort.
-		if !adapted && q.Effort != "" && (m.Status == 400 || m.Status == 422) &&
-			(autoEffort || q.Effort == "none" || q.Effort == "high" ||
-				((q.Effort == "low" || q.Effort == "minimal") && isEffortRejectionError(lowerErr))) {
+		// Drop Effort on the current protocol when the 400/422 explicitly
+		// rejects effort/reasoning/output_config, preserving ForceTool and
+		// keeping /v1/messages or /v1/responses models on their native path.
+		if !adapted && isParamErr && q.Effort != "" &&
+			(autoEffort || q.Effort == "none" || q.Effort == "high" || q.Effort == "low" || q.Effort == "minimal") &&
+			isEffortRejectionError(lowerErr, q.Effort) {
+			q.Effort = ""
+			effortFallback = true
+			adapted = true
+		}
+		// Some gateways and newer Claude models (Opus 5.5 / Sonnet 5.5 / Fable 5.1+)
+		// reject forced tool selection even though they accept the declared tool.
+		// Drop ForceTool on the current protocol BEFORE falling back to chat so
+		// /v1/messages models stay on /v1/messages.
+		forceWasSet := q.ForceTool != ""
+		if !adapted && isParamErr && forceWasSet {
+			q.ForceTool = ""
+			adapted = true
+		}
+		if !adapted && (c.Mode == "" || c.Mode == "auto") && q.protocolOverride == "" {
+			baseProtocol := c.ProtocolFor(q.Model)
+			unsupportedPath := m.Status == 404 || m.Status == 405
+			toolCompatibility := m.Status == 400 && (len(q.Tools) > 0 || q.WebSearch)
+			if (baseProtocol == "responses" && unsupportedPath) || ((baseProtocol == "responses" || baseProtocol == "messages") && toolCompatibility) {
+				q.protocolOverride = "chat"
+				adapted = true
+			}
+		}
+		// Generic fallback when an upstream rejects the site-default / "none" /
+		// "high" effort with a non-descriptive 400/422. Placed after ForceTool
+		// and toolCompatibility so unrelated tool rejections (e.g. "tools are
+		// not supported on messages") still fall back cleanly to chat without
+		// wasting a retry attempt.
+		if !adapted && isParamErr && q.Effort != "" &&
+			(autoEffort || q.Effort == "none" || q.Effort == "high") {
 			q.Effort = ""
 			effortFallback = true
 			adapted = true
@@ -273,13 +290,31 @@ func requiresStream(reason string) bool {
 		strings.Contains(lower, `only accepts "stream": true`) || strings.Contains(lower, "only supports streaming"))
 }
 
-func isEffortRejectionError(lower string) bool {
-	for _, kw := range []string{"effort", "reasoning", "output_config", "minimal", "not supported", "unsupported"} {
+func isPromptCacheKeyRejectionError(lower string) bool {
+	if strings.Contains(lower, "prompt_cache_key") {
+		return true
+	}
+	if strings.Contains(lower, "unknown") || strings.Contains(lower, "unrecognized") {
+		return !strings.Contains(lower, "tool") &&
+			!strings.Contains(lower, "effort") &&
+			!strings.Contains(lower, "reasoning") &&
+			!strings.Contains(lower, "output_config") &&
+			!strings.Contains(lower, "thinking")
+	}
+	return false
+}
+
+// isEffortRejectionError reports whether a 400/422 error explicitly rejects
+// effort/reasoning/output_config parameters. Generic "not supported"/
+// "unsupported" phrases are excluded so unrelated rejections (such as
+// "tools are not supported on messages") never preempt tool or chat fallback.
+func isEffortRejectionError(lower, effort string) bool {
+	for _, kw := range []string{"effort", "reasoning", "output_config"} {
 		if strings.Contains(lower, kw) {
 			return true
 		}
 	}
-	return false
+	return effort == "minimal" && strings.Contains(lower, "minimal")
 }
 
 // Upstream5xxBackoff is the first wait after a 5xx or a 429. Some gateways

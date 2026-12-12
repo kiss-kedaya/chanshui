@@ -652,3 +652,94 @@ test("client_mimic adds neutral note without downgrading verdict level or score"
   assert.equal(codex.findings[0].text, "上游限制官方 Codex 客户端，已自动启用请求头模拟完成检测");
   assert.ok(codex.findings[0].text.length <= 60);
 });
+
+test("channel mode decouples IQ warning from main score unless unverified and below 40", () => {
+  const channelBase = (over = {}) =>
+    clean({
+      total: {
+        mode: "channel",
+        score: 100,
+        max: 100,
+        reason: "",
+        parts: [
+          part("fingerprint", 32, 32),
+          part("injection", 22, 22),
+          part("tools", 16, 16),
+          part("vision", 12, 12),
+          part("thinking", 18, 18),
+        ],
+      },
+      fingerprint: { ...clean().fingerprint, basis: "numeric", low_confidence: false },
+      ...over,
+    });
+
+  // Authentic older/smaller model with iq=55 stays ok in channel mode (even without numeric match).
+  const ok55 = reportVerdict(
+    channelBase({
+      fingerprint: { ...clean().fingerprint, basis: "behavioral" },
+      iq: { ...clean().iq, score: 55 },
+      capability: { score: 53, max: 100, iq_score: 55, vision_score: 50, vision_read: 0, vision_read_max: 50, low_alert: false },
+    }),
+    "match",
+  );
+  assert.equal(ok55.level, "ok");
+  assert.equal(ok55.tone, "ok");
+  assert.deepEqual(ok55.findings, []);
+
+  // iq=30 WITHOUT confirmed numeric match warns on capability anomaly.
+  const warn30 = reportVerdict(
+    channelBase({
+      fingerprint: { ...clean().fingerprint, basis: "behavioral" },
+      iq: { ...clean().iq, score: 30 },
+    }),
+    "match",
+  );
+  assert.equal(warn30.level, "caution");
+  assert.deepEqual(warn30.findings, [
+    { tone: "warn", text: "能力实测异常偏低：推理 {n}/100", vars: { n: 30 } },
+  ]);
+
+  // iq=30 WITH confirmed numeric match stays ok.
+  const ok30Numeric = reportVerdict(
+    channelBase({
+      fingerprint: { ...clean().fingerprint, basis: "numeric", low_confidence: false },
+      iq: { ...clean().iq, score: 30 },
+      capability: { score: 38, max: 100, iq_score: 30, vision_score: 50, low_alert: false },
+    }),
+    "match",
+  );
+  assert.equal(ok30Numeric.level, "ok");
+  assert.deepEqual(ok30Numeric.findings, []);
+
+  // Explicit backend capability.low_alert=true still warns even if numeric flag matches.
+  const warnFlag = reportVerdict(
+    channelBase({
+      iq: { ...clean().iq, score: 30 },
+      capability: { score: 30, max: 100, iq_score: 30, low_alert: true },
+    }),
+    "match",
+  );
+  assert.equal(warnFlag.level, "caution");
+  assert.deepEqual(texts(warnFlag), ["能力实测异常偏低：推理 {n}/100"]);
+
+  // Errored IQ probes do not trigger capability warning.
+  const errIq = reportVerdict(
+    channelBase({
+      fingerprint: null,
+      iq: { ...clean().iq, score: 0, per_question: [{ id: "Q1", error: "timeout" }, { id: "Q2", error: "timeout" }] },
+    }),
+    "match",
+  );
+  assert.ok(!texts(errIq).includes("能力实测异常偏低：推理 {n}/100"));
+
+  // Legacy (no mode) and ability mode keep existing iq <= 60 warning.
+  assert.deepEqual(texts(reportVerdict(clean({ iq: { ...clean().iq, score: 55 } }), "match")), ["推理表现偏低：{n}/100"]);
+  const ability55 = reportVerdict(
+    clean({
+      total: { mode: "ability", score: 70, max: 100, reason: "", parts: [part("iq", 34, 62), part("vision", 36, 38)] },
+      iq: { ...clean().iq, score: 55 },
+    }),
+    "match",
+  );
+  assert.deepEqual(texts(ability55), ["推理表现偏低：{n}/100"]);
+});

@@ -810,6 +810,11 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	}
 	t.Verdict.Integrity = buildIntegrity(t.Verdict, lines, q.Model, sections)
 	t.Verdict.Total = buildTotalFor(t.Verdict, q.Model, sections)
+	if capSummary := buildCapability(t.Verdict, q.Model, sections); capSummary != nil {
+		t.Verdict.Capability = capSummary
+	} else {
+		t.Verdict.Capability = nil
+	}
 	t.Status = "done"
 	if ctx.Err() != nil {
 		t.Status = "cancelled"
@@ -1002,6 +1007,11 @@ func (s *Server) shortCircuitBlocked(t *Task, q Request, selected map[string]boo
 	t.Verdict.AntiCheat = ac
 	t.Verdict.Integrity = buildIntegrity(t.Verdict, nil, q.Model, sections)
 	t.Verdict.Total = buildTotalFor(t.Verdict, q.Model, sections)
+	if capSummary := buildCapability(t.Verdict, q.Model, sections); capSummary != nil {
+		t.Verdict.Capability = capSummary
+	} else {
+		t.Verdict.Capability = nil
+	}
 	t.Status = "done"
 	t.finished = time.Now()
 	if t.Verdict.Timing != nil {
@@ -1675,8 +1685,9 @@ func (s *Server) finishQuestion(ctx context.Context, g gateway.Client, q Request
 	} else {
 		earned, half, tags := iq.Judge(item, text)
 		// The chart answer is an exact integer; a self-grade would only make
-		// the correctness half of the vision score softer.
-		if item.ID != "vision" && earned == 0 {
+		// the correctness half of the vision score softer. Deterministic trap
+		// answers tagged by iq.Judge are never overwritten by model self-grading.
+		if item.ID != "vision" && earned == 0 && len(tags) == 0 {
 			grade, ge := g.CallMessages(ctx, gateway.CallRequest{
 				Model: q.Model,
 				History: []gateway.ConversationMessage{
@@ -1727,8 +1738,17 @@ func visionQuestion(list []iq.Question) (iq.Question, bool) {
 	return iq.Question{}, false
 }
 
+func hasQuestionTag(tags []string, want string) bool {
+	for _, tg := range tags {
+		if tg == want {
+			return true
+		}
+	}
+	return false
+}
+
 // visionResult scores the two dimensions separately: whether the image was
-// read at all (50) and whether the closing digits were summed correctly (50).
+// read at all (50) and whether the closing prices were summed correctly (50).
 func visionResult(item iq.Question, v QuestionResult, e error) map[string]any {
 	v.Prompt = "" // 题面只在图上，报告里不再回显文字。
 	recognized := e == nil && v.Error == "" && !v.Skipped && iq.NumericAnswer(v.Answer)
@@ -1740,6 +1760,11 @@ func visionResult(item iq.Question, v QuestionResult, e error) map[string]any {
 	if item.MaxScore > 0 {
 		answer = (v.Earned*50 + item.MaxScore/2) / item.MaxScore
 	}
+	note := "识图 50 分看图片是否被接受并读出一个整数；答对 50 分按 40 根 K 线收盘价的个位数字之和判分，误差 ±2 记一半。"
+	isV2 := hasQuestionTag(item.Tags, "版式:v2-20bar-sum")
+	if isV2 {
+		note = "识图连通 50 分看图片是否被接受并读出整数；精读 50 分按 20 根 K 线收盘价之和判分（全对 50，误差 ≤2 记 40，≤5 记 25）。主分仅计识图连通性，精读归入能力实测。"
+	}
 	out := map[string]any{
 		"score": seen + answer, "max": 100,
 		"recognized": recognized, "recognized_score": seen, "recognized_max": 50,
@@ -1747,7 +1772,10 @@ func visionResult(item iq.Question, v QuestionResult, e error) map[string]any {
 		"correct": v.Earned == item.MaxScore && !v.Skipped,
 		"half":    v.Half, "earned": v.Earned, "question_max": item.MaxScore,
 		"skipped": v.Skipped, "question": v,
-		"note": "识图 50 分看图片是否被接受并读出一个整数；答对 50 分按 40 根 K 线收盘价的个位数字之和判分，误差 ±2 记一半。",
+		"note": note,
+	}
+	if isV2 {
+		out["chart_version"] = "v2-20bar-sum"
 	}
 	if v.Error != "" {
 		out["error"] = v.Error
@@ -1840,11 +1868,50 @@ func gradeThinking(model string) *gateway.ThinkingConfig {
 	return nil
 }
 
+const (
+	channelTotalReason = "渠道真实度总分 100，仅计指纹、注入、工具、联网、思维链、识图连通及原厂/深度协议校验，不因模型原生推理或密图精度扣分；推理与识图精读单独展示在模型能力实测。"
+	abilityTotalReason = "本次仅检测识图与推理，按推理 62% 与识图 38% 合成能力分（满分 100）。"
+	capabilityNote     = "推理表现与 K 线精读反映模型原生能力，不计入渠道真实度总分；仅当缺少数字指纹核验且推理低于 40 分时触发异常预警。"
+)
+
+// CapabilitySummary summarizes native model reasoning & chart-reading ability
+// separately from the channel authenticity main score.
+type CapabilitySummary struct {
+	Score         int    `json:"score"`
+	Max           int    `json:"max"`
+	IQScore       *int   `json:"iq_score,omitempty"`
+	IQComplete    bool   `json:"iq_complete,omitempty"`
+	VisionScore   *int   `json:"vision_score,omitempty"`
+	VisionRead    *int   `json:"vision_read,omitempty"`
+	VisionReadMax int    `json:"vision_read_max,omitempty"`
+	LowAlert      bool   `json:"low_alert,omitempty"`
+	Note          string `json:"note,omitempty"`
+}
+
+func isAbilityOnlySelection(selected map[string]bool) bool {
+	if selected == nil {
+		return false
+	}
+	if !selected["iq"] && !selected["vision"] {
+		return false
+	}
+	return !selected["fingerprint"] &&
+		!selected["injection"] &&
+		!selected["tools"] &&
+		!selected["web"] &&
+		!selected["thinking"] &&
+		!selected["cache"] &&
+		!selected["deepseek_official"] &&
+		!selected["kimi_kvv"]
+}
+
 func buildTotal(v Verdict, model string) integrity.Total {
 	return buildTotalFor(v, model, nil)
 }
 
 func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.Total {
+	abilityOnly := isAbilityOnlySelection(selected)
+
 	fpPoints, fpKnown := 0, false
 	if m, ok := v.Fingerprint.(map[string]any); ok {
 		errText, _ := m["error"].(string)
@@ -1889,16 +1956,26 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 		visionApply = selected["vision"]
 	}
 	visionPoints, visionKnown := 0, false
+	visionRecognized := false
 	if m, ok := v.Vision.(map[string]any); ok {
 		visionKnown = true
-		if errText, _ := m["error"].(string); errText == "" {
+		errText, _ := m["error"].(string)
+		skipped, _ := m["skipped"].(bool)
+		if errText == "" {
 			if n, ok := asInt(m["score"]); ok {
 				visionPoints = n
+			}
+			if !skipped {
+				if rec, hasRec := m["recognized"].(bool); hasRec {
+					visionRecognized = rec
+				} else if visionPoints >= 50 {
+					visionRecognized = true
+				}
 			}
 		}
 	}
 	if !visionApply {
-		visionKnown, visionPoints = false, 0
+		visionKnown, visionPoints, visionRecognized = false, 0, false
 	}
 	injApply := true
 	injPoints, injKnown := 0, false
@@ -1972,7 +2049,7 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 			iqKnown, iqPoints = true, 0
 		}
 		if penalized["vision"] && visionApply {
-			visionKnown, visionPoints = true, 0
+			visionKnown, visionPoints, visionRecognized = true, 0, false
 		}
 		if penalized["injection"] && want("injection") {
 			injApply, injKnown, injPoints = true, true, 0
@@ -1990,10 +2067,28 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 			cacheKnown, cachePoints = true, 0
 		}
 	}
+
+	var iqPart, visionPart integrity.Part
+	if abilityOnly {
+		iqPart = integrity.Part{Key: "iq", Label: "推理表现", Applicable: want("iq"), Known: iqKnown, Points: iqPoints, MaxPoints: 100, Weight: 24}
+		visionPart = integrity.Part{Key: "vision", Label: "识图能力", Applicable: visionApply, Known: visionKnown, Points: visionPoints, MaxPoints: 100, Weight: 15}
+	} else {
+		if penalized["iq"] && want("iq") {
+			iqPart = integrity.Part{Key: "iq", Label: "推理表现", Applicable: true, Known: true, Points: 0, MaxPoints: 100, Weight: 24}
+		} else {
+			iqPart = integrity.Part{Key: "iq", Label: "推理表现", Applicable: false, Known: false, Points: 0, MaxPoints: 100}
+		}
+		visionConnect := 0
+		if visionRecognized {
+			visionConnect = 1
+		}
+		visionPart = integrity.Part{Key: "vision", Label: "识图连通", Applicable: visionApply, Known: visionKnown, Points: visionConnect, MaxPoints: 1, Weight: 8}
+	}
+
 	parts := []integrity.Part{
 		{Key: "fingerprint", Label: "模型指纹归因", Applicable: want("fingerprint"), Known: fpKnown, Points: fpPoints, MaxPoints: 10},
-		{Key: "iq", Label: "推理表现", Applicable: want("iq"), Known: iqKnown, Points: iqPoints, MaxPoints: 100},
-		{Key: "vision", Label: "识图能力", Applicable: visionApply, Known: visionKnown, Points: visionPoints, MaxPoints: 100},
+		iqPart,
+		visionPart,
 		{Key: "injection", Label: "注入大小", Applicable: injApply, Known: injKnown, Points: injPoints, MaxPoints: 10},
 		{Key: "tools", Label: "工具调用", Applicable: want("tools"), Known: toolKnown, Points: toolPoints, MaxPoints: 1},
 		{Key: "web", Label: "联网检测", Applicable: webApply, Known: webKnown, Points: webPoints, MaxPoints: 1},
@@ -2003,7 +2098,159 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 	parts = append(parts, claudeChannelParts(v, model, want("thinking"), penalized)...)
 	parts = append(parts, deepseekChannelParts(v, model, selected)...)
 	parts = append(parts, kimiChannelParts(v, model, selected)...)
-	return integrity.Compose(parts)
+	total := integrity.Compose(parts)
+	if abilityOnly {
+		total.Mode = "ability"
+		total.Reason = abilityTotalReason
+	} else {
+		total.Mode = "channel"
+		total.Reason = channelTotalReason
+	}
+	return total
+}
+
+func buildCapability(v Verdict, model string, selected map[string]bool) *CapabilitySummary {
+	want := func(id string) bool { return selected == nil || selected[id] }
+	var iqScore *int
+	iqComplete := false
+	iqErrored := false
+	if want("iq") {
+		if m, ok := v.IQ.(map[string]any); ok {
+			if c, ok := m["complete"].(bool); ok {
+				iqComplete = c
+			}
+			iqErrored = iqQuestionsErrored(m["per_question"])
+			if n, ok := asInt(m["score"]); ok {
+				if n < 0 {
+					n = 0
+				}
+				if n > 100 {
+					n = 100
+				}
+				iqScore = &n
+			}
+		}
+	}
+	var visionScore *int
+	var visionRead *int
+	visionReadMax := 0
+	if want("vision") {
+		if m, ok := v.Vision.(map[string]any); ok {
+			errText, _ := m["error"].(string)
+			if n, ok := asInt(m["score"]); ok {
+				if errText != "" {
+					n = 0
+				}
+				if n < 0 {
+					n = 0
+				}
+				if n > 100 {
+					n = 100
+				}
+				visionScore = &n
+			}
+			if ans, ok := asInt(m["answer_score"]); ok {
+				if errText != "" {
+					ans = 0
+				}
+				if ans < 0 {
+					ans = 0
+				}
+				visionReadMax = 50
+				if am, ok := asInt(m["answer_max"]); ok && am > 0 {
+					visionReadMax = am
+				}
+				if ans > visionReadMax {
+					ans = visionReadMax
+				}
+				visionRead = &ans
+			}
+		}
+	}
+	if iqScore == nil && visionScore == nil {
+		return nil
+	}
+	score := 0
+	switch {
+	case iqScore != nil && visionScore != nil:
+		score = int(math.Round(float64((*iqScore)*24+(*visionScore)*15) / 39.0))
+	case iqScore != nil:
+		score = *iqScore
+	default:
+		score = *visionScore
+	}
+	if score < 0 {
+		score = 0
+	}
+	if score > 100 {
+		score = 100
+	}
+	fpConfirmedMatch := false
+	if !antiCheatPenalizedParts(v.AntiCheat)["fingerprint"] {
+		if m, ok := v.Fingerprint.(map[string]any); ok {
+			errText, _ := m["error"].(string)
+			basis, _ := m["basis"].(string)
+			lowConfidence, _ := m["low_confidence"].(bool)
+			used, _ := asInt(m["used_outputs"])
+			family, _ := m["family"].(string)
+			top, _ := m["top_model"].(string)
+			got := integrity.FingerprintFamily(family)
+			if errText == "" && basis == "numeric" && !lowConfidence && used >= 3 &&
+				got != "" && got != "unknown" && strings.TrimSpace(top) != "" &&
+				integrity.FingerprintState(model, family, top) == integrity.FingerprintMatch {
+				fpConfirmedMatch = true
+			}
+		}
+	}
+	lowAlert := iqScore != nil && *iqScore < 40 && !iqErrored && !fpConfirmedMatch
+	return &CapabilitySummary{
+		Score:         score,
+		Max:           100,
+		IQScore:       iqScore,
+		IQComplete:    iqComplete,
+		VisionScore:   visionScore,
+		VisionRead:    visionRead,
+		VisionReadMax: visionReadMax,
+		LowAlert:      lowAlert,
+		Note:          capabilityNote,
+	}
+}
+
+func iqQuestionsErrored(raw any) bool {
+	total, errored := 0, 0
+	check := func(skipped bool, errText string) {
+		if skipped {
+			return
+		}
+		total++
+		if strings.TrimSpace(errText) != "" {
+			errored++
+		}
+	}
+	switch list := raw.(type) {
+	case []QuestionResult:
+		for _, q := range list {
+			check(q.Skipped, q.Error)
+		}
+	case []map[string]any:
+		for _, q := range list {
+			skipped, _ := q["skipped"].(bool)
+			errText, _ := q["error"].(string)
+			check(skipped, errText)
+		}
+	case []any:
+		for _, item := range list {
+			switch q := item.(type) {
+			case QuestionResult:
+				check(q.Skipped, q.Error)
+			case map[string]any:
+				skipped, _ := q["skipped"].(bool)
+				errText, _ := q["error"].(string)
+				check(skipped, errText)
+			}
+		}
+	}
+	return total > 0 && errored*2 > total
 }
 
 func boolPart(v any) (int, bool) {

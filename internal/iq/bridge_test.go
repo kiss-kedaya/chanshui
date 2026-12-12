@@ -31,6 +31,9 @@ func TestGenBridgeParameterized(t *testing.T) {
 		if !strings.Contains(flat, "fixed stand") {
 			t.Fatalf("Q9 decoded missing fixed stand: %q", flat)
 		}
+		if !strings.Contains(flat, "workers walk independently") || !strings.Contains(flat, "no pairing needed") {
+			t.Fatalf("Q9 decoded missing staggered-entry disambiguation: %q", flat)
+		}
 		seen[q.Answer]++
 	}
 	if len(seen) < 3 {
@@ -52,6 +55,8 @@ func TestJudgeBridge(t *testing.T) {
 		{"**10**", 12, false, ""},
 		{"17", 0, false, "忽略定向支架"},
 		{"最终答案: 17", 0, false, "忽略定向支架"},
+		{"12", 0, false, "分批结伴"},
+		{"最终答案: 12", 0, false, "分批结伴"},
 		{"13", 0, false, ""},
 		{"", 0, false, ""},
 	}
@@ -73,12 +78,25 @@ func TestJudgeBridge(t *testing.T) {
 			t.Fatalf("%q tags = %v, want %q", c.text, tags, c.tag)
 		}
 	}
-	// Verify carry-back trap adapts to randomized speed tuple.
-	q2 := GenBridge(newRand(7))
-	times, _ := bridgeTimesOf(q2)
-	trap := bridgeCarryBackAnswer(times)
-	earned, _, tags := Judge(q2, fmt.Sprintf("最终答案: %d", trap))
-	if earned != 0 || len(tags) == 0 || tags[0] != "忽略定向支架" {
-		t.Fatalf("random bridge trap %d -> (%d,%v)", trap, earned, tags)
+	// Verify both carry-back and paired-batch traps adapt to every bridgePool tuple.
+	for _, spec := range bridgePool {
+		tTuple := spec.times
+		qPool := Question{
+			ID:       "Q9",
+			Title:    "夜间过桥",
+			MaxScore: 12,
+			Answer:   fmt.Sprint(tTuple[3]),
+			Tags:     []string{fmt.Sprintf("实例:%d,%d,%d,%d", tTuple[0], tTuple[1], tTuple[2], tTuple[3])},
+		}
+		carryTrap := bridgeCarryBackAnswer(tTuple)
+		earned, half, tags := Judge(qPool, fmt.Sprintf("最终答案: %d", carryTrap))
+		if earned != 0 || half || len(tags) == 0 || tags[0] != "忽略定向支架" {
+			t.Fatalf("bridge %v carry-back trap %d -> (%d,%v,%v)", tTuple, carryTrap, earned, half, tags)
+		}
+		pairTrap := tTuple[1] + tTuple[3]
+		earned, half, tags = Judge(qPool, fmt.Sprintf("最终答案: %d", pairTrap))
+		if earned != 0 || half || len(tags) == 0 || tags[0] != "分批结伴" {
+			t.Fatalf("bridge %v pair trap %d -> (%d,%v,%v)", tTuple, pairTrap, earned, half, tags)
+		}
 	}
 }

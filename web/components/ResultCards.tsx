@@ -23,6 +23,10 @@ import { formatLocaleDate, formatLocaleNumber, useI18n } from "@/lib/i18n";
 
 type Translator = (source: string, vars?: Record<string, string | number>) => string;
 
+function isInternalTag(tag: string): boolean {
+  return /^版式[:：]/.test(tag);
+}
+
 function trTag(tag: string, tr: Translator): string {
   const m = tag.match(/^(库存|实例|种子)[:：](.+)$/);
   if (m) return tr(m[1]) + ":" + m[2];
@@ -1802,7 +1806,12 @@ export default function ResultCards({
         <div className="rc-head">
           <CardTitle title="推理表现" label="评分说明" text={trNote(q?.note, tr)} />
           <span className="rc-score">
-            <ScoreShare verdict={scored} part="iq" />
+            {scored.total?.mode === "channel" &&
+            !scored.total.parts?.some((item) => item.key === "iq" && item.applicable) ? (
+              <span className="basis-chip">{tr("能力实测")}</span>
+            ) : (
+              <ScoreShare verdict={scored} part="iq" />
+            )}
           </span>
         </div>
         {!q || (loading && q.per_question.length === 0) ? (
@@ -1893,15 +1902,19 @@ export default function ResultCards({
                             [tr("耗时")]: x.ms,
                           }}
                         />
-                        {x.tags?.length > 0 && (
-                          <div className="question-tags">
-                            {x.tags.map((tag) => (
-                              <span className="question-tag is-pill" key={tag}>
-                                {trTag(tag, tr)}
-                              </span>
-                            ))}
-                          </div>
-                        )}
+                        {(() => {
+                          const visibleTags = (x.tags ?? []).filter((tag) => !isInternalTag(tag));
+                          if (visibleTags.length === 0) return null;
+                          return (
+                            <div className="question-tags">
+                              {visibleTags.map((tag) => (
+                                <span className="question-tag is-pill" key={tag}>
+                                  {trTag(tag, tr)}
+                                </span>
+                              ))}
+                            </div>
+                          );
+                        })()}
                       </details>
                     );
                   })}
@@ -1932,7 +1945,15 @@ export default function ResultCards({
         )}
       </section>
       )}
-      {showVision && (
+      {showVision && (() => {
+        const isVisionV2 = Boolean(
+          vision &&
+            (vision.chart_version === "v2-20bar-sum" ||
+              vision.question?.tags?.includes("版式:v2-20bar-sum")),
+        );
+        const isChannelMode = scored.total?.mode === "channel";
+        const visionTags = (vision?.question?.tags ?? []).filter((tag) => !isInternalTag(tag));
+        return (
         <section className="result-card vision-card">
           <div className="rc-head">
             <CardTitle
@@ -1952,7 +1973,7 @@ export default function ResultCards({
                 <strong className={vision.recognized ? "good" : "bad"}>
                   {vision.recognized ? tr("识图成功") : tr("识图失败")}
                 </strong>
-                <span>{tr("识图")}</span>
+                <span>{isVisionV2 || isChannelMode ? tr("识图连通") : tr("识图")}</span>
                 <b className={"score-chip" + (vision.recognized_score === 0 ? " is-zero" : "")}>
                   {vision.recognized_score} / {vision.recognized_max}
                 </b>
@@ -1969,7 +1990,7 @@ export default function ResultCards({
                       ? tr("部分正确")
                       : tr("答错")}
                 </strong>
-                <span>{tr("答对")}</span>
+                <span>{isVisionV2 || isChannelMode ? tr("识图精读") : tr("答对")}</span>
                 <b className={"score-chip" + (vision.answer_score === 0 ? " is-zero" : "")}>
                   {vision.answer_score} / {vision.answer_max}
                 </b>
@@ -1978,7 +1999,7 @@ export default function ResultCards({
               {vision.question && (
                 <details className="question" open>
                   <summary>
-                    <span>{tr("K线读数")}</span>
+                    <span>{isVisionV2 ? tr("20 根 K 线收盘价之和") : tr("K线读数")}</span>
                     <b
                       className={
                         vision.correct
@@ -1998,12 +2019,22 @@ export default function ResultCards({
                   <pre>{vision.question.expected}</pre>
                   <h4>{tr("模型回答")}</h4>
                   <pre>{vision.question.answer || tr("正文为空，使用已返回思考文本判分")}</pre>
+                  {visionTags.length > 0 && (
+                    <div className="question-tags">
+                      {visionTags.map((tag) => (
+                        <span className="question-tag is-pill" key={tag}>
+                          {trTag(tag, tr)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </details>
               )}
             </>
           )}
         </section>
-      )}
+        );
+      })()}
       {(
         [
           ...(showTools ? [[tr("工具调用检测"), v.tools, "tools"] as const] : []),

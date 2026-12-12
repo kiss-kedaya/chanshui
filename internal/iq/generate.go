@@ -1074,7 +1074,7 @@ func bridgeCarryBackAnswer(t [4]int) int {
 	return s2
 }
 
-const bridgeSetup = "4 workers cross a bridge at night (constant speed, max 2 on bridge at once; light required while crossing)."
+const bridgeSetup = "4 workers cross a bridge at night (constant speed, max 2 on bridge at once; light required while crossing; workers walk independently and a waiting worker may enter the instant one finishes, no pairing needed)."
 
 // GenBridge generates Q9: the night bridge-crossing puzzle with a directional
 // torch stand and parameterized crossing speeds.

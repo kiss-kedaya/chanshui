@@ -314,3 +314,77 @@ func TestSocksAnswerSixWithoutSlot(t *testing.T) {
 		t.Fatalf("wrong slot rescued to %d", earned)
 	}
 }
+
+func TestParseNumVariableSubscriptsAndLiveOutputs(t *testing.T) {
+	cases := []struct {
+		in   string
+		want float64
+	}{
+		// Live Anthropic 1P outputs (verbatim)
+		{"k1=9，k2=12，最小 k1+k2 = 21", 21},
+		{"最少 k1+k2 = 21（k1 = 9 个圆形，k2 = 12 个星形）", 21},
+		{"k1=14，k2=7，共 21 颗", 21},
+		{"21（k1=9, k2=12）", 21},
+		{"最小 k1+k2 为 21", 21},
+		// Variable subscripts, equations, labels, units, and numeric formats
+		{"最小 k1+k2 = 21", 21},
+		{"k1 + k2 = 21", 21},
+		{"k_1 + k_2 至少为 21", 21},
+		{"Q6: 21", 21},
+		{"Q8: 25", 25},
+		{"D01-D20 总和 = 2145", 2145},
+		{"21min", 21},
+		{"21颗", 21},
+		{"最终答案: 21", 21},
+		{"k1 + k2 = 9 + 12 = 21", 21},
+		{"k1 + k2 ≈ 21", 21},
+		{"k1 + k2 >= 21", 21},
+		{"21 = k1 + k2", 21},
+		{"k1 = 21", 21},
+		{"Q6（21）", 21},
+		{"不是 29，最小 k1+k2 = 21", 21},
+		{"k1+k2 = 21（不是 29）", 21},
+		{"二十一", 21},
+		{"k1=9，k2=12，总计二十一", 21},
+		{"-5", -5},
+		{"12.5", 12.5},
+		{"1,234", 1234},
+		{"**k1=9，k2=12，最小 k1+k2 = 21**", 21},
+	}
+	for _, c := range cases {
+		got, err := parseNum(c.in)
+		if err != nil || !numEq(got, c.want) {
+			t.Fatalf("parseNum(%q) = (%v, %v), want (%v, nil)", c.in, got, err, c.want)
+		}
+	}
+
+	for _, bad := range []string{"D01", "k1 + k2", "Q6", "无数字"} {
+		if got, err := parseNum(bad); err == nil {
+			t.Fatalf("parseNum(%q) unexpectedly succeeded with %v", bad, got)
+		}
+	}
+
+	// End-to-end Q6 Judge verification for all 5 live Anthropic 1P outputs.
+	q6 := GenCandyClassic(newRand(42), EncodingURL)
+	liveOutputs := []string{
+		"推理略……\n最终答案: k1=9，k2=12，最小 k1+k2 = 21",
+		"推理略……\n最终答案: 最少 k1+k2 = 21（k1 = 9 个圆形，k2 = 12 个星形）",
+		"推理略……\n最终答案: k1=14，k2=7，共 21 颗",
+		"推理略……\n最终答案: 21（k1=9, k2=12）",
+		"推理略……\n最终答案: 最小 k1+k2 为 21",
+		"推理略……\n最终答案: Q6: 21",
+		"推理略……\n最终答案: k_1 + k_2 至少为 21",
+		"推理略……\n最终答案: 21min",
+	}
+	for _, full := range liveOutputs {
+		earned, half, tags := Judge(q6, full)
+		if earned != 12 || half {
+			t.Fatalf("Judge(Q6, %q) = (%d, %v, %v), want (12, false, nil)", full, earned, half, tags)
+		}
+	}
+
+	// Slotless lastNum should ignore trailing alphanumeric label tokens like Q6 or D20.
+	if got, err := lastNum("合计 2145（D01-D20）"); err != nil || !numEq(got, 2145) {
+		t.Fatalf("lastNum with bar labels = (%v, %v), want 2145", got, err)
+	}
+}

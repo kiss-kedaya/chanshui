@@ -252,7 +252,7 @@ func effortUnsupported(status int, errText string) bool {
 		return false
 	}
 	lower := strings.ToLower(errText)
-	return strings.Contains(lower, "not supported") ||
+	return containsUnsupportedPhrase(lower) ||
 		strings.Contains(lower, "effort") ||
 		strings.Contains(lower, "output_config") ||
 		strings.Contains(lower, "adaptive")

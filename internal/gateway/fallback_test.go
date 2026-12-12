@@ -238,3 +238,298 @@ func TestAnthropicAdaptiveThinking400FallsBackToEnabledOnLegacy45(t *testing.T) 
 		t.Fatalf("betas=%v, want [\"\" \"interleaved-thinking-2025-05-14\"]", betas)
 	}
 }
+
+func TestAutoWebSearchEffort400StaysOnMessages(t *testing.T) {
+	for _, defaultEffort := range []string{"high", "medium"} {
+		t.Run("default_"+defaultEffort, func(t *testing.T) {
+			var messages, chat int
+			var sawEffort []bool
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				switch r.URL.Path {
+				case "/v1/messages":
+					messages++
+					_, hasOC := body["output_config"]
+					sawEffort = append(sawEffort, hasOC)
+					w.Header().Set("Content-Type", "application/json")
+					if hasOC {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"This model does not support the effort parameter."}}`))
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"content": []any{
+							map[string]any{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": map[string]any{"query": "golang releases"}},
+							map[string]any{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []any{map[string]any{"type": "web_search_result", "url": "https://github.com/golang/go/releases", "title": "Go Releases"}}},
+							map[string]any{"type": "text", "text": "Latest Go release found."},
+						},
+						"stop_reason": "end_turn",
+						"usage":       map[string]int{"input_tokens": 20, "output_tokens": 10},
+					})
+				case "/v1/chat/completions":
+					chat++
+					w.WriteHeader(http.StatusNotFound)
+				default:
+					t.Fatalf("unexpected path %s", r.URL.Path)
+				}
+			}))
+			defer s.Close()
+
+			c := Client{BaseURL: s.URL, Mode: "auto", DefaultEffort: defaultEffort, RetryDelay: time.Millisecond}
+			m, err := c.CallMessages(context.Background(), CallRequest{
+				Model:     "claude-haiku-4-5-20251001",
+				Prompt:    "Use web search to find the latest Go release.",
+				WebSearch: true,
+				MaxTokens: 1024,
+			})
+			if err != nil || m.Err != "" || m.Protocol != "messages" || !m.WebSearchCompleted || len(m.SearchURLs) != 1 {
+				t.Fatalf("m=%+v err=%v", m, err)
+			}
+			if messages != 2 || chat != 0 || m.Attempts != 2 || !m.EffortFallback || m.Effort != "" {
+				t.Fatalf("messages=%d chat=%d m=%+v", messages, chat, m)
+			}
+			if len(sawEffort) != 2 || !sawEffort[0] || sawEffort[1] {
+				t.Fatalf("sawEffort=%v, want [true false]", sawEffort)
+			}
+		})
+	}
+}
+
+func TestAutoForcedToolEffort400DropsEffortFirstAndKeepsForceTool(t *testing.T) {
+	var messages, chat int
+	var sawChoice, sawEffort []bool
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch r.URL.Path {
+		case "/v1/messages":
+			messages++
+			_, hasChoice := body["tool_choice"]
+			_, hasOC := body["output_config"]
+			sawChoice = append(sawChoice, hasChoice)
+			sawEffort = append(sawEffort, hasOC)
+			w.Header().Set("Content-Type", "application/json")
+			if hasOC {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"This model does not support the effort parameter."}}`))
+				return
+			}
+			if !hasChoice {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"expected tool_choice to remain intact"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content":     []any{map[string]any{"type": "tool_use", "id": "toolu_1", "name": "audit_echo", "input": map[string]any{"nonce": "n", "sum": 42}}},
+				"stop_reason": "tool_use",
+				"usage":       map[string]int{"input_tokens": 10, "output_tokens": 5},
+			})
+		case "/v1/chat/completions":
+			chat++
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer s.Close()
+
+	c := Client{BaseURL: s.URL, Mode: "auto", DefaultEffort: "high", RetryDelay: time.Millisecond}
+	m, err := c.CallMessages(context.Background(), CallRequest{
+		Model:     "claude-haiku-4-5-20251001",
+		Tools:     []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+		ForceTool: "audit_echo",
+	})
+	if err != nil || m.Err != "" || m.Protocol != "messages" || len(m.ToolCalls) != 1 || messages != 2 || chat != 0 || !m.EffortFallback || m.Effort != "" {
+		t.Fatalf("m=%+v err=%v messages=%d chat=%d", m, err, messages, chat)
+	}
+	if len(sawChoice) != 2 || !sawChoice[0] || !sawChoice[1] || !sawEffort[0] || sawEffort[1] {
+		t.Fatalf("sawChoice=%v sawEffort=%v, want choice=[true true] effort=[true false]", sawChoice, sawEffort)
+	}
+}
+
+func TestAutoTool400WithDefaultEffortFallsBackToChatWithinBudget(t *testing.T) {
+	for _, rejectChatEffort := range []bool{false, true} {
+		name := "chat_accepts_effort"
+		if rejectChatEffort {
+			name = "chat_also_rejects_effort"
+		}
+		t.Run(name, func(t *testing.T) {
+			var messages, chat int
+			var chatChoice bool
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				switch r.URL.Path {
+				case "/v1/messages":
+					messages++
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"tools are not supported on messages"}}`))
+				case "/v1/chat/completions":
+					chat++
+					_, chatChoice = body["tool_choice"]
+					w.Header().Set("Content-Type", "application/json")
+					if rejectChatEffort && body["reasoning_effort"] != nil {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"reasoning_effort is not supported"}}`))
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"choices": []any{map[string]any{
+							"message":       map[string]any{"tool_calls": []any{map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": "audit_echo", "arguments": map[string]any{"nonce": "n", "sum": 42}}}}},
+							"finish_reason": "tool_calls",
+						}},
+					})
+				default:
+					t.Fatalf("unexpected path %s", r.URL.Path)
+				}
+			}))
+			defer s.Close()
+
+			c := Client{BaseURL: s.URL, Mode: "auto", DefaultEffort: "high", RetryDelay: time.Millisecond}
+			m, err := c.CallMessages(context.Background(), CallRequest{
+				Model:     "claude-opus-5",
+				Tools:     []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+				ForceTool: "audit_echo",
+			})
+			wantChat := 1
+			if rejectChatEffort {
+				wantChat = 2
+			}
+			if err != nil || m.Err != "" || m.Protocol != "chat" || len(m.ToolCalls) != 1 || messages != 2 || chat != wantChat || chatChoice {
+				t.Fatalf("m=%+v err=%v messages=%d chat=%d chatChoice=%v", m, err, messages, chat, chatChoice)
+			}
+		})
+	}
+}
+
+func TestAutoAdaptiveThinking400WithToolsOrWebSearchStaysOnMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		webSearch     bool
+		tools         []ToolDefinition
+		forceTool     string
+		rejectEnabled bool
+		wantAttempts  int
+		wantTypes     []string
+	}{
+		{
+			name:          "web_search_falls_back_to_enabled",
+			webSearch:     true,
+			rejectEnabled: false,
+			wantAttempts:  2,
+			wantTypes:     []string{"adaptive", "enabled"},
+		},
+		{
+			name:          "tools_falls_back_to_enabled_then_nil",
+			tools:         []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+			forceTool:     "audit_echo",
+			rejectEnabled: true,
+			wantAttempts:  3,
+			wantTypes:     []string{"adaptive", "enabled", ""},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var chat int
+			var seenTypes []string
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if r.URL.Path == "/v1/chat/completions" {
+					chat++
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				typ := ""
+				if th, ok := body["thinking"].(map[string]any); ok {
+					typ, _ = th["type"].(string)
+				}
+				seenTypes = append(seenTypes, typ)
+				w.Header().Set("Content-Type", "application/json")
+				if typ == "adaptive" {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"'claude-haiku-4-5-20251001' does not support adaptive thinking."}}`))
+					return
+				}
+				if typ == "enabled" && tc.rejectEnabled {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Thinking may not be enabled when tool_choice forces tool use."}}`))
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"content":     []any{map[string]any{"type": "text", "text": "ok"}},
+					"stop_reason": "end_turn",
+					"usage":       map[string]int{"input_tokens": 5, "output_tokens": 2},
+				})
+			}))
+			defer s.Close()
+
+			c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
+			m, err := c.CallMessages(context.Background(), CallRequest{
+				Model:     "claude-haiku-4-5-20251001",
+				MaxTokens: 256,
+				WebSearch: tc.webSearch,
+				Tools:     tc.tools,
+				ForceTool: tc.forceTool,
+				Thinking:  &ThinkingConfig{Type: "adaptive"},
+			})
+			if err != nil || m.Err != "" || m.Protocol != "messages" || chat != 0 || m.Attempts != tc.wantAttempts {
+				t.Fatalf("m=%+v err=%v chat=%d seenTypes=%v", m, err, chat, seenTypes)
+			}
+			if len(seenTypes) != len(tc.wantTypes) {
+				t.Fatalf("seenTypes=%v want %v", seenTypes, tc.wantTypes)
+			}
+			for i := range seenTypes {
+				if seenTypes[i] != tc.wantTypes[i] {
+					t.Fatalf("seenTypes=%v want %v", seenTypes, tc.wantTypes)
+				}
+			}
+		})
+	}
+}
+
+func TestAutoPromptCacheKey400WithToolsStaysOnResponses(t *testing.T) {
+	var responses, chat int
+	var sawChoice []bool
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch r.URL.Path {
+		case "/v1/responses":
+			responses++
+			_, hasChoice := body["tool_choice"]
+			sawChoice = append(sawChoice, hasChoice)
+			w.Header().Set("Content-Type", "application/json")
+			if _, hasPCK := body["prompt_cache_key"]; hasPCK {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Unknown parameter: 'prompt_cache_key'"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "completed",
+				"output": []any{map[string]any{"type": "function_call", "call_id": "call_1", "name": "audit_echo", "arguments": `{"nonce":"n","sum":42}`}},
+			})
+		case "/v1/chat/completions":
+			chat++
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer s.Close()
+
+	c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
+	m, err := c.CallMessages(context.Background(), CallRequest{
+		Model:          "gpt-5",
+		Tools:          []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+		ForceTool:      "audit_echo",
+		PromptCacheKey: "probe-key",
+	})
+	if err != nil || m.Err != "" || m.Protocol != "responses" || len(m.ToolCalls) != 1 || responses != 2 || chat != 0 {
+		t.Fatalf("m=%+v err=%v responses=%d chat=%d", m, err, responses, chat)
+	}
+	if len(sawChoice) != 2 || !sawChoice[0] || !sawChoice[1] {
+		t.Fatalf("sawChoice=%v, want [true true]", sawChoice)
+	}
+}

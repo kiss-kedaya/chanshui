@@ -123,6 +123,50 @@ func TestVisionResultDropsPromptText(t *testing.T) {
 	}
 }
 
+func TestVisionResultV2ChartVersionAndNote(t *testing.T) {
+	v2Item := iq.Question{
+		ID:       "vision",
+		MaxScore: 20,
+		Tags:     []string{"识图+算术", "随机出图", "版式:v2-20bar-sum", "种子:42"},
+	}
+	cases := []struct {
+		name      string
+		earned    int
+		half      bool
+		wantAns   int
+		wantScore int
+	}{
+		{"exact", 20, false, 50, 100},
+		{"diff_le_2", 16, true, 40, 90},
+		{"diff_le_5", 10, true, 25, 75},
+		{"diff_gt_5", 0, false, 0, 50},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := visionResult(v2Item, QuestionResult{ID: "vision", Answer: "2210", Earned: tc.earned, Half: tc.half}, nil)
+			if out["chart_version"] != "v2-20bar-sum" {
+				t.Fatalf("chart_version = %v, want v2-20bar-sum", out["chart_version"])
+			}
+			note, _ := out["note"].(string)
+			if !strings.Contains(note, "20 根 K 线收盘价之和") || !strings.Contains(note, "主分仅计识图连通性") {
+				t.Fatalf("unexpected v2 note: %q", note)
+			}
+			if out["answer_score"] != tc.wantAns || out["score"] != tc.wantScore || out["recognized"] != true {
+				t.Fatalf("unexpected scores: %+v", out)
+			}
+		})
+	}
+
+	// Legacy 40-bar question must omit chart_version and preserve the 40-bar note.
+	legacy := visionResult(iq.Question{ID: "vision", MaxScore: 20}, QuestionResult{ID: "vision", Answer: "66", Earned: 20}, nil)
+	if _, hasVersion := legacy["chart_version"]; hasVersion {
+		t.Fatalf("legacy vision must omit chart_version: %+v", legacy)
+	}
+	if note, _ := legacy["note"].(string); !strings.Contains(note, "40 根 K 线收盘价的个位数字之和") {
+		t.Fatalf("legacy note changed unexpectedly: %q", note)
+	}
+}
+
 // 截断但已有正文时照常判分；整段空白时去掉 thinking/effort 再要一次短答。
 func TestVisionTruncationFallsBackWithoutThinking(t *testing.T) {
 	var calls int32

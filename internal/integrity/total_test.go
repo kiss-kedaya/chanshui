@@ -1,6 +1,10 @@
 package integrity
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func full(key, label string, max int) Part {
 	return Part{Key: key, Label: label, Applicable: true, Known: true, Points: max, MaxPoints: max}
@@ -137,5 +141,44 @@ func TestComposeLenientChannelCostsOnlyItsOwnShare(t *testing.T) {
 	lost := strict.Coefficient - strict.Contribution
 	if lost <= 0 || r.Score != 100-lost {
 		t.Fatalf("score %d should be 100 minus the strictness shortfall %d: %+v", r.Score, lost, strict)
+	}
+}
+
+func TestComposeExplicitWeightOverrideAndMode(t *testing.T) {
+	channel := Compose([]Part{
+		full("fingerprint", "模型指纹归因", 10),
+		{Key: "vision", Label: "识图连通", Applicable: true, Known: true, Points: 1, MaxPoints: 1, Weight: 8},
+		full("injection", "注入大小", 10),
+	})
+	if channel.Score != 100 {
+		t.Fatalf("score = %d, want 100", channel.Score)
+	}
+	var vis Part
+	for _, p := range channel.Parts {
+		if p.Key == "vision" {
+			vis = p
+		}
+		if p.Key == "fingerprint" && p.Weight != 36 {
+			t.Fatalf("default weight overwritten: %+v", p)
+		}
+	}
+	// 8 / (36+8+13) = 8 / 57 = 14.03% -> coefficient 14 (vs default 15/64 = 23).
+	if vis.Weight != 8 || vis.Coefficient != 14 {
+		t.Fatalf("explicit vision weight not honored: %+v", vis)
+	}
+	rawDefault, err := json.Marshal(channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawDefault), `"mode"`) {
+		t.Fatalf("empty Mode must be omitted in JSON: %s", rawDefault)
+	}
+	channel.Mode = "channel"
+	rawMode, err := json.Marshal(channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawMode), `"mode":"channel"`) {
+		t.Fatalf("Mode missing from JSON: %s", rawMode)
 	}
 }

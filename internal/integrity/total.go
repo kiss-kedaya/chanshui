@@ -21,6 +21,7 @@ type Part struct {
 type Total struct {
 	Score  int    `json:"score"`
 	Max    int    `json:"max"`
+	Mode   string `json:"mode,omitempty"`
 	Parts  []Part `json:"parts"`
 	Reason string `json:"reason"`
 }
@@ -60,7 +61,9 @@ func Compose(parts []Part) Total {
 	index := make([]int, 0, len(out))
 	for i := range out {
 		p := &out[i]
-		p.Weight = sectionWeight[p.Key]
+		if p.Weight <= 0 {
+			p.Weight = sectionWeight[p.Key]
+		}
 		if p.MaxPoints <= 0 {
 			p.MaxPoints = 1
 		}

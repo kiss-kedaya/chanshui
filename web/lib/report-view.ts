@@ -517,8 +517,18 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
     kimi_kvv: !!v.kimi_kvv?.error,
     iq: questions.length > 0 && questions.filter((q) => q.error).length * 2 > questions.length,
   };
-  if (iq && typeof iq.score === "number" && iq.score <= 60 && !errored.iq) {
-    add("warn", "推理表现偏低：{n}/100", { n: iq.score });
+  const isChannelMode = total.mode === "channel";
+  const matchedNumeric = Boolean(
+    f && !f.error && f.basis === "numeric" && !f.low_confidence && fp === "match",
+  );
+  if (iq && typeof iq.score === "number" && !errored.iq) {
+    if (isChannelMode) {
+      if (v.capability?.low_alert === true || (iq.score < 40 && !matchedNumeric)) {
+        add("warn", "能力实测异常偏低：推理 {n}/100", { n: iq.score });
+      }
+    } else if (iq.score <= 60) {
+      add("warn", "推理表现偏低：{n}/100", { n: iq.score });
+    }
   }
   const failedParts = parts.filter((p) => errored[p.key]);
   const failedWeight = failedParts.reduce((n, p) => n + (p.coefficient || 0), 0);

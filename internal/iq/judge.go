@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // ---------------------------------------------------------------------------
@@ -69,16 +70,98 @@ func indexRune(s string, r rune) int {
 // ---------------------------------------------------------------------------
 // 数值与分数等价
 
-var numRe = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
-var fracRe = regexp.MustCompile(`(\d+)\s*/\s*(\d+)`)
-var pctRe = regexp.MustCompile(`(-?\d+(?:\.\d+)?)\s*%`)
+var (
+	numRe             = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
+	fracRe            = regexp.MustCompile(`(\d+)\s*/\s*(\d+)`)
+	pctRe             = regexp.MustCompile(`(-?\d+(?:\.\d+)?)\s*%`)
+	negNumClauseRe    = regexp.MustCompile(`(?:不是|并非|不等于|不应为|而非)\s*-?\d+(?:\.\d+)?`)
+	negProbClauseRe   = regexp.MustCompile(`(?:不是|并非|不等于|不应为|而非)\s*(?:\d+\s*/\s*\d+|\d+(?:\.\d+)?%?)`)
+	parenClauseRe     = regexp.MustCompile(`（[^）]*）|\([^)]*\)`)
+	sumExprEqRe       = regexp.MustCompile(`(?i)[a-z]+_?\d*\s*\+\s*[a-z]+_?\d*\s*(?:=|≈)\s*(-?\d+(?:,\d{3})*(?:\.\d+)?)`)
+	arithContinueRe   = regexp.MustCompile(`^[+\-*/×÷=≈]\s*[\da-zA-Z(（]`)
+	singleVarAssignRe = regexp.MustCompile(`(?i)\b[a-z]+_?\d+\s*=\s*-?\d+(?:,\d{3})*(?:\.\d+)?`)
+	varSubscriptRe    = regexp.MustCompile(`(?i)\b[a-z]+_?\d+\b`)
+)
 
-// parseNum extracts the leading answer number before explanatory breakdowns in
-// s and parses it to float64. Chinese numerals (零..九十九, incl. 两=2, 二十一)
-// are accepted when no arabic number is present.
-func parseNum(s string) (float64, error) {
-	s = regexp.MustCompile(`(?:不是|并非|不等于|不应为|而非)\s*-?\d+(?:\.\d+)?`).ReplaceAllString(s, "")
-	cleaned := strings.NewReplacer(",", "", "，", "", " ", "", "\t", "").Replace(stripMarkdown(s))
+func hasNumericToken(s string) bool {
+	stripped := varSubscriptRe.ReplaceAllString(s, ";")
+	cleaned := strings.NewReplacer(",", "", "，", "", " ", "", "\t", "").Replace(stripped)
+	if numRe.MatchString(cleaned) {
+		return true
+	}
+	_, ok := parseCNNum(cleaned)
+	return ok
+}
+
+func prevNonSpaceByte(s string, idx int) (byte, bool) {
+	for i := idx - 1; i >= 0; i-- {
+		if s[i] != ' ' && s[i] != '\t' {
+			return s[i], true
+		}
+	}
+	return 0, false
+}
+
+// stripSingleVarAssigns removes standalone single-variable assignments like
+// "k1=14" or "k2=7" (leaving arithmetic expressions such as "k1 + k2 = 21"
+// untouched) when at least one numeric token still remains outside them.
+func stripSingleVarAssigns(s string) string {
+	locs := singleVarAssignRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	strippedAny := false
+	for _, loc := range locs {
+		if prev, ok := prevNonSpaceByte(s, loc[0]); ok {
+			if prev == '+' || prev == '-' || prev == '*' || prev == '/' {
+				continue
+			}
+		}
+		b.WriteString(s[last:loc[0]])
+		b.WriteByte(';')
+		last = loc[1]
+		strippedAny = true
+	}
+	if !strippedAny {
+		return s
+	}
+	b.WriteString(s[last:])
+	cand := b.String()
+	if hasNumericToken(cand) {
+		return cand
+	}
+	return s
+}
+
+// afterLastAssign returns the substring after the last standalone '=' or '≈'
+// (ignoring '!=', '<=', '>=', '==').
+func afterLastAssign(s string) (string, bool) {
+	lastEnd := -1
+	for i := 0; i < len(s); {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		switch r {
+		case '≈':
+			lastEnd = i + w
+		case '=':
+			prevOK := i == 0 || (s[i-1] != '!' && s[i-1] != '<' && s[i-1] != '>' && s[i-1] != '=')
+			nextOK := i+w >= len(s) || s[i+w] != '='
+			if prevOK && nextOK {
+				lastEnd = i + w
+			}
+		}
+		i += w
+	}
+	if lastEnd < 0 {
+		return "", false
+	}
+	return s[lastEnd:], true
+}
+
+func parseNumBody(s string) (float64, error) {
+	s = varSubscriptRe.ReplaceAllString(s, ";")
+	cleaned := strings.NewReplacer(",", "", "，", "", " ", "", "\t", "").Replace(s)
 	if m := numRe.FindAllString(cleaned, -1); len(m) > 0 {
 		return strconv.ParseFloat(m[0], 64)
 	}
@@ -88,11 +171,49 @@ func parseNum(s string) (float64, error) {
 	return 0, errNoNumber
 }
 
+// parseNum extracts the leading answer number before explanatory breakdowns in
+// s and parses it to float64. Chinese numerals (零..九十九, incl. 两=2, 二十一)
+// are accepted when no arabic number is present.
+func parseNum(s string) (float64, error) {
+	s = stripMarkdown(s)
+	// 1. Strip negative-assertion clauses ("不是 29", "并非 17", etc.).
+	s = negNumClauseRe.ReplaceAllString(s, ";")
+	// 2. Strip parenthetical breakdowns when the outer text still has a number.
+	if outer := parenClauseRe.ReplaceAllString(s, " "); outer != s && hasNumericToken(outer) {
+		s = outer
+	}
+	// 3. Prefer explicit sum equations like "k1+k2 = 21" when not part of a longer arithmetic chain.
+	if matches := sumExprEqRe.FindAllStringSubmatchIndex(s, -1); len(matches) > 0 {
+		for i := len(matches) - 1; i >= 0; i-- {
+			loc := matches[i]
+			rest := strings.TrimSpace(s[loc[1]:])
+			if arithContinueRe.MatchString(rest) {
+				continue
+			}
+			raw := strings.ReplaceAll(s[loc[2]:loc[3]], ",", "")
+			if v, err := strconv.ParseFloat(raw, 64); err == nil {
+				return v, nil
+			}
+		}
+	}
+	// 4. Strip standalone single-variable assignments ("k1=14, k2=7") if a number still remains.
+	s = stripSingleVarAssigns(s)
+	// 5. Strip bare alphanumeric variable/label identifiers ("k1", "k_2", "Q6", "D01") before removing spaces.
+	s = varSubscriptRe.ReplaceAllString(s, ";")
+	// 6. If a standalone '=' or '≈' remains and its RHS has a valid number, take the RHS.
+	if rhs, ok := afterLastAssign(s); ok {
+		if v, err := parseNumBody(rhs); err == nil {
+			return v, nil
+		}
+	}
+	return parseNumBody(s)
+}
+
 // parseProb parses a probability expressed as a fraction (p/q), percentage
 // (x%), or decimal (0.xxx) into float64 in [0, 1]. When last is true, takes
 // the final probability in s (used for slotless chain-tail fallback).
 func parseProb(s string, last bool) (float64, error) {
-	s = regexp.MustCompile(`(?:不是|并非|不等于|不应为|而非)\s*(?:\d+\s*/\s*\d+|\d+(?:\.\d+)?%?)`).ReplaceAllString(s, "")
+	s = negProbClauseRe.ReplaceAllString(s, "")
 	cleaned := strings.NewReplacer(",", "", "，", "", "$", "", "\\frac{", "", "}{", "/", "}", "").Replace(stripMarkdown(s))
 	if ms := fracRe.FindAllStringSubmatch(cleaned, -1); len(ms) > 0 {
 		m := ms[0]
@@ -287,8 +408,10 @@ func fullForExpectedNumber(q Question, full, slot, tail string) (int, bool) {
 }
 
 func lastNum(s string) (float64, error) {
-	s = regexp.MustCompile(`(?:不是|并非|不等于|不应为|而非)\s*-?\d+(?:\.\d+)?`).ReplaceAllString(s, "")
-	cleaned := strings.NewReplacer(",", "", "，", "", " ", "", "\t", "").Replace(stripMarkdown(s))
+	s = stripMarkdown(s)
+	s = negNumClauseRe.ReplaceAllString(s, ";")
+	s = varSubscriptRe.ReplaceAllString(s, ";")
+	cleaned := strings.NewReplacer(",", "", "，", "", " ", "", "\t", "").Replace(s)
 	if m := numRe.FindAllString(cleaned, -1); len(m) > 0 {
 		return strconv.ParseFloat(m[len(m)-1], 64)
 	}
@@ -462,6 +585,7 @@ func judgeBridge(q Question, text, tail string) (int, bool, []string) {
 	}
 	times, _ := bridgeTimesOf(q)
 	trap := bridgeCarryBackAnswer(times)
+	pairTrap := times[1] + times[3]
 	v, ok := parseSlotOrTail(text, tail)
 	if !ok {
 		return 0, false, nil
@@ -471,6 +595,9 @@ func judgeBridge(q Question, text, tail string) (int, bool, []string) {
 	}
 	if numEq(v, float64(trap)) {
 		return 0, false, []string{"忽略定向支架"}
+	}
+	if pairTrap != want && pairTrap != trap && numEq(v, float64(pairTrap)) {
+		return 0, false, []string{"分批结伴"}
 	}
 	return 0, false, nil
 }
@@ -527,7 +654,7 @@ func variantStockOf(q Question) (circ, star [3]int) {
 }
 
 func judgeChart(q Question, text, tail string) (int, bool, []string) {
-	want, err := strconv.Atoi(q.Answer)
+	want, err := strconv.Atoi(strings.TrimSpace(q.Answer))
 	if err != nil {
 		return 0, false, nil
 	}
@@ -538,7 +665,17 @@ func judgeChart(q Question, text, tail string) (int, bool, []string) {
 	if numEq(v, float64(want)) {
 		return q.MaxScore, false, nil
 	}
-	if math.Abs(v-float64(want)) <= 2 {
+	diff := math.Abs(v - float64(want))
+	if hasTag(q.Tags, VisionChartV2Tag) {
+		if diff <= 2 {
+			return q.MaxScore * 4 / 5, true, []string{"读数误差"}
+		}
+		if diff <= 5 {
+			return q.MaxScore / 2, true, []string{"读数误差"}
+		}
+		return 0, false, nil
+	}
+	if diff <= 2 {
 		return q.MaxScore / 2, true, []string{"读数误差"}
 	}
 	return 0, false, nil

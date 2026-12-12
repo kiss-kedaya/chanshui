@@ -992,3 +992,94 @@ func TestClaudeCodeMimicCompensationAndClientGateGuards(t *testing.T) {
 		t.Fatalf("client-gate 200 reply must skip hiUsage: %+v", gateHi)
 	}
 }
+
+func TestOfficialAnthropicDoesNotSupportPhrasings(t *testing.T) {
+	// 1. Exact official Anthropic 1P compact 400 on Claude Haiku 4.5 -> Skipped (not Fail).
+	compactHaiku := &fakeCaller{result: Result{
+		Status: 400,
+		Err:    "'claude-haiku-4-5-20251001' does not support the 'compact_20260112' context management strategy.",
+	}}
+	cChk := compact(context.Background(), compactHaiku, "claude-haiku-4-5-20251001", 30)
+	if !cChk.Skipped || cChk.Pass {
+		t.Fatalf("official Haiku 4.5 compact 400 should skip, got %+v", cChk)
+	}
+
+	// Guard against over-broadening: schema/beta rejection on compact must still FAIL.
+	for _, errMsg := range []string{
+		"Unexpected value(s) 'compact-2026-01-12' for the 'anthropic-beta' header",
+		"context_management: Extra inputs are not permitted",
+	} {
+		bad := compact(context.Background(), &fakeCaller{result: Result{Status: 400, Err: errMsg}}, "claude-opus-5-5", 30)
+		if bad.Skipped || bad.Pass {
+			t.Fatalf("compact error %q must fail (not skip), got %+v", errMsg, bad)
+		}
+	}
+
+	// 2. Official Anthropic active-voice adaptive thinking 400 -> binding skips cleanly.
+	bindingAdaptive := &fakeCaller{result: Result{
+		Status: 400,
+		Err:    "'claude-haiku-4-5-20251001' does not support adaptive thinking.",
+	}}
+	bChk := binding(context.Background(), bindingAdaptive, "claude-haiku-4-5-20251001", Options{Signature: "sig"}, 10)
+	if !bChk.Skipped || bChk.Pass {
+		t.Fatalf("official active-voice adaptive 400 should skip binding, got %+v", bChk)
+	}
+
+	// 2b. binding() when Anthropic validates output_config.effort before thinking.type=adaptive:
+	// drops output_config, retries once, hits adaptive unsupported, and skips cleanly.
+	bindingCalls := 0
+	bindingEffortFirst := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		bindingCalls++
+		if _, hasOC := body["output_config"]; hasOC {
+			return Result{Status: 400, Err: "This model does not support the effort parameter."}, nil
+		}
+		return Result{Status: 400, Err: "'claude-haiku-4-5-20251001' does not support adaptive thinking."}, nil
+	})
+	bChk2 := binding(context.Background(), bindingEffortFirst, "claude-haiku-4-5-20251001", Options{Signature: "sig"}, 10)
+	if bindingCalls != 2 || !bChk2.Skipped || bChk2.Pass {
+		t.Fatalf("binding effort-then-adaptive should retry once and skip: calls=%d chk=%+v", bindingCalls, bChk2)
+	}
+
+	// 3. thinkingTextBinding must NOT false-pass on "'claude-haiku-4-5-20251001' does not support adaptive thinking.";
+	// it must fall back to thinking.type=enabled and test real binding enforcement.
+	ttbCalls := 0
+	ttbCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		ttbCalls++
+		if th, ok := body["thinking"].(map[string]any); ok && th["type"] == "adaptive" {
+			return Result{Status: 400, Err: "'claude-haiku-4-5-20251001' does not support adaptive thinking."}, nil
+		}
+		return Result{Status: 200, Answer: "OK"}, nil
+	})
+	ttbChk := thinkingTextBinding(context.Background(), ttbCaller, "claude-haiku-4-5-20251001", Options{Signature: "pool-sig", ThinkingText: "orig"}, 10)
+	if ttbCalls != 2 || ttbChk.Pass || ttbChk.Skipped {
+		t.Fatalf("thinkingTextBinding must fall back on active-voice adaptive 400 and catch 200 relay: calls=%d chk=%+v", ttbCalls, ttbChk)
+	}
+
+	// 4. effortScaling skips on both exact Haiku 4.5 effort error and generic "does not support" 400.
+	for _, errMsg := range []string{
+		"This model does not support the effort parameter.",
+		"This model does not support this feature.",
+	} {
+		eChk := effortScaling(context.Background(), &fakeCaller{result: Result{Status: 400, Err: errMsg}}, "claude-haiku-4-5-20251001", 10)
+		if !eChk.Skipped || eChk.Pass {
+			t.Fatalf("effortScaling error %q should skip, got %+v", errMsg, eChk)
+		}
+	}
+
+	// 5. structuredOutput drops effort on official Haiku 4.5 400 and passes via output_config.format.
+	soCalls := 0
+	soCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		soCalls++
+		if oc, ok := body["output_config"].(map[string]any); ok {
+			if _, hasEffort := oc["effort"]; hasEffort {
+				return Result{Status: 400, Err: "This model does not support the effort parameter."}, nil
+			}
+			return Result{Status: 200, Answer: `{"status":"ok","sum":42}`}, nil
+		}
+		return Result{Status: 400, Err: "unexpected"}, nil
+	})
+	soChk := structuredOutput(context.Background(), soCaller, "claude-haiku-4-5-20251001", 10)
+	if !soChk.Pass || soChk.Skipped || soCalls != 2 {
+		t.Fatalf("structuredOutput Haiku 4.5 effort fallback failed: calls=%d chk=%+v", soCalls, soChk)
+	}
+}

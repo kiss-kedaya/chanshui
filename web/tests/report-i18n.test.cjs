@@ -413,3 +413,173 @@ test("v2 token inflation, GPT cache threshold, and client mimic strings translat
     }
   }
 });
+
+test("v11 dual-score channel authenticity, capability sub-card, and v2 20-bar vision strings translate cleanly across all 6 locales", () => {
+  const { translate } = appRequire("@/lib/i18n");
+  const keys = [
+    ["渠道真实度"],
+    ["渠道真实度说明"],
+    ["渠道真实度总分 100，仅计指纹、注入、工具、联网、思维链、识图连通及原厂/深度协议校验，不因模型原生推理或密图精度扣分；推理与识图精读单独展示在模型能力实测。"],
+    ["本次仅检测识图与推理，按推理 62% 与识图 38% 合成能力分（满分 100）。"],
+    ["模型能力实测"],
+    ["模型能力实测说明"],
+    ["不计入渠道总分"],
+    ["推理表现与 K 线精读反映模型原生能力，不计入渠道真实度总分；仅当缺少数字指纹核验且推理低于 40 分时触发异常预警。"],
+    ["能力实测"],
+    ["能力实测异常偏低：推理 {n}/100", { n: 30 }],
+    ["识图连通"],
+    ["识图精读"],
+    ["20 根 K 线收盘价之和"],
+    ["识图连通 50 分看图片是否被接受并读出整数；精读 50 分按 20 根 K 线收盘价之和判分（全对 50，误差 ≤2 记 40，≤5 记 25）。主分仅计识图连通性，精读归入能力实测。"],
+    ["分批结伴"],
+  ];
+
+  for (const lang of ["zh", "en", "zh-Hant", "ja", "ko", "ru"]) {
+    const lowAlertText = translate(lang, "能力实测异常偏低：推理 {n}/100", { n: 30 });
+    assert.ok(
+      lowAlertText.length <= 60,
+      `Finding lead too long in ${lang} (${lowAlertText.length} chars): "${lowAlertText}"`,
+    );
+  }
+
+  for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
+    for (const [key, vars] of keys) {
+      const out = translate(lang, key, vars);
+      assert.ok(out && (lang === "zh-Hant" || out !== key), `Missing ${lang} translation for "${key}"`);
+      if (lang === "en" || lang === "ru") {
+        assert.doesNotMatch(out, /[\u4e00-\u9fff]/, `Leaked CJK in ${lang} for "${key}": ${out}`);
+      }
+    }
+  }
+
+  // Render full channel-mode ResultCards + ScoreHero in en and ru to verify zero CJK leaks and filtered internal tags.
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const vm = require("node:vm");
+  const ts = require("typescript");
+  const i18n = appRequire("@/lib/i18n");
+  const load = (rel, lang, extra = {}) => {
+    const file = path.join(__dirname, "..", rel);
+    const compiled = ts.transpileModule(fs.readFileSync(file, "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText;
+    const mod = { exports: {} };
+    const scope = {
+      exports: mod.exports,
+      module: mod,
+      require: (name) =>
+        name === "@/lib/i18n"
+          ? {
+              ...i18n,
+              useI18n: () => ({
+                lang,
+                follow: false,
+                locale: i18n.intlLocale(lang),
+                t: (src, vars) => i18n.translate(lang, src, vars),
+                setLang: () => {},
+              }),
+            }
+          : extra[name] || appRequire(name, path.dirname(file)),
+    };
+    vm.runInNewContext(compiled, scope, { filename: file });
+    return mod.exports;
+  };
+
+  for (const lang of ["en", "ru"]) {
+    const Hint = load("components/Hint.tsx", lang);
+    const ScoreHero = load("components/ScoreHero.tsx", lang, { "@/components/Hint": Hint });
+    const ResultCards = load("components/ResultCards.tsx", lang, {
+      "@/components/Hint": Hint,
+      "@/components/ScoreHero": ScoreHero,
+    }).default;
+    const html = renderToStaticMarkup(
+      React.createElement(ResultCards, {
+        model: "claude-haiku-4-5",
+        verdict: {
+          total: {
+            mode: "channel",
+            score: 100,
+            max: 100,
+            reason: "渠道真实度总分 100，仅计指纹、注入、工具、联网、思维链、识图连通及原厂/深度协议校验，不因模型原生推理或密图精度扣分；推理与识图精读单独展示在模型能力实测。",
+            parts: [
+              { key: "fingerprint", label: "模型指纹", applicable: true, known: true, points: 1, max_points: 1, weight: 32, coefficient: 32, contribution: 32 },
+              { key: "vision", label: "识图连通", applicable: true, known: true, points: 1, max_points: 1, weight: 12, coefficient: 12, contribution: 12 },
+              { key: "iq", label: "推理表现", applicable: false, known: false, points: 0, max_points: 100, weight: 0, coefficient: 0, contribution: 0 },
+            ],
+          },
+          capability: {
+            score: 53,
+            max: 100,
+            iq_score: 55,
+            vision_score: 50,
+            vision_read: 25,
+            vision_read_max: 50,
+            low_alert: false,
+            note: "推理表现与 K 线精读反映模型原生能力，不计入渠道真实度总分；仅当缺少数字指纹核验且推理低于 40 分时触发异常预警。",
+          },
+          fingerprint: { basis: "numeric", family: "claude", family_name: "Claude", family_prob: 1, top_model: "claude-haiku-4-5", top_prob: 1, results: [], used_outputs: 3, low_confidence: false, note: "", evidence: [] },
+          injection: null,
+          hidden: null,
+          thinking: null,
+          iq: {
+            score: 55,
+            max: 100,
+            paper_max: 100,
+            complete: true,
+            note: "",
+            per_question: [
+              {
+                id: "Q9",
+                title: "夜间过桥",
+                max: 12,
+                earned: 0,
+                half: false,
+                tags: ["分批结伴", "版式:v2-20bar-sum"],
+                prompt: "p",
+                expected: "10",
+                answer: "15",
+                thinking_text: "",
+                signature: "",
+                ms: 400,
+                metrics: { Status: 200, Ms: 400, Err: "", Answer: "15", ThinkingText: "", Signature: "", InputTokens: 50, OutputTokens: 10, ThinkingTokens: 0, CacheCreation5m: 0, CacheCreation1h: 0, CacheRead: 0, StopReason: "end_turn" },
+              },
+            ],
+          },
+          vision: {
+            score: 75,
+            max: 100,
+            recognized: true,
+            recognized_score: 50,
+            recognized_max: 50,
+            answer_score: 25,
+            answer_max: 50,
+            correct: false,
+            half: true,
+            earned: 10,
+            question_max: 20,
+            chart_version: "v2-20bar-sum",
+            note: "识图连通 50 分看图片是否被接受并读出整数；精读 50 分按 20 根 K 线收盘价之和判分（全对 50，误差 ≤2 记 40，≤5 记 25）。主分仅计识图连通性，精读归入能力实测。",
+            question: {
+              id: "vision",
+              title: "K线读数",
+              max: 20,
+              earned: 10,
+              half: true,
+              tags: ["识图+算术", "随机出图", "版式:v2-20bar-sum", "种子:99", "读数误差"],
+              prompt: "",
+              expected: "2100",
+              answer: "2104",
+              thinking_text: "",
+              signature: "",
+              ms: 800,
+              metrics: { Status: 200, Ms: 800, Err: "", Answer: "2104", ThinkingText: "", Signature: "", InputTokens: 200, OutputTokens: 15, ThinkingTokens: 0, CacheCreation5m: 0, CacheCreation1h: 0, CacheRead: 0, StopReason: "end_turn" },
+            },
+          },
+        },
+      }),
+    );
+    assert.ok(!html.includes("v2-20bar-sum"), `Internal tag leaked in ${lang}`);
+    const visible = html.replace(/<pre>[\s\S]*?<\/pre>/g, "");
+    assert.doesNotMatch(visible, /[\u4e00-\u9fff]/, `Leaked CJK in rendered channel report (${lang})`);
+  }
+});

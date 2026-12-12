@@ -82,7 +82,7 @@ func TestPublicAuditSectionsRateAndHistory(t *testing.T) {
 	spec := httptest.NewRequest(http.MethodGet, "/api/v1/openapi.json", nil)
 	sw := httptest.NewRecorder()
 	s.Handler().ServeHTTP(sw, spec)
-	if sw.Code != 200 || !strings.Contains(sw.Body.String(), `"openapi":"3.1.0"`) || !strings.Contains(sw.Body.String(), "/api/v1/audits/{id}") {
+	if sw.Code != 200 || !strings.Contains(sw.Body.String(), `"openapi":"3.1.0"`) || !strings.Contains(sw.Body.String(), "/api/v1/audits/{id}") || !strings.Contains(sw.Body.String(), `"capability"`) || !strings.Contains(sw.Body.String(), `"mode"`) {
 		t.Fatalf("openapi %d %s", sw.Code, sw.Body.String())
 	}
 	second := postPublic(s, body, "203.0.113.10:4321")
@@ -135,8 +135,8 @@ func TestPublicAuditSectionsRateAndHistory(t *testing.T) {
 
 func TestBuildTotalSelectedSectionOnly(t *testing.T) {
 	total := buildTotalFor(Verdict{Injection: map[string]any{"score": 10}}, "claude-opus-4-6", map[string]bool{"injection": true})
-	if total.Score != 100 {
-		t.Fatalf("selected injection score %d %+v", total.Score, total.Parts)
+	if total.Score != 100 || total.Mode != "channel" {
+		t.Fatalf("selected injection score %d mode %q %+v", total.Score, total.Mode, total.Parts)
 	}
 	for _, part := range total.Parts {
 		if part.Key != "injection" && part.Applicable {

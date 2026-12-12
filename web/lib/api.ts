@@ -127,10 +127,22 @@ export interface TotalPart {
   contribution: number;
 }
 export interface TotalVerdict {
+  mode?: "channel" | "ability" | string;
   score: number;
   max: number;
   reason: string;
   parts: TotalPart[];
+}
+export interface CapabilitySummary {
+  score: number;
+  max: number;
+  iq_score?: number;
+  iq_complete?: boolean;
+  vision_score?: number;
+  vision_read?: number;
+  vision_read_max?: number;
+  low_alert?: boolean;
+  note?: string;
 }
 export interface VisionVerdict {
   score: number | null;
@@ -145,6 +157,7 @@ export interface VisionVerdict {
   earned?: number;
   question_max?: number;
   skipped?: boolean;
+  chart_version?: string;
   question?: Question;
   note?: string;
   error?: string;
@@ -333,6 +346,7 @@ export interface DetectVerdict {
   integrity?: IntegrityVerdict | null;
   anticheat?: AntiCheatVerdict | null;
   total?: TotalVerdict | null;
+  capability?: CapabilitySummary | null;
   cache?: {
     samples?: CacheSample[];
     transitions?: {

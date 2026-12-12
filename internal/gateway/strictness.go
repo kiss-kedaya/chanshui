@@ -494,7 +494,7 @@ func (c *Client) randomThinkingSig(ctx context.Context, model string, timeoutSec
 		check.Skipped = true
 		check.Detail = strictSkipDetail(p.status)
 	case p.status == 400:
-		if !strings.Contains(lower, "signature") && strings.Contains(lower, "thinking") && strings.Contains(lower, "not supported") {
+		if !strings.Contains(lower, "signature") && strings.Contains(lower, "thinking") && containsUnsupportedPhrase(lower) {
 			check.Skipped = true
 			check.Detail = "该型号不支持 thinking，跳过"
 			return strictOutcome{check: check, errBody: p.body}
@@ -862,6 +862,13 @@ func (c *Client) strictPostPath(ctx context.Context, path string, body map[strin
 	}
 	c.recordUsage(uIn, uOut, uCR, uCW)
 	return out, nil
+}
+
+func containsUnsupportedPhrase(lower string) bool {
+	return strings.Contains(lower, "not supported") ||
+		strings.Contains(lower, "does not support") ||
+		strings.Contains(lower, "doesn't support") ||
+		strings.Contains(lower, "unsupported")
 }
 
 func containsKey(keys []string, want string) bool {

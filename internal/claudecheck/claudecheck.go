@@ -174,6 +174,15 @@ func binding(ctx context.Context, c Caller, model string, opts Options, timeoutS
 		check.Detail = err.Error()
 		return check
 	}
+	if res.Status == 400 && !isAdaptiveThinkingUnsupported(res.Err) {
+		lower := strings.ToLower(res.Err)
+		if strings.Contains(lower, "effort") || strings.Contains(lower, "output_config") {
+			delete(body, "output_config")
+			if res2, err2 := c.PostMessagesRaw(ctx, body, bindingBeta, timeoutSeconds); err2 == nil {
+				res = res2
+			}
+		}
+	}
 	check.Status = res.Status
 	switch {
 	case res.Status != 200 && unstable(res.Status):
@@ -230,15 +239,20 @@ func runsThinkingPrefixCheck(model string) bool {
 	return false
 }
 
+func containsUnsupportedPhrase(lower string) bool {
+	return strings.Contains(lower, "not supported") ||
+		strings.Contains(lower, "does not support") ||
+		strings.Contains(lower, "doesn't support") ||
+		strings.Contains(lower, "unsupported")
+}
+
 func isAdaptiveThinkingUnsupported(errText string) bool {
 	lower := strings.ToLower(errText)
-	return strings.Contains(lower, "adaptive thinking is not supported") ||
-		(strings.Contains(lower, "adaptive") && (strings.Contains(lower, "not supported") || strings.Contains(lower, "unsupported")))
+	return strings.Contains(lower, "adaptive") && containsUnsupportedPhrase(lower)
 }
 
 func isCompactUnsupported(errText string) bool {
-	lower := strings.ToLower(errText)
-	return strings.Contains(lower, "not supported") || strings.Contains(lower, "unsupported")
+	return containsUnsupportedPhrase(strings.ToLower(errText))
 }
 
 func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
