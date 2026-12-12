@@ -51,7 +51,7 @@ const (
 
 var BackoffDelay = 2 * time.Second
 var retryDelay = time.Millisecond
-var gptWarmDelay = 350 * time.Millisecond
+var gptWarmDelay = 1200 * time.Millisecond
 
 func InjectionScore(n int) int {
 	switch {
@@ -246,16 +246,17 @@ func measureGPTThreshold(ctx context.Context, gw gateway.Client, model string, s
 		}
 		points = append(points, pt)
 	}
-	probe := func(reps int, warm bool, nonce string) (Point, bool, error) {
+	probeWithTag := func(reps int, warm bool, nonce, warmPrompt string) (Point, bool, error) {
 		text := gptProbeText(nonce, reps)
 		prompt := "Reply OK-1"
 		if warm {
-			prompt = "Reply OK-2"
+			prompt = warmPrompt
 		}
 		m, err := gw.CallMessages(ctx, gateway.CallRequest{
 			Model:                 model,
 			Prompt:                prompt,
 			MaxTokens:             16,
+			Stream:                true,
 			Effort:                effort,
 			SuppressDefaultEffort: true,
 			PromptCacheKey:        promptCacheKey,
@@ -286,6 +287,9 @@ func measureGPTThreshold(ctx context.Context, gw gateway.Client, model string, s
 		}
 		triggered := write > 0 || m.CacheRead > 0
 		return pt, triggered, nil
+	}
+	probe := func(reps int, warm bool, nonce string) (Point, bool, error) {
+		return probeWithTag(reps, warm, nonce, "Reply OK-2")
 	}
 
 	// Stage 1: short baseline (p0) + initial high probe (reps=420, ~1,270 tokens).
@@ -464,6 +468,15 @@ func measureGPTThreshold(ctx context.Context, gw gateway.Client, model string, s
 			if err != nil {
 				r.Points = points
 				return r, err
+			}
+			if !trigWarm && pMidWarm.Total >= gptNominal {
+				if err := waitContext(ctx, gptWarmDelay); err != nil {
+					r.Points = points
+					return r, err
+				}
+				if pMidWarm2, trigWarm2, err2 := probeWithTag(mid, true, midNonce, "Reply OK-3"); err2 == nil && trigWarm2 {
+					pMidWarm, trigWarm = pMidWarm2, trigWarm2
+				}
 			}
 			pMid, trig = pMidWarm, trigWarm
 		}

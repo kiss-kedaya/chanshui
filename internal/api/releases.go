@@ -63,6 +63,11 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.108", Title: "掺水？ v0.1.108", PublishedAt: "2026-12-12T14:42:00Z", Date: "2026-12-12",
+		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.108",
+		Items: []string{"修复 GPT 注入探针非流式 429 与缓存抖动：全量切为 stream:true，热重放间隔提至 1200ms 并增 >=1024 二次防抖确认"},
+	},
+	{
 		Tag: "v0.1.107", Title: "掺水？ v0.1.107", PublishedAt: "2026-12-12T14:20:00Z", Date: "2026-12-12",
 		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.107",
 		Items: []string{"官方客户端门控兼容：识别 HTTP 200/400/403 Claude Code 与 Codex 客户端限制，支持预检自适应模拟与探针补偿，杜绝误报零 token 作弊", "GPT 1,024 缓存阈值反推注入与多轮守恒 Token 膨胀 v2：GPT 全系新增 1,024 门槛隐藏注入二分检测；Token 膨胀改用 Hi 锚点 + 纯回声守恒 + 分家族标定与隐藏思考免误报"},

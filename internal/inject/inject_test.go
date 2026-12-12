@@ -414,6 +414,7 @@ func withFastGPTWarmDelay(t *testing.T) {
 
 type gptTestReq struct {
 	Model          string `json:"model"`
+	Stream         bool   `json:"stream"`
 	PromptCacheKey string `json:"prompt_cache_key"`
 	Reasoning      *struct {
 		Effort string `json:"effort"`
@@ -867,4 +868,44 @@ func TestMeasureClaudeCodeMimicCompensation(t *testing.T) {
 			t.Fatalf("expected mimic compensation suffix in note, got %q", r.Note)
 		}
 	})
+}
+
+func TestMeasureGPTProbeSendsStreamTrueAndWarmRetryPreventsDrift(t *testing.T) {
+	withFastGPTWarmDelay(t)
+	var mu sync.Mutex
+	seen := map[string]int{}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, sys, toks := decodeGPTTestReq(t, r)
+		if !req.Stream {
+			t.Errorf("GPT injection probe must set stream=true to avoid non-stream 429 blocks")
+		}
+		mu.Lock()
+		seen[sys]++
+		hits := seen[sys]
+		mu.Unlock()
+		cached := 0
+		if toks >= 1024 {
+			// Initial high probe hits on 2nd request (twoShot=true), while mid
+			// points near 1024..1250 simulate slow shard indexing that only hits
+			// on the 3rd request (warm confirmation retry).
+			if toks >= 1250 && hits >= 2 {
+				cached = (toks / 128) * 128
+			} else if toks < 1250 && hits >= 3 {
+				cached = (toks / 128) * 128
+			}
+		}
+		writeGPTTestResp(w, toks, cached, 0)
+	}))
+	defer s.Close()
+
+	r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "gpt-6.2-sol")
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if r.Mode != "cache_threshold" || !r.Reliable || r.Inj != 0 || r.Score == nil || *r.Score != 10 {
+		t.Fatalf("expected clean cache_threshold with warm retry, got %+v", r)
+	}
+	if r.Threshold < 1016 || r.Threshold > 1060 {
+		t.Fatalf("threshold=%d drifted far above 1024 despite warm retry", r.Threshold)
+	}
 }

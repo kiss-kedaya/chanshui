@@ -6,6 +6,16 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.108",
+    title: "掺水？ v0.1.108",
+    published_at: "2026-12-12T14:42:00Z",
+    date: "2026-12-12",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.108",
+    items: [
+      "修复 GPT 注入探针非流式 429 与缓存抖动：全量切为 stream:true，热重放间隔提至 1200ms 并增 >=1024 二次防抖确认",
+    ],
+  },
+  {
     tag: "v0.1.107",
     title: "掺水？ v0.1.107",
     published_at: "2026-12-12T14:20:00Z",
@@ -166,6 +176,9 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.108": [
+    "Fixed GPT cache-threshold injection probe: switched to stream:true to avoid non-stream 429 blocks, widened warm-read delay to 1200ms & added confirmation retry above 1,024 tokens",
+  ],
   "v0.1.107": [
     "Adaptive official client gate support: detects HTTP 200/400/403 Claude Code & Codex client gates with one-shot mimic retry, probe compensation & zero false replay anti-cheat",
     "GPT 1,024-token cache-threshold injection & multi-turn conservation Token Inflation v2: binary-searches hidden GPT prefixes via 1,024 caching; Hi-anchor echo conservation with hidden-reasoning tolerance",
