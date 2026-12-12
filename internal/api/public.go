@@ -8,7 +8,6 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/iq"
 	"math"
 	mathrand "math/rand"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -16,18 +15,7 @@ import (
 
 const publicRate = time.Minute
 
-var publicSectionOrder = []string{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "iq", "vision"}
-
-func clientHost(r *http.Request) string {
-	if ip := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); ip != nil {
-		return ip.String()
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
+var publicSectionOrder = []string{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "gpt_official", "iq", "vision"}
 
 func (s *Server) takePublicSlot(host string) (bool, int) {
 	now := time.Now()
@@ -96,7 +84,7 @@ func parsePublicSections(raw json.RawMessage, model string) (map[string]bool, []
 		if !allowed[id] {
 			return nil, nil, fmt.Errorf("未知检测板块: %s", id)
 		}
-		if id != "thinking" && id != "deepseek_official" && id != "kimi_kvv" {
+		if id != "thinking" && id != "deepseek_official" && id != "kimi_kvv" && id != "gpt_official" {
 			sawOther = true
 		}
 		if id == "thinking" && !gateway.IsClaude(model) {
@@ -106,6 +94,9 @@ func parsePublicSections(raw json.RawMessage, model string) (map[string]bool, []
 			continue
 		}
 		if id == "kimi_kvv" && !gateway.IsKimi(model) {
+			continue
+		}
+		if id == "gpt_official" && !gateway.IsGPTCacheModel(model) {
 			continue
 		}
 		selected[id] = true
@@ -127,6 +118,12 @@ func parsePublicSections(raw json.RawMessage, model string) (map[string]bool, []
 			return nil, nil, fmt.Errorf("Kimi KVV 校验只适用于 kimi- / moonshot- 前缀模型")
 		}
 		skipped = append(skipped, map[string]string{"id": "kimi_kvv", "reason": "Kimi KVV 校验只适用于 kimi- / moonshot- 前缀模型，已跳过"})
+	}
+	if !gateway.IsGPTCacheModel(model) && containsSection(list, "gpt_official") {
+		if !sawOther && len(selected) == 0 {
+			return nil, nil, fmt.Errorf("GPT 官方协议校验只适用于 gpt- / o1 / o3 / o4 / codex- 模型")
+		}
+		skipped = append(skipped, map[string]string{"id": "gpt_official", "reason": "GPT 官方协议校验只适用于 gpt- / o1 / o3 / o4 / codex- 模型，已跳过"})
 	}
 	if len(selected) == 0 {
 		return nil, nil, fmt.Errorf("至少选择一个检测板块")
@@ -154,12 +151,17 @@ func orderedSections(selected map[string]bool) []string {
 }
 
 type publicAuditRequest struct {
-	BaseURL  string          `json:"base_url"`
-	APIKey   string          `json:"api_key"`
-	Model    string          `json:"model"`
-	Protocol string          `json:"protocol,omitempty"`
-	Timeout  int             `json:"timeout,omitempty"`
-	Sections json.RawMessage `json:"sections,omitempty"`
+	BaseURL      string          `json:"base_url"`
+	APIKey       string          `json:"api_key"`
+	Model        string          `json:"model"`
+	Protocol     string          `json:"protocol,omitempty"`
+	Timeout      int             `json:"timeout,omitempty"`
+	Sections     json.RawMessage `json:"sections,omitempty"`
+	Preset       string          `json:"preset,omitempty"`
+	ClaudeDeep   bool            `json:"claude_deep,omitempty"`
+	ForceCache   bool            `json:"force_cache,omitempty"`
+	Conversation bool            `json:"conversation,omitempty"`
+	IQVisionOnly bool            `json:"iq_vision_only,omitempty"`
 }
 
 func (s *Server) publicIndex(w http.ResponseWriter, r *http.Request) {
@@ -176,10 +178,11 @@ func (s *Server) publicIndex(w http.ResponseWriter, r *http.Request) {
 		"total_audits":  stats.Total,
 		"rate_limit":    map[string]any{"limit": 1, "window_seconds": 60, "scope": "client_ip", "counts": "POST /api/v1/audits"},
 		"sections":      publicSectionOrder,
+		"presets":       []string{"fast", "standard", "deep"},
 		"docs":          "/docs",
 		"openapi":       "/api/v1/openapi.json",
 		"history":       false,
-		"retention":     "24h memory, dropped on restart",
+		"retention":     "30d",
 	})
 }
 
@@ -197,17 +200,64 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 	if !s.readJSON(w, r, &body, false, true) {
 		return
 	}
-	q := Request{Protocol: body.Protocol, BaseURL: body.BaseURL, Key: body.APIKey, Model: body.Model, Timeout: body.Timeout}
+	q := Request{
+		Protocol:     body.Protocol,
+		BaseURL:      body.BaseURL,
+		Key:          body.APIKey,
+		Model:        body.Model,
+		Timeout:      body.Timeout,
+		Preset:       body.Preset,
+		ClaudeDeep:   body.ClaudeDeep,
+		ForceCache:   body.ForceCache,
+		Conversation: body.Conversation,
+		IQVisionOnly: body.IQVisionOnly,
+	}
 	if err := s.validate(&q, true); err != nil {
 		reply(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	selected, skipped, err := parsePublicSections(body.Sections, q.Model)
+	sectionsRaw := body.Sections
+	sectionsOmitted := len(strings.TrimSpace(string(sectionsRaw))) == 0 || string(sectionsRaw) == "null"
+	if q.IQVisionOnly {
+		q.Cache = false
+		q.Conversation = false
+		q.ClaudeDeep = false
+		q.ForceCache = false
+		if sectionsOmitted {
+			sectionsRaw = json.RawMessage(`["iq","vision"]`)
+		}
+	} else if q.Preset != "" && sectionsOmitted {
+		switch q.Preset {
+		case "fast":
+			q.Cache = false
+			q.Conversation = false
+			q.ClaudeDeep = false
+			q.ForceCache = false
+			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","thinking","deepseek_official","kimi_kvv","gpt_official"]`)
+		case "standard":
+			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","web","knowledge","token_inflation","thinking","deepseek_official","kimi_kvv","gpt_official","iq","vision"]`)
+		case "deep":
+			q.Cache = true
+			q.Conversation = true
+			if gateway.IsClaude(q.Model) {
+				q.ClaudeDeep = true
+				q.ForceCache = true
+			}
+			sectionsRaw = json.RawMessage(`"all"`)
+		}
+	}
+	selected, skipped, err := parsePublicSections(sectionsRaw, q.Model)
 	if err != nil {
 		reply(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	host := clientHost(r)
+	if q.Conversation && !selected["iq"] {
+		q.Conversation = false
+	}
+	if selected["cache"] {
+		q.Cache = true
+	}
+	host := clientIP(r)
 	ok, wait := s.takePublicSlot(host)
 	if !ok {
 		w.Header().Set("Retry-After", fmt.Sprintf("%d", wait))
@@ -236,19 +286,29 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	t.Verdict.Protocol = q.Protocol
 	t.Verdict.ScoringVersion = "2026-12-13-v11-channel-split"
+	t.Verdict.Sections = orderedSections(selected)
 	names := map[string]string{
 		"fingerprint": "模型指纹归因", "injection": "注入大小", "cache": "缓存读写验证",
-		"tools": "工具调用检测", "web": "联网检测", "knowledge": "知识截止日期", "token_inflation": "Token 膨胀检测", "thinking": "思维链回传", "deepseek_official": "DeepSeek 原厂鉴定", "kimi_kvv": "Kimi KVV 校验",
+		"tools": "工具调用检测", "web": "联网检测", "knowledge": "知识截止日期", "token_inflation": "Token 膨胀检测",
+		"thinking": "思维链回传", "deepseek_official": "DeepSeek 原厂鉴定", "kimi_kvv": "Kimi KVV 校验", "gpt_official": "GPT 官方协议",
 		"vision": "识图能力",
 	}
 	for _, section := range orderedSections(selected) {
 		if section == "iq" {
 			continue
 		}
+		if section == "cache" && q.Conversation {
+			continue
+		}
 		t.Probes = append(t.Probes, Probe{ID: section, Name: names[section], Status: "queued"})
 	}
 	if q.ClaudeDeep && gateway.IsClaude(q.Model) {
+		selected["claude_deep"] = true
 		t.Probes = append(t.Probes, Probe{ID: "claude_deep", Name: "Claude 深度体检", Status: "queued"})
+	}
+	if q.ForceCache && gateway.IsClaude(q.Model) {
+		selected["cache_force"] = true
+		t.Probes = append(t.Probes, Probe{ID: "cache_force", Name: "强制缓存检测", Status: "queued"})
 	}
 	rng := mathrand.New(mathrand.NewSource(now.UnixNano()))
 	if selected["iq"] {
@@ -278,54 +338,88 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 		fail(429, "检测队列已满，请稍后再提交", "5")
 		return
 	}
-	if err = s.store.AddPublicAudit(r.Context()); err != nil {
+	if !s.takeActiveJobLocked(host) {
+		s.mu.Unlock()
+		cancel()
+		fail(429, "当前 IP 同时进行的检测已达上限，请等待完成后再试", "5")
+		return
+	}
+	progress, _ := json.Marshal(t.Probes)
+	raw, _ := json.Marshal(t.Verdict)
+	questions, _ := json.Marshal(t.questions)
+	historyID, err := s.store.CreateJob(r.Context(), history.Record{
+		ReportID: id, Source: "api", CreatedAt: t.CreatedAt, BaseURL: t.BaseURL, Model: t.Model,
+		Verdict: raw, Questions: questions,
+	}, progress, "", "")
+	if err != nil {
+		if n := s.activeByIP[host]; n <= 1 {
+			delete(s.activeByIP, host)
+		} else {
+			s.activeByIP[host] = n - 1
+		}
 		s.mu.Unlock()
 		cancel()
 		fail(503, "公益次数暂时记不上，请稍后重试", "5")
 		return
 	}
+	t.HistoryID = historyID
 	s.tasks[id] = t
 	t.mu.Lock()
 	status, expires := t.Status, t.ExpiresAt
 	t.mu.Unlock()
-	s.queue <- queuedJob{t, q, selected, ctx}
+	s.queue <- queuedJob{t, q, selected, ctx, host}
 	s.mu.Unlock()
 	reply(w, 202, map[string]any{
-		"id": id, "status": status, "sections": orderedSections(selected), "skipped": skipped,
-		"poll_url": "/api/v1/audits/" + id, "expires_at": expires,
+		"id": id, "report_id": id, "status": status, "sections": orderedSections(selected), "skipped": skipped,
+		"poll_url": "/api/v1/audits/" + id, "report_url": "/history?id=" + id, "expires_at": expires,
 	})
 }
 
 func (s *Server) publicGet(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(r.PathValue("id"))
+	if !history.ValidReportID(id) {
+		reply(w, 404, map[string]string{"error": "检测不存在或已过期（有效期30天）"})
+		return
+	}
 	t := s.find(id)
+	if t == nil && s.store != nil {
+		if rec, err := s.store.GetByReportID(id); err == nil && rec.Source == "api" {
+			t = s.fromRecord(rec)
+		}
+	}
 	if t == nil || t.Source != "api" {
-		reply(w, 404, map[string]string{"error": "检测不存在或已过期（有效期24小时，重启后不保留）"})
+		reply(w, 404, map[string]string{"error": "检测不存在或已过期（有效期30天）"})
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.refreshUsageLocked()
 	if t.ExpiresAt <= time.Now().Unix() {
-		reply(w, 410, map[string]string{"error": "检测已超过24小时有效期"})
+		reply(w, 410, map[string]string{"error": "检测已超过30天有效期"})
 		return
 	}
+	rawVerdict, _ := json.Marshal(t.Verdict)
+	trimmedVerdict := trimVisionImage(scrubReferenceSource(rawVerdict), t.ID)
 	payload := map[string]any{
-		"id": t.ID, "status": t.Status, "model": t.Model,
+		"id": t.ID, "report_id": t.ID, "report_url": "/history?id=" + t.ID,
+		"status": t.Status, "model": t.Model,
 		"created_at": t.CreatedAt, "expires_at": t.ExpiresAt,
-		"probes": t.Probes, "verdict": t.Verdict,
+		"probes": t.Probes, "verdict": trimmedVerdict,
+	}
+	if cert := s.buildCertMeta(t.ID, t.CreatedAt, t.Model, t.Status, t.ExpiresAt, rawVerdict); cert != nil {
+		payload["cert"] = cert
 	}
 	reply(w, 200, payload)
 }
 
 func publicOpenAPI() map[string]any {
-	sectionEnum := []any{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "iq", "vision"}
+	sectionEnum := []any{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "gpt_official", "iq", "vision"}
 	return map[string]any{
 		"openapi": "3.1.0",
 		"info": map[string]any{
 			"title":       "掺水？公共检测 API",
 			"version":     "v1",
-			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果只留在内存 24 小时，不写入全站检测历史。省略 sections 或传 all 时跑全部板块，包含缓存和识图。非 claude- 模型会跳过 thinking；非 deepseek- 模型会跳过 deepseek_official；非 kimi-/moonshot- 模型会跳过 kimi_kvv。常规检测（total.mode=channel）总分只按渠道真实度板块（含识图连通，不含推理分）重算到 100，推理与识图精读单独返回在 verdict.capability；仅选推理/识图时（total.mode=ability）按能力分合成到 100。知识截止日期与 Token 膨胀检测不进总分。",
+			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果持久化保存 30 天（重启不丢），可通过 report_url 在浏览器打开或验签，不进入全站公共历史流。支持 preset（fast / standard / deep）以及 claude_deep / force_cache / conversation / iq_vision_only 开关。省略 sections 且未设 preset 时跑全部板块。非 claude- 模型跳过 thinking；非 deepseek- 模型跳过 deepseek_official；非 kimi-/moonshot- 模型跳过 kimi_kvv；非 gpt-/o1/o3/o4/codex- 模型跳过 gpt_official。常规检测（total.mode=channel）总分只按渠道真实度板块（含识图连通，不含推理分）重算到 100，推理与识图精读单独返回在 verdict.capability；仅选推理/识图时（total.mode=ability）按能力分合成到 100。知识截止日期与 Token 膨胀检测不进总分。",
 		},
 		"servers": []any{map[string]any{"url": "/"}},
 		"paths": map[string]any{
@@ -379,13 +473,18 @@ func publicOpenAPI() map[string]any {
 									"type":     "object",
 									"required": []string{"base_url", "api_key", "model"},
 									"properties": map[string]any{
-										"base_url": map[string]any{"type": "string"},
-										"api_key":  map[string]any{"type": "string"},
-										"model":    map[string]any{"type": "string"},
-										"protocol": map[string]any{"type": "string", "enum": []string{"auto", "chat", "anthropic", "openai"}, "default": "auto"},
-										"timeout":  map[string]any{"type": "integer", "minimum": 10, "maximum": 600, "default": 360},
+										"base_url":       map[string]any{"type": "string"},
+										"api_key":        map[string]any{"type": "string"},
+										"model":          map[string]any{"type": "string"},
+										"protocol":       map[string]any{"type": "string", "enum": []string{"auto", "chat", "anthropic", "openai"}, "default": "auto"},
+										"timeout":        map[string]any{"type": "integer", "minimum": 10, "maximum": 600, "default": 360},
+										"preset":         map[string]any{"type": "string", "enum": []string{"fast", "standard", "deep"}},
+										"claude_deep":    map[string]any{"type": "boolean"},
+										"force_cache":    map[string]any{"type": "boolean"},
+										"conversation":   map[string]any{"type": "boolean"},
+										"iq_vision_only": map[string]any{"type": "boolean"},
 										"sections": map[string]any{
-											"description": "Omit, all, or a list of section ids. all includes cache, vision, and token_inflation.",
+											"description": "Omit, all, or a list of section ids. all includes cache, vision, gpt_official, and token_inflation.",
 											"oneOf": []any{
 												map[string]any{"type": "string", "enum": []string{"all"}},
 												map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": sectionEnum}},
@@ -398,17 +497,19 @@ func publicOpenAPI() map[string]any {
 					},
 					"responses": map[string]any{
 						"202": map[string]any{
-							"description": "Accepted. Poll poll_url. No control token and no site history row.",
+							"description": "Accepted. Poll poll_url or view report_url in browser (30d retention).",
 							"content": map[string]any{
 								"application/json": map[string]any{
 									"schema": map[string]any{
 										"type": "object",
 										"properties": map[string]any{
 											"id":         map[string]any{"type": "string"},
+											"report_id":  map[string]any{"type": "string"},
 											"status":     map[string]any{"type": "string", "enum": []string{"queued", "running", "done", "partial", "cancelled"}},
 											"sections":   map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": sectionEnum}},
 											"skipped":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 											"poll_url":   map[string]any{"type": "string"},
+											"report_url": map[string]any{"type": "string"},
 											"expires_at": map[string]any{"type": "integer"},
 										},
 									},
@@ -435,10 +536,13 @@ func publicOpenAPI() map[string]any {
 										"type": "object",
 										"properties": map[string]any{
 											"id":         map[string]any{"type": "string"},
+											"report_id":  map[string]any{"type": "string"},
+											"report_url": map[string]any{"type": "string"},
 											"status":     map[string]any{"type": "string", "enum": []string{"queued", "running", "done", "partial", "cancelled"}},
 											"model":      map[string]any{"type": "string"},
 											"created_at": map[string]any{"type": "string", "format": "date-time"},
 											"expires_at": map[string]any{"type": "integer"},
+											"cert":       map[string]any{"type": "object"},
 											"probes": map[string]any{
 												"type": "array",
 												"items": map[string]any{
@@ -490,6 +594,7 @@ func publicOpenAPI() map[string]any {
 													"thinking":          map[string]any{"type": "object"},
 													"deepseek_official": map[string]any{"type": "object"},
 													"kimi_kvv":          map[string]any{"type": "object"},
+													"gpt_official":      map[string]any{"type": "object"},
 													"iq":                map[string]any{"type": "object"},
 													"vision":            map[string]any{"type": "object"},
 													"anticheat":         map[string]any{"type": "object"},
@@ -502,8 +607,8 @@ func publicOpenAPI() map[string]any {
 								},
 							},
 						},
-						"404": map[string]any{"description": "Unknown id, website job, or already dropped"},
-						"410": map[string]any{"description": "Older than 24 hours"},
+						"404": map[string]any{"description": "Unknown id, website job, or already expired"},
+						"410": map[string]any{"description": "Older than 30 days"},
 					},
 				},
 			},

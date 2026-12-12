@@ -226,29 +226,6 @@ export default function Sidebar() {
         </span>
       </Link>
       <div className="sidebar-sub">{tr("模型检测台")}</div>
-      <nav className="sidebar-nav" aria-label={tr("侧边导航")}>
-        <Link
-          className={"nav-home" + (pathname === "/" ? " active" : "")}
-          href="/"
-        >
-          <Icon name="scan" width="16" height="16" />
-          <span>{tr("新建检测")}</span>
-        </Link>
-        <Link
-          className={"nav-home nav-sub" + (pathname === "/history" ? " active" : "")}
-          href="/history"
-        >
-          <Icon name="fileText" width="16" height="16" />
-          <span>{tr("全站报告")}</span>
-        </Link>
-        <Link
-          className={"nav-home nav-sub nav-docs" + (pathname === "/docs" ? " active" : "")}
-          href="/docs"
-        >
-          <Icon name="layers" width="16" height="16" />
-          <span>{tr("接口文档")}</span>
-        </Link>
-      </nav>
       <div
         className="sidebar-stats"
         aria-label={tr("全站检测统计")}
@@ -404,7 +381,7 @@ export default function Sidebar() {
         <Feedback />
         <span className="sidebar-retention">
           <Icon name="clock" width="14" height="14" />
-          {tr("报告保留 24 小时")}
+          {tr("报告保留 30 天")}
         </span>
       </div>
     </aside>

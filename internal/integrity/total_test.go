@@ -182,3 +182,23 @@ func TestComposeExplicitWeightOverrideAndMode(t *testing.T) {
 		t.Fatalf("Mode missing from JSON: %s", rawMode)
 	}
 }
+
+func TestComposeGPTOfficialWeight(t *testing.T) {
+	r := Compose([]Part{
+		full("fingerprint", "模型指纹归因", 10),
+		full("injection", "注入大小", 10),
+		full("gpt_official", "GPT 官方协议", 3),
+	})
+	if r.Score != 100 {
+		t.Fatalf("score = %d, want 100", r.Score)
+	}
+	var gpt Part
+	for _, p := range r.Parts {
+		if p.Key == "gpt_official" {
+			gpt = p
+		}
+	}
+	if gpt.Weight != 10 || gpt.Coefficient <= 0 || gpt.Contribution != gpt.Coefficient {
+		t.Fatalf("gpt_official part = %+v, want weight=10 and full contribution", gpt)
+	}
+}

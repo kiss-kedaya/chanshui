@@ -271,7 +271,7 @@ test("iq_vision_only scoped report hides unselected cards and Claude channel bar
   assert.ok(!html.includes("sh-channel"));
 });
 
-test("token_inflation card renders 3-tier table as non-scoring without altering verdict level", () => {
+test("token_inflation card renders 3-tier table and breaks green verdict when inflated", () => {
   const withInflation = verdict({
     token_inflation: {
       status: "inflated",
@@ -361,8 +361,8 @@ test("token_inflation card renders 3-tier table as non-scoring without altering 
   assert.match(html, /100-1000/);
   assert.match(html, /1000-10000/);
   assert.match(html, /\+50\.0%/);
-  assert.match(html, /data-level="ok"/);
-  assert.match(html, /data-tone="note">Token 计量明显膨胀/);
+  assert.match(html, /data-level="caution"/);
+  assert.match(html, /data-tone="warn">Token 计量明显膨胀/);
   // Old reports without token_inflation never render an empty card.
   assert.ok(!render(verdict()).includes("inflation-card"));
 });
@@ -461,7 +461,8 @@ test("token_inflation v2 renders normal, inflated, unattributed reasoning, and p
   assert.match(infHtml, /多轮守恒校验（5 轮）/);
   assert.match(infHtml, /切号复核/);
   assert.match(infHtml, /\+48\.5%/);
-  assert.match(infHtml, /data-level="ok"/);
+  assert.match(infHtml, /data-level="caution"/);
+  assert.match(infHtml, /建议慎买或重点复核疑点项/);
 
   // 3) Unattributed reasoning prevents false-positive red output %
   const unattrHtml = render(
@@ -705,4 +706,52 @@ test("channel mode renders Channel Authenticity hero, Model Capability sub-card,
   assert.match(legacyHtml, /class="sh-kicker" id="score-hero-title">检测结论/);
   assert.ok(!legacyHtml.includes("sh-capability"));
   assert.match(legacyHtml, /<span>K线读数<\/span>/);
+});
+
+test("GPT official card, channel chips, buying decision strip, and quick cert actions render cleanly", () => {
+  const gptVerdict = verdict({
+    total: {
+      mode: "channel",
+      score: 98,
+      max: 100,
+      reason: "",
+      parts: [part("fingerprint", 40, 40), part("gpt_official", 12, 12)],
+    },
+    fingerprint: { ...verdict().fingerprint, family: "gpt", family_name: "GPT", top_model: "gpt-5.4" },
+    gpt_official: {
+      model: "gpt-5.4",
+      status: "official",
+      service_tier: "priority",
+      softland_detected: false,
+      hard_passed: 3,
+      hard_total: 3,
+      summary: "核心协议校验 3/3 全部通过（service_tier=priority），符合 OpenAI Responses 官方协议特征。",
+      checks: [
+        { name: "responses_wire", title: "Responses 原生协议", pass: true, detail: "SSE 协议完整（response.completed，id=resp_1，in=10，out=5）" },
+        { name: "param_strictness", title: "参数边界校验", pass: true },
+        { name: "reasoning_effort", title: "推理参数支持", pass: true },
+        { name: "encrypted_reasoning", title: "加密推理块支持", pass: true, soft: true },
+      ],
+    },
+  });
+  const html = render(gptVerdict, {
+    model: "gpt-5.4",
+    reportId: "a1".repeat(16),
+    createdAt: "2026-12-13T02:00:00Z",
+    siteAlias: "Official-1P",
+    onOpenCertModal: () => {},
+  });
+  assert.match(html, /class="sh-decision" data-decision="ok"/);
+  assert.match(html, /买前建议/);
+  assert.match(html, /可放心用于生产/);
+  assert.match(html, /sh-channel-label">GPT 渠道</);
+  assert.match(html, /<i>GPT 官方协议<\/i><b>原厂官方<\/b>/);
+  assert.match(html, /<i>服务档位<\/i><b>priority<\/b>/);
+  assert.match(html, /<h3>GPT 官方协议<\/h3>/);
+  assert.match(html, /原厂官方 API/);
+  assert.match(html, /3 \/ 3/);
+  assert.match(html, /class="sh-quick-actions"/);
+  assert.match(html, /导出鉴定证书/);
+  assert.match(html, /复制战报 MD/);
+  assert.match(html, /class="results-disclosure-bar"/);
 });

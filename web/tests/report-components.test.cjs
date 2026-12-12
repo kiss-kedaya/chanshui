@@ -330,32 +330,30 @@ test("history/page.tsx renders boot and index loading states without throwing", 
   assert.match(html, /Public audit report/);
   assert.match(html, /class="report-index" aria-label="Recent audits" aria-busy="true"/);
 
+  const H_DEFAULT = [null, "", "", false, "", "", 0, "", false, "idle", null, ""];
   const indexStates = [
     {
       name: "error",
-      states: [null, "", "", false, "", "", 0, [], "network fail", 0],
+      states: [...H_DEFAULT, [], "network fail", 0],
       check: /class="report-index-error"[\s\S]*network fail[\s\S]*>Reload<\/button>/,
     },
     {
       name: "empty",
-      states: [null, "", "", false, "", "", 0, [], "", 0],
+      states: [...H_DEFAULT, [], "", 0],
       check: /class="report-index-empty"[\s\S]*No audits yet[\s\S]*New audit<\/a>/,
     },
     {
       name: "populated",
       states: [
-        null,
-        "",
-        "",
-        false,
-        "",
-        "",
-        0,
-        [{ report_id: "b2".repeat(16), id: 7, created_at: "2026-11-27T12:30:00Z", model: "claude-opus-4-6", iq_score: 95, total_score: 96, family: "claude", thinking_pass: true }],
+        ...H_DEFAULT,
+        [
+          { report_id: "b2".repeat(16), id: 7, created_at: "2026-11-27T12:30:00Z", model: "claude-opus-4-6", iq_score: 95, total_score: 96, family: "claude", thinking_pass: true },
+          { report_id: "c3".repeat(16), id: 8, created_at: "2026-11-27T12:35:00Z", model: "gpt-5.4", iq_score: 92, total_score: 94, family: "gpt", thinking_pass: null },
+        ],
         "",
         0,
       ],
-      check: /href="\/history\?id=b2b2[\s\S]*claude-opus-4-6/,
+      check: /class="pk-toolbar"[\s\S]*href="\/history\?id=b2b2[\s\S]*claude-opus-4-6/,
     },
     {
       name: "detail-export",
@@ -377,8 +375,13 @@ test("history/page.tsx renders boot and index loading states without throwing", 
         "",
         "a1".repeat(16),
         0,
+        "Relay-A",
+        false,
+        "idle",
+        null,
+        "",
       ],
-      check: /class="report-actions"[\s\S]*>Export report<\/span>/,
+      check: /class="report-header-alias is-pill">Relay-A<[\s\S]*class="btn-primary report-cert-primary"[\s\S]*class="report-actions"[\s\S]*>Export report<\/span>/,
     },
   ];
 
@@ -602,4 +605,82 @@ test("ReportShare with expiresAt=0 does not render literal 0, and report.css con
   assert.match(reportCss, /\.timeline-symbol\.is-working \.timeline-ring\s*\{\s*animation:\s*none;/);
   assert.match(reportCss, /\.model-claim span\s*\{[\s\S]*width:\s*auto;/);
   assert.match(reportCss, /\.fp-claim-band\.has-seal \+ \.basis-line\s*\{\s*margin-top:\s*6px;/);
+  assert.match(reportCss, /\.provenance-banner\.is-verified/);
+  assert.match(reportCss, /\.cert-modal-backdrop/);
+  assert.match(reportCss, /\.pk-table/);
+});
+
+test("ProvenanceBanner renders verified, tampered, loading, and error states in en", () => {
+  const { ProvenanceBanner } = loadWithMockedI18n("../components/ReportStage.tsx", "en");
+  const okHtml = renderToStaticMarkup(
+    React.createElement(ProvenanceBanner, {
+      state: "verified",
+      data: {
+        verified: true,
+        tampered: false,
+        cert_no: "CS-20261213-A1A1A1A1",
+        sig: "0123456789abcdef",
+        issued_at: "2026-12-13T02:00:00Z",
+      },
+    }),
+  );
+  assert.match(okHtml, /data-provenance="verified"/);
+  assert.match(okHtml, /Official chanshui\.dev Report/);
+  assert.match(okHtml, /CS-20261213-A1A1A1A1/);
+  assert.match(okHtml, /0123456789abcdef/);
+
+  const badHtml = renderToStaticMarkup(
+    React.createElement(ProvenanceBanner, {
+      state: "tampered",
+      verifySig: "deadbeefcafebabe",
+      data: { verified: false, tampered: true, cert_no: "CS-20261213-A1A1A1A1" },
+    }),
+  );
+  assert.match(badHtml, /data-provenance="tampered"/);
+  assert.match(badHtml, /role="alert"/);
+  assert.match(badHtml, /Signature Mismatch/);
+  assert.match(badHtml, /deadbeefcafebabe/);
+
+  const loadHtml = renderToStaticMarkup(React.createElement(ProvenanceBanner, { state: "loading" }));
+  assert.match(loadHtml, /aria-busy="true"/);
+});
+
+test("ReportShare renders Certificate PNG export controls, alias pill, provenance chip, and modal in en", () => {
+  const ReportShare = loadWithMockedI18n("../components/ReportShare.tsx", "en").default;
+  const html = renderToStaticMarkup(
+    React.createElement(ReportShare, {
+      id: "a1".repeat(16),
+      expiresAt: 1798804800,
+      model: "gpt-5.4",
+      createdAt: "2026-12-13T02:00:00Z",
+      verdict: {
+        total: { mode: "channel", score: 96, max: 100, reason: "", parts: [] },
+        fingerprint: null,
+        injection: null,
+        hidden: null,
+        thinking: null,
+        iq: null,
+      },
+      cert: {
+        cert_no: "CS-20261213-A1A1A1A1",
+        sig: "0123456789abcdef",
+        verify_url: "https://chanshui.dev/history?id=" + "a1".repeat(16) + "&verify=0123456789abcdef",
+      },
+      siteAlias: "Relay-Main",
+      onSiteAliasChange: () => {},
+      onExportJSON: () => {},
+      modalOpen: true,
+    }),
+  );
+  assert.match(html, /Export Certificate \(PNG\)/);
+  assert.match(html, /Preview \/ Share Cert/);
+  assert.match(html, /CS-20261213-A1A1A1A1/);
+  assert.match(html, /Relay-Main/);
+  assert.match(html, /role="dialog"/);
+  assert.match(html, /Official Appraisal Certificate Preview/);
+  assert.match(html, /Download HiDPI PNG/);
+  assert.match(html, /Copy Battle Report MD/);
+  assert.match(html, /Copy Badge SVG/);
+  assert.match(html, /Export JSON/);
+  assert.match(html, /<svg[^>]*aria-label="QR Code"/);
 });

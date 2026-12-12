@@ -2,7 +2,6 @@ package api
 
 import (
 	"crypto/subtle"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -30,19 +29,6 @@ func (s *Server) adminAuthorized(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
-func adminClient(r *http.Request) string {
-	host, _, e := net.SplitHostPort(r.RemoteAddr)
-	if e != nil {
-		host = r.RemoteAddr
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(real) != nil {
-			return real
-		}
-	}
-	return host
-}
-
 func adminPresented(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
@@ -65,14 +51,20 @@ func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
 	if !s.readJSON(w, r, &body, false, true) {
 		return
 	}
-	host := adminClient(r)
+	host := clientIP(r)
 	now := time.Now()
 	s.adminMu.Lock()
-	window := s.adminHits["admin:"+host]
+	for k, v := range s.adminHits {
+		if now.Sub(v.At) > 10*time.Minute {
+			delete(s.adminHits, k)
+		}
+	}
+	key := "admin:" + host
+	window, exists := s.adminHits[key]
 	if now.Sub(window.At) > 10*time.Minute {
 		window = feedbackWindow{At: now}
 	}
-	if window.Count >= 8 {
+	if window.Count >= 8 || (!exists && len(s.adminHits) >= 4096) {
 		s.adminMu.Unlock()
 		w.Header().Set("Retry-After", "600")
 		reply(w, 429, map[string]string{"error": "口令尝试过多，请十分钟后再试"})
@@ -82,7 +74,7 @@ func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
 	if window.At.IsZero() {
 		window.At = now
 	}
-	s.adminHits["admin:"+host] = window
+	s.adminHits[key] = window
 	s.adminMu.Unlock()
 	token := strings.TrimSpace(body.Token)
 	if len(token) != len(s.adminToken) || subtle.ConstantTimeCompare([]byte(token), []byte(s.adminToken)) != 1 {

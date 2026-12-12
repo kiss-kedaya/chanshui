@@ -673,7 +673,7 @@ test("channel mode decouples IQ warning from main score unless unverified and be
       ...over,
     });
 
-  // Authentic older/smaller model with iq=55 stays ok in channel mode (even without numeric match).
+  // Authentic older/smaller model with iq=55 stays ok in channel mode with honest behavioral note.
   const ok55 = reportVerdict(
     channelBase({
       fingerprint: { ...clean().fingerprint, basis: "behavioral" },
@@ -684,9 +684,11 @@ test("channel mode decouples IQ warning from main score unless unverified and be
   );
   assert.equal(ok55.level, "ok");
   assert.equal(ok55.tone, "ok");
-  assert.deepEqual(ok55.findings, []);
+  assert.deepEqual(ok55.findings, [
+    { tone: "note", text: "当前模型未覆盖数字指纹，仅作行为参考" },
+  ]);
 
-  // iq=30 WITHOUT confirmed numeric match warns on capability anomaly.
+  // iq=30 WITHOUT confirmed numeric match warns on capability anomaly (plus behavioral note).
   const warn30 = reportVerdict(
     channelBase({
       fingerprint: { ...clean().fingerprint, basis: "behavioral" },
@@ -697,6 +699,7 @@ test("channel mode decouples IQ warning from main score unless unverified and be
   assert.equal(warn30.level, "caution");
   assert.deepEqual(warn30.findings, [
     { tone: "warn", text: "能力实测异常偏低：推理 {n}/100", vars: { n: 30 } },
+    { tone: "note", text: "当前模型未覆盖数字指纹，仅作行为参考" },
   ]);
 
   // iq=30 WITH confirmed numeric match stays ok.
@@ -742,4 +745,92 @@ test("channel mode decouples IQ warning from main score unless unverified and be
     "match",
   );
   assert.deepEqual(texts(ability55), ["推理表现偏低：{n}/100"]);
+});
+
+test("token_inflation=inflated breaks green verdict and upgrades to caution/warn", () => {
+  const inflated = reportVerdict(
+    clean({
+      token_inflation: {
+        status: "inflated",
+        reason: "明显膨胀",
+        total_estimated_input: 1000,
+        total_reported_input: 1500,
+        input_inflation_pct: 50.0,
+        total_estimated_output: 500,
+        total_reported_output: 750,
+        output_inflation_pct: 50.0,
+        rounds: [],
+      },
+    }),
+    "match",
+  );
+  assert.equal(inflated.level, "caution");
+  assert.equal(inflated.tone, "warn");
+  assert.equal(inflated.findings[0].tone, "warn");
+  assert.equal(inflated.findings[0].text, "Token 计量明显膨胀（输入 {inPct} / 输出 {outPct}，暂不计分）");
+});
+
+test("gpt_official chips, verdict findings, and errored tracking", () => {
+  const gptChips = (...args) => plain(scope.exports.gptChannelChips(...args));
+
+  const okVerdict = clean({
+    gpt_official: {
+      model: "gpt-5.4",
+      status: "official",
+      service_tier: "priority",
+      softland_detected: false,
+      hard_passed: 3,
+      hard_total: 3,
+      checks: [
+        { name: "responses_wire", title: "Responses 原生协议", pass: true },
+        { name: "param_strictness", title: "参数边界校验", pass: true },
+        { name: "reasoning_effort", title: "推理参数支持", pass: true },
+        { name: "encrypted_reasoning", title: "加密推理块支持", pass: true, soft: true },
+      ],
+    },
+  });
+  assert.equal(reportVerdict(okVerdict, "match").level, "ok");
+  const okChips = gptChips(okVerdict);
+  assert.equal(chip(okChips, "origin").value, "原厂官方");
+  assert.equal(chip(okChips, "origin").state, "ok");
+  assert.equal(chip(okChips, "tier").value, "priority");
+  assert.equal(chip(okChips, "wire").value, "通过");
+  assert.equal(chip(okChips, "bounds").value, "严格");
+  assert.equal(chip(okChips, "effort").value, "支持");
+  assert.equal(chip(okChips, "encrypted").value, "支持");
+
+  const softland = clean({
+    gpt_official: {
+      model: "gpt-5.4",
+      status: "unofficial",
+      softland_detected: true,
+      hard_passed: 1,
+      hard_total: 3,
+      checks: [
+        { name: "responses_wire", title: "Responses 原生协议", pass: true },
+        { name: "param_strictness", title: "参数边界校验", pass: false },
+      ],
+    },
+  });
+  const softRes = reportVerdict(softland, "match");
+  assert.equal(softRes.level, "caution");
+  assert.equal(softRes.findings[0].tone, "bad");
+  assert.match(softRes.findings[0].text, /HTTP 200 软着陆伪装/);
+  assert.equal(chip(gptChips(softland), "bounds").value, "200 软着陆");
+
+  const erroredGPT = reportVerdict(
+    clean({
+      total: {
+        mode: "channel",
+        score: 0,
+        max: 100,
+        reason: "",
+        parts: [part("gpt_official", 0, 100)],
+      },
+      gpt_official: { status: "unknown", hard_passed: 0, hard_total: 0, error: "upstream timeout" },
+    }),
+    "match",
+  );
+  assert.equal(erroredGPT.failed, 1);
+  assert.equal(erroredGPT.level, "unknown");
 });

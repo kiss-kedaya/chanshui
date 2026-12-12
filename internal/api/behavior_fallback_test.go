@@ -60,3 +60,22 @@ func TestBehaviorFallbackRejectsCrossFamilyTightMargin(t *testing.T) {
 		t.Fatalf("tight cross-family margin must stay low_confidence=true: %+v", out)
 	}
 }
+
+func TestFamilyHasNumericBaselineChecksDirectNumericModelFirst(t *testing.T) {
+	bank := &fingerprint.Bank{
+		Numeric: fingerprint.NumericBank{
+			Models: []fingerprint.ModelDef{
+				{ID: "orphan-custom-x1", Family: "exotic-unmapped-family"},
+			},
+		},
+	}
+	if !familyHasNumericBaseline(bank, "orphan-custom-x1") {
+		t.Fatal("enrolled numeric model must bypass family lookup and return true")
+	}
+	if familyHasNumericBaseline(bank, "completely-unknown-model") {
+		t.Fatal("unknown model not in numeric bank should return false")
+	}
+	if familyHasNumericBaseline(nil, "orphan-custom-x1") {
+		t.Fatal("nil bank should return false")
+	}
+}

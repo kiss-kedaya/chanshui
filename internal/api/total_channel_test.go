@@ -298,3 +298,99 @@ func TestKimiKVVChannelScoring(t *testing.T) {
 		}
 	}
 }
+
+func TestGPTOfficialChannelScoring(t *testing.T) {
+	base := Verdict{
+		Fingerprint: map[string]any{"family": "gpt", "top_model": "gpt-6.1-sol", "used_outputs": 3},
+		IQ:          map[string]any{"complete": true, "score": 100},
+		Vision:      map[string]any{"score": 100},
+		Injection:   map[string]any{"score": 10},
+		Tools:       map[string]any{"pass": true},
+		Web:         map[string]any{"status": "pass", "pass": true, "protocol": "responses"},
+		GPTOfficial: map[string]any{
+			"status":       "official",
+			"service_tier": "default",
+			"checks": []any{
+				map[string]any{"name": "responses_wire", "pass": true},
+				map[string]any{"name": "param_strictness", "pass": true},
+				map[string]any{"name": "reasoning_effort", "pass": true},
+				map[string]any{"name": "service_tier", "pass": false, "soft": true},
+				map[string]any{"name": "encrypted_reasoning", "pass": false, "soft": true},
+			},
+		},
+	}
+	full := buildTotal(base, "gpt-6.1-sol")
+	if full.Score != 100 {
+		t.Fatalf("official gpt with soft-only misses must score 100, got %d %+v", full.Score, full.Parts)
+	}
+	part, ok := findPart(full.Parts, "gpt_official")
+	if !ok || !part.Applicable || part.Weight != 10 || part.Points != 3 || part.MaxPoints != 3 || part.Contribution != part.Coefficient {
+		t.Fatalf("unexpected gpt_official part: %+v", part)
+	}
+
+	softland := base
+	softland.GPTOfficial = map[string]any{
+		"status":            "unofficial",
+		"softland_detected": true,
+		"checks": []any{
+			map[string]any{"name": "responses_wire", "pass": true},
+			map[string]any{"name": "param_strictness", "pass": false},
+		},
+	}
+	penalized := buildTotal(softland, "gpt-6.1-sol")
+	p2, ok := findPart(penalized.Parts, "gpt_official")
+	if !ok || p2.Points != 0 || p2.Contribution != 0 {
+		t.Fatalf("softland should zero gpt_official part: %+v", p2)
+	}
+	if penalized.Score >= 100 {
+		t.Fatalf("softland gpt must drop total score, got %d", penalized.Score)
+	}
+
+	for _, p := range buildTotal(base, "claude-sonnet-5").Parts {
+		if p.Key == "gpt_official" {
+			t.Fatalf("gpt_official applied to non-gpt model: %+v", p)
+		}
+	}
+}
+
+func TestAntiSkippedTo100DenominatorGuard(t *testing.T) {
+	// >50% skipped out of >=4 checks must exclude the section instead of scoring 2/2 = 100%.
+	v := claudeVerdict()
+	v.Thinking = map[string]any{"score": 10, "max_score": 10, "strictness": checks(2, 0, 15)}
+	v.ClaudeDeep = map[string]any{"checks": checks(2, 0, 10)}
+	total := buildTotal(v, "claude-opus-5-5")
+	if _, ok := findPart(total.Parts, "strictness"); ok {
+		t.Fatalf("strictness with 2/17 answered must be excluded, got %+v", total.Parts)
+	}
+	if _, ok := findPart(total.Parts, "deep"); ok {
+		t.Fatalf("deep with 2/12 answered must be excluded, got %+v", total.Parts)
+	}
+
+	// Exactly 50% answered (5/10) is still scored.
+	v.Thinking = map[string]any{"score": 10, "max_score": 10, "strictness": checks(5, 0, 5)}
+	totalHalf := buildTotal(v, "claude-opus-5-5")
+	if part, ok := findPart(totalHalf.Parts, "strictness"); !ok || part.Points != 5 || part.MaxPoints != 5 {
+		t.Fatalf("strictness at 50%% answered should still score, got ok=%v %+v", ok, part)
+	}
+
+	// Soft-landing HTTP 200 cannot escape penalty by skipping >50% of other checks.
+	ds := Verdict{
+		Fingerprint: map[string]any{"family": "deepseek", "top_model": "deepseek-v4-pro", "used_outputs": 3},
+		Injection:   map[string]any{"score": 10},
+		Tools:       map[string]any{"pass": true},
+		DeepSeekOfficial: map[string]any{
+			"status":            "unofficial",
+			"softland_detected": true,
+			"checks": []any{
+				map[string]any{"name": "param_strictness", "pass": false},
+				map[string]any{"name": "logprobs", "skipped": true},
+				map[string]any{"name": "usage_cache_fields", "skipped": true},
+				map[string]any{"name": "sse_wire", "skipped": true},
+			},
+		},
+	}
+	dsTotal := buildTotal(ds, "deepseek-v4-pro")
+	if part, ok := findPart(dsTotal.Parts, "deepseek_official"); !ok || part.Points != 0 || part.Contribution != 0 {
+		t.Fatalf("softland with >50%% skips must still penalize 0: ok=%v %+v", ok, part)
+	}
+}

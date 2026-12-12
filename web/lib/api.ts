@@ -4,6 +4,7 @@ import { visitorID } from "@/lib/visitor";
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
 export interface DetectRequest {
   protocol?: "auto" | "chat" | "anthropic" | "openai";
+  preset?: "fast" | "standard" | "deep";
   base_url: string;
   key: string;
   model: string;
@@ -328,6 +329,52 @@ export interface KimiKVVVerdict {
   checks: KimiKVVCheck[];
   error?: string;
 }
+export interface GPTOfficialCheck {
+  name: string;
+  title: string;
+  pass: boolean;
+  skipped?: boolean;
+  soft?: boolean;
+  status?: number;
+  detail?: string;
+}
+export interface GPTOfficialVerdict {
+  model?: string;
+  status: "official" | "suspicious" | "unofficial" | "unknown" | string;
+  service_tier?: string;
+  softland_detected?: boolean;
+  hard_passed: number;
+  hard_total: number;
+  checks?: GPTOfficialCheck[];
+  summary?: string;
+  reason?: string;
+  error?: string;
+}
+export interface CertMeta {
+  cert_no: string;
+  sig: string;
+  verify_url: string;
+  issued_at?: string;
+  expires_at?: number;
+  issuer?: string;
+}
+export interface VerifyReportResponse {
+  verified: boolean;
+  tampered: boolean;
+  issuer?: string;
+  cert_no?: string;
+  report_id?: string;
+  model?: string;
+  score?: number;
+  mode?: string;
+  scoring_version?: string;
+  issued_at?: string;
+  expires_at?: number;
+  sig?: string;
+  verify_url?: string;
+  status?: string;
+  error?: string;
+}
 export interface DetectVerdict {
   timing?: { started_at: string; finished_at?: string; total_ms: number; last_run_ms: number; runs: number };
   usage?: UsageSummary | null;
@@ -339,6 +386,7 @@ export interface DetectVerdict {
   web?: CapabilityResult | null;
   deepseek_official?: DeepSeekOfficialVerdict | null;
   kimi_kvv?: KimiKVVVerdict | null;
+  gpt_official?: GPTOfficialVerdict | null;
   knowledge?: KnowledgeVerdict | null;
   token_inflation?: TokenInflationVerdict | null;
   vision?: VisionVerdict | null;
@@ -558,6 +606,7 @@ export interface DetectTask {
   created_at: string;
   probes: Probe[];
   verdict: DetectVerdict;
+  cert?: CertMeta | null;
   history_id?: number;
   report_id?: string;
   warning?: string;
@@ -674,7 +723,7 @@ async function request<T>(
   const publicRead = isGet && /^\/api\/(detect\/|reports\/|history(?:\?|\/|$)|bank\/stats|stats(?:\?|$))/.test(path);
   // Report, history and stats reads carry validators and explicit cache headers.
   // Polling endpoints stay uncached so progress never comes from a stale browser entry.
-  const httpCacheable = isGet && /^\/api\/(reports\/|history(?:\?|\/|$)|bank\/stats|stats(?:\?|$))/.test(path);
+  const httpCacheable = isGet && /^\/api\/(reports\/(?!.*\/verify(?:\?|$))|history(?:\?|\/|$)|bank\/stats|stats(?:\?|$))/.test(path);
   const cacheableRead = publicRead;
   const snapshotKey = token ? path + "::authorized" : path;
   const snapshot = cacheableRead ? readSnapshots.get(snapshotKey) : undefined;
@@ -797,11 +846,21 @@ export interface SavedReport {
   created_at: string;
   model: string;
   verdict_json: DetectVerdict;
+  cert?: CertMeta | null;
 }
 export const getDetection = (id: number, signal?: AbortSignal, token?: string) =>
   request<SavedReport>("/api/history/" + id, undefined, token, signal);
 export const getReport = (id: string, signal?: AbortSignal, token?: string) =>
   request<SavedReport>("/api/reports/" + encodeURIComponent(id), undefined, token, signal);
+export const verifyReport = (id: string, sig?: string, signal?: AbortSignal) =>
+  request<VerifyReportResponse>(
+    `/api/reports/${encodeURIComponent(id)}/verify${sig ? "?sig=" + encodeURIComponent(sig) : ""}`,
+    undefined,
+    undefined,
+    signal,
+  );
+export const reportBadgeURL = (id: string): string =>
+  `${API_BASE}/api/reports/${encodeURIComponent(id)}/badge.svg`;
 export const getModels = (q: Pick<DetectRequest, "base_url" | "key" | "protocol">) =>
   request<{ models: string[]; upstream_count: number }>("/api/models", {
     base_url: q.base_url,

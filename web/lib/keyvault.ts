@@ -1,9 +1,10 @@
-// keyvault.ts — 上游 API Key 的本地加固存储。
+// keyvault.ts — 上游 API Key 的内存缓存与按需本机加密存储。
 //
-// 目的：让用户不必每次回报告页重填 Key，但又不把明文 Key 直接摊在
-// localStorage 里（任何同源脚本、扩展、随手一读都能拿到）。
+// 默认策略：首页提交默认仅保留在当前页面内存（setMemoryKey），不写 localStorage
+// 或 IndexedDB。只有当用户显式勾选「在本机浏览器加密记住密钥（AES-GCM）」时，
+// 才调用 saveKey 落盘，方便下次回到页面免重填，同时避免把明文 Key 摊在 localStorage。
 //
-// 做法：
+// 加密做法：
 //   1. 在 IndexedDB 里生成一把 AES-GCM 密钥，extractable=false。
 //      「不可提取」意味着脚本拿不到密钥字节——crypto.subtle 只肯用它
 //      加解密，不肯把它导出。所以就算有人翻 IndexedDB，也只看到一个
@@ -12,9 +13,9 @@
 //
 // 必须说清的边界：这挡的是「顺手读 localStorage 的脚本/扩展」。能在本页
 // 执行 JS 的攻击者仍然可以调用本模块的解密函数拿到明文——这是浏览器
-// 模型的限制，任何纯前端方案都躲不掉。真要强隔离，Key 就不该存。
+// 模型的限制，任何纯前端方案都躲不掉。真要强隔离，保持默认不勾选即可。
 //
-// Key 只在本地加解密，永远不会随请求发到本站服务端。
+// Key 只在本地加解密，永远不会随请求持久化到本站服务端。
 
 const DB_NAME = "chanshui-vault";
 const STORE = "keys";
@@ -93,10 +94,32 @@ function fromB64(value: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-// saveKey 加密并落盘。返回是否成功；失败时调用方应视为「没记住」。
-export async function saveKey(plain: string): Promise<boolean> {
+// setMemoryKey 仅在当前页面内存中记住 Key，不写入 localStorage 或 IndexedDB。
+export function setMemoryKey(plain: string): void {
+  cachedPlain = plain.trim();
+}
+
+// hasSavedKey 判断本机浏览器是否已有加密落盘的 Key 密文。
+export function hasSavedKey(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return Boolean(window.localStorage.getItem(CIPHER_KEY));
+  } catch {
+    return false;
+  }
+}
+
+// saveKey 加密并落盘（默认 persist=true 保持管理端兼容；传 persist=false 仅留内存）。
+// 返回是否成功；失败时调用方应视为「没记住」。
+export async function saveKey(
+  plain: string,
+  options?: { persist?: boolean },
+): Promise<boolean> {
   const value = plain.trim();
   cachedPlain = value;
+  if (options?.persist === false) {
+    return true;
+  }
   if (!value) {
     await clearKey();
     return true;

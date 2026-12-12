@@ -628,6 +628,88 @@ export function translateError(text: string, tr: Translator): string {
     return tr("原始签名可续轮，篡改签名返回 HTTP {status}（未按规范 400 拒签）。", { status: tamperOther[1] });
   }
 
+  // GPT Official protocol summaries & check details
+  const gptSoftlandSum = trimmed.match(/^检测到非法参数返回 HTTP 200 软着陆\/静默忽略，核心协议校验通过 (\d+)\/(\d+)，判定为非官方渠道。$/);
+  if (gptSoftlandSum) {
+    return tr("检测到非法参数返回 HTTP 200 软着陆/静默忽略，核心协议校验通过 {a}/{b}，判定为非官方渠道。", {
+      a: gptSoftlandSum[1],
+      b: gptSoftlandSum[2],
+    });
+  }
+  const gptPassTierSum = trimmed.match(/^核心协议校验 (\d+)\/(\d+) 全部通过（service_tier=([^）]+)），符合 OpenAI Responses 官方协议特征。$/);
+  if (gptPassTierSum) {
+    return tr("核心协议校验 {a}/{b} 全部通过（service_tier={tier}），符合 OpenAI Responses 官方协议特征。", {
+      a: gptPassTierSum[1],
+      b: gptPassTierSum[2],
+      tier: gptPassTierSum[3],
+    });
+  }
+  const gptPassSum = trimmed.match(/^核心协议校验 (\d+)\/(\d+) 全部通过，符合 OpenAI Responses 官方协议特征。$/);
+  if (gptPassSum) {
+    return tr("核心协议校验 {a}/{b} 全部通过，符合 OpenAI Responses 官方协议特征。", {
+      a: gptPassSum[1],
+      b: gptPassSum[2],
+    });
+  }
+  const gptZeroSum = trimmed.match(/^核心协议校验 0\/(\d+) 全部未通过，判定为非官方 GPT \/ Responses 渠道。$/);
+  if (gptZeroSum) {
+    return tr("核心协议校验 0/{b} 全部未通过，判定为非官方 GPT / Responses 渠道。", { b: gptZeroSum[1] });
+  }
+  const gptPartialSum = trimmed.match(/^核心协议校验通过 (\d+)\/(\d+)，存在部分协议特征偏离，疑似中转改写或非官方通道。$/);
+  if (gptPartialSum) {
+    return tr("核心协议校验通过 {a}/{b}，存在部分协议特征偏离，疑似中转改写或非官方通道。", {
+      a: gptPartialSum[1],
+      b: gptPartialSum[2],
+    });
+  }
+  const gptNonReasonEffort = trimmed.match(/^非推理模型（([^）]+)），跳过 reasoning\.effort 校验$/);
+  if (gptNonReasonEffort) {
+    return tr("非推理模型（{model}），跳过 reasoning.effort 校验", { model: gptNonReasonEffort[1] });
+  }
+  const gptNonReasonEnc = trimmed.match(/^非推理模型（([^）]+)），跳过加密推理块检查$/);
+  if (gptNonReasonEnc) {
+    return tr("非推理模型（{model}），跳过加密推理块检查", { model: gptNonReasonEnc[1] });
+  }
+  const gptWireOk = trimmed.match(/^SSE 协议完整（([^，]+)，id=([^，]+)，in=(\d+)，out=(\d+)）$/);
+  if (gptWireOk) {
+    return tr("SSE 协议完整（{event}，id={id}，in={inTok}，out={outTok}）", {
+      event: gptWireOk[1],
+      id: gptWireOk[2],
+      inTok: gptWireOk[3],
+      outTok: gptWireOk[4],
+    });
+  }
+  const gptRejectParam = trimmed.match(/^HTTP (\d+) 严格拒绝越界参数（([\s\S]+)）$/);
+  if (gptRejectParam) {
+    return tr("HTTP {status} 严格拒绝越界参数（{detail}）", {
+      status: gptRejectParam[1],
+      detail: gptRejectParam[2],
+    });
+  }
+  const gptRejectEffort = trimmed.match(/^HTTP (\d+) 严格拒绝非法 reasoning\.effort(?:=ultra_invalid_tier|（([\s\S]+)）)$/);
+  if (gptRejectEffort) {
+    return gptRejectEffort[2]
+      ? tr("HTTP {status} 严格拒绝非法 reasoning.effort（{detail}）", { status: gptRejectEffort[1], detail: gptRejectEffort[2] })
+      : tr("HTTP {status} 严格拒绝非法 reasoning.effort=ultra_invalid_tier", { status: gptRejectEffort[1] });
+  }
+  const gptEncWithTok = trimmed.match(/^返回 reasoning\.encrypted_content（(\d+) 字符，reasoning_tokens=(\d+)）$/);
+  if (gptEncWithTok) {
+    return tr("返回 reasoning.encrypted_content（{chars} 字符，reasoning_tokens={tokens}）", {
+      chars: gptEncWithTok[1],
+      tokens: gptEncWithTok[2],
+    });
+  }
+  const gptEncOnly = trimmed.match(/^返回 reasoning\.encrypted_content（(\d+) 字符）$/);
+  if (gptEncOnly) {
+    return tr("返回 reasoning.encrypted_content（{chars} 字符）", { chars: gptEncOnly[1] });
+  }
+  const gptReasonTokOnly = trimmed.match(/^未回显 encrypted_content，但上报 reasoning_tokens=(\d+)（服务端已执行推理）$/);
+  if (gptReasonTokOnly) {
+    return tr("未回显 encrypted_content，但上报 reasoning_tokens={tokens}（服务端已执行推理）", {
+      tokens: gptReasonTokOnly[1],
+    });
+  }
+
   if (trimmed.includes("；") && !trimmed.includes("\n")) {
     const parts = trimmed.split("；");
     const mapped = parts.map((p) => translateError(p, tr));

@@ -49,9 +49,55 @@ const (
 )
 
 var (
-	claudeGateCNRe = regexp.MustCompile(`(?i)(只允许|仅允许|仅限|仅支持|请使用(?:官方)?)\s*(?:官方\s*)?claude\s*code`)
-	codexGateCNRe  = regexp.MustCompile(`(?i)(只允许|仅允许|仅限|仅支持|请使用(?:官方)?)\s*(?:官方\s*)?codex`)
+	claudeGateCNRe           = regexp.MustCompile(`(?i)(只允许|仅允许|仅限|仅支持|请使用(?:官方)?)\s*(?:官方\s*)?claude\s*code`)
+	codexGateCNRe            = regexp.MustCompile(`(?i)(只允许|仅允许|仅限|仅支持|请使用(?:官方)?)\s*(?:官方\s*)?codex`)
+	claudeCodeBillingLineRe  = regexp.MustCompile(`(?i)x-anthropic-billing-header\s*:\s*cc_version=[0-9a-zA-Z._-]{1,32}\s*;\s*cc_entrypoint=cli\s*;?`)
+	claudeCodeIdentityLineRe = regexp.MustCompile(`(?i)\b(?:you are|i am|i'm)\s+claude code,\s*anthropic's official cli for claude\.?`)
+	claudeMimicListPrefixRe  = regexp.MustCompile(`^\s*(?:\d+[.)]\s*|[-*>•]\s*)`)
 )
+
+// StripKnownClaudeMimicContext removes only the minimal two-block official CLI
+// identity prefix injected by chanshui when ClaudeCodeMimic is active
+// (x-anthropic-billing-header + "You are Claude Code, Anthropic's official CLI
+// for Claude."). Any additional system instructions or injected text remain
+// intact so injection detectors stay active under ClaudeCodeMimic.
+func StripKnownClaudeMimicContext(text string) string {
+	normalized := strings.ReplaceAll(text, "\u2019", "'")
+	rawLines := strings.Split(normalized, "\n")
+	type lineItem struct {
+		text    string
+		isFence bool
+	}
+	kept := make([]lineItem, 0, len(rawLines))
+	matchedAny := false
+	for _, raw := range rawLines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if claudeCodeBillingLineRe.MatchString(trimmed) || claudeCodeIdentityLineRe.MatchString(trimmed) {
+			matchedAny = true
+			rest := claudeCodeBillingLineRe.ReplaceAllString(trimmed, "")
+			rest = claudeCodeIdentityLineRe.ReplaceAllString(rest, "")
+			rest = claudeMimicListPrefixRe.ReplaceAllString(rest, "")
+			rest = strings.Trim(rest, " \t\r\"'`*:;,-•")
+			if rest != "" {
+				kept = append(kept, lineItem{text: rest})
+			}
+			continue
+		}
+		isFence := strings.HasPrefix(trimmed, "```") && len(trimmed) <= 16
+		kept = append(kept, lineItem{text: trimmed, isFence: isFence})
+	}
+	out := make([]string, 0, len(kept))
+	for _, item := range kept {
+		if matchedAny && item.isFence {
+			continue
+		}
+		out = append(out, item.text)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
 
 // NewClientIdentity returns a random 64-hex device ID and an RFC 4122 UUIDv4
 // session ID suitable for Anthropic metadata.user_id and Codex session headers.

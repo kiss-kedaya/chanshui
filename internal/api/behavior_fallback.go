@@ -8,10 +8,17 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/integrity"
 )
 
-// familyHasNumericBaseline reports whether the numeric bank has at least one
-// candidate in the claimed family. An alias whose exact id is absent can still
-// be attributed when the family has dated baselines.
+// familyHasNumericBaseline reports whether the numeric bank has either a direct
+// entry for model or at least one candidate in the claimed family. Checking
+// NumericModel(model) first ensures all enrolled models run numeric
+// fingerprinting even when their family label is non-standard.
 func familyHasNumericBaseline(bank *fingerprint.Bank, model string) bool {
+	if bank == nil {
+		return false
+	}
+	if bank.NumericModel(model) != nil {
+		return true
+	}
 	family := integrity.ModelFamily(model)
 	if family == "" {
 		return false

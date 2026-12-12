@@ -57,6 +57,11 @@ func DeepSeekSearch(ctx context.Context, c gateway.Client, timeout int) (Result,
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Key)
 	req.Header.Set("Content-Type", "application/json")
+	ua := strings.TrimSpace(c.UA)
+	if ua == "" {
+		ua = gateway.DefaultCompatibleUA
+	}
+	req.Header.Set("User-Agent", ua)
 	client := c.HTTP
 	if client == nil {
 		client = http.DefaultClient

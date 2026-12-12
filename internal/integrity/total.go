@@ -51,6 +51,8 @@ var sectionWeight = map[string]int{
 	"deepseek_official": 10,
 	// Kimi Vendor Verifier (KVV) contract suite (runs automatically on kimi-* / moonshot-* models).
 	"kimi_kvv": 10,
+	// GPT official protocol fidelity suite (runs automatically on GPT/Codex/o-series models).
+	"gpt_official": 10,
 }
 
 // Compose rescales applicable weights so they sum to 100, then scores each

@@ -149,7 +149,7 @@ test("AuditHero renders site-wide today and total audit counts including API bre
   assert.match(html, /网页 14,617 · API 50,784/);
 });
 
-test("DetectPage wraps 高级设置, decouples Hint from label, and keeps 缓存读写 mounted", () => {
+test("DetectPage renders 3 calibrated presets, collapsible custom options, honest key-storage, and zero-trust local-run callout", () => {
   const DetectPage = loadComponent("app/page.tsx", {
     "next/navigation": { useRouter: () => ({ push: () => {} }) },
     "next/link": {
@@ -159,10 +159,41 @@ test("DetectPage wraps 高级设置, decouples Hint from label, and keeps 缓存
   }).default;
 
   const html = renderToStaticMarkup(React.createElement(DetectPage));
+  // 3 calibrated preset cards with fast selected by default
+  assert.match(html, /role="radiogroup"/);
+  assert.match(html, /data-preset="fast"[^>]*aria-checked="true"|aria-checked="true"[^>]*data-preset="fast"/);
+  assert.match(html, /data-preset="standard"[^>]*aria-checked="false"|aria-checked="false"[^>]*data-preset="standard"/);
+  assert.match(html, /data-preset="deep"[^>]*aria-checked="false"|aria-checked="false"[^>]*data-preset="deep"/);
+  assert.match(html, /极速验真/);
+  assert.match(html, /≈ 1\.5–3 万 tok/);
+  assert.match(html, /约 30 秒/);
+  assert.match(html, /约 \$0\.05–\$0\.2/);
+  assert.match(html, /完整体检/);
+  assert.match(html, /≈ 6–12 万 tok/);
+  assert.match(html, /约 2 分钟/);
+  assert.match(html, /约 \$0\.3–\$1\.2/);
+  assert.match(html, /深度取证/);
+  assert.match(html, /≈ 15–28 万 tok/);
+  assert.match(html, /约 3–5 分钟/);
+  assert.match(html, /约 \$1\.0–\$3\.5/);
+  assert.match(html, /提交即分享 · 报告保留 30 天/);
+
+  // Key-storage honesty + Zero-Trust Local-Run Callout
+  assert.match(html, /id="remember-key"[^>]*type="checkbox"/);
+  assert.doesNotMatch(html, /id="remember-key"[^>]*checked=""/);
+  assert.match(html, /在本机浏览器加密记住密钥（AES-GCM）/);
+  assert.match(html, /不放心填入付费 Key/);
+  assert.match(html, /docker run --rm -p 8770:8770 ghcr\.io\/kiss-kedaya\/chanshui:latest/);
+  assert.match(html, /https:\/\/github\.com\/kiss-kedaya\/chanshui\/releases\/latest/);
+
+  // Collapsible custom options retain all 5 fine-grained toggles cleanly
+  assert.match(html, /<details class="custom-options">/);
+  assert.match(html, /高级自定义选项/);
   assert.match(html, /高级设置/);
   assert.match(html, /仅测识图与推理/);
   assert.match(html, /缓存读写/);
   assert.match(html, /Claude 深度体检/);
+  assert.match(html, /强制缓存检测/);
   assert.match(html, /class="opt-new-badge"/);
   assert.match(html, /多轮对话/);
   assert.match(
@@ -184,6 +215,9 @@ test("DetectPage wraps 高级设置, decouples Hint from label, and keeps 缓存
 
   const src = fs.readFileSync(path.join(__dirname, "../app/page.tsx"), "utf8");
   assert.match(src, /\{tr\("高级设置"\)\}/);
+  assert.match(src, /密钥默认仅留内存、不写历史库；勾选「记住密钥」时才以 AES-GCM 加密存于本机浏览器/);
+  assert.match(src, /if \(rememberKey\)\s*\{\s*const saved = await saveKey\(key\)/);
+  assert.match(src, /setMemoryKey\(key\)/);
   // Hint must not be nested inside any <label>
   assert.doesNotMatch(src, /<label\b(?:(?!<\/label>)[\s\S])*?<Hint\b(?:(?!<\/label>)[\s\S])*?<\/label>/);
   // 缓存读写 chip remains mounted even when conversationOn is true
@@ -197,6 +231,19 @@ test("DetectPage wraps 高级设置, decouples Hint from label, and keeps 缓存
   assert.match(src, /id="effort"[\s\S]*?disabled=\{busy \|\| asking\}/);
   assert.match(src, /id="question"[\s\S]*?disabled=\{busy \|\| asking\}/);
   assert.match(src, /type="button"[\s\S]*?aria-busy=\{asking\}/);
+});
+
+test("keyvault defaults to memory-only helper without writing browser storage", async () => {
+  const kv = appRequire("@/lib/keyvault");
+  assert.equal(kv.hasSavedKey(), false);
+  kv.setMemoryKey("  sk-memory-only-key  ");
+  assert.equal(await kv.loadKey(), "sk-memory-only-key");
+  assert.equal(kv.hasSavedKey(), false);
+  assert.equal(await kv.saveKey("sk-transient", { persist: false }), true);
+  assert.equal(await kv.loadKey(), "sk-transient");
+  assert.equal(kv.hasSavedKey(), false);
+  await kv.clearKey();
+  assert.equal(await kv.loadKey(), "");
 });
 
 test("home.css establishes non-trapping stacking clearance, wrapped ModelPicker status, calm ErrorFold, wider ModelPicker family, and squircle pill opt-out", () => {
@@ -214,11 +261,15 @@ test("home.css establishes non-trapping stacking clearance, wrapped ModelPicker 
   assert.match(css, /\.error-mark,\s*\.error-mark \.error-ring\s*\{\s*animation:\s*none;/);
   assert.match(css, /\.select-popover\[data-placement="top"\]/);
   assert.match(css, /@supports \(corner-shape: squircle\)\s*\{\s*\.opt-chip\s*\{\s*corner-shape:\s*round;/);
+  // Mobile first-fold rescue & desktop duplicate-counter cleanup
+  assert.match(css, /@media \(min-width: 761px\)\s*\{[\s\S]*?\.hero-stats\s*\{\s*display:\s*none;/);
+  assert.match(css, /@media \(max-width: 760px\)\s*\{[\s\S]*?\.opening\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-direction:\s*column;[\s\S]*?\.opening > \.connection-card\s*\{[\s\S]*?order:\s*-1;/);
 });
 
 test("M2 i18n keys resolve across all 6 locales with zero duplicates", () => {
   const { rows } = appRequire("@/lib/i18n-rows");
   const { homeRows } = appRequire("@/lib/i18n-rows-home");
+  const { AUDIT_PRESETS } = appRequire("@/lib/token-usage");
 
   assert.ok(Array.isArray(homeRows) && homeRows.length >= 16);
   const seen = new Map();
@@ -254,22 +305,46 @@ test("M2 i18n keys resolve across all 6 locales with zero duplicates", () => {
   for (const label of ["模型指纹", "隐藏注入", "签名验真", "推理表现", "识图能力", "反作弊拦截"]) {
     assert.ok(seen.has(label), `Missing AuditHero point key: ${label}`);
   }
+  for (const spec of AUDIT_PRESETS) {
+    assert.ok(seen.has(spec.title), `Missing preset title key: ${spec.title}`);
+    assert.ok(seen.has(spec.duration), `Missing preset duration key: ${spec.duration}`);
+    assert.ok(seen.has(spec.summary), `Missing preset summary key: ${spec.summary}`);
+    if (spec.badge) assert.ok(seen.has(spec.badge), `Missing preset badge key: ${spec.badge}`);
+  }
+  for (const dur of ["约 30 秒", "约 1 分钟", "约 2 分钟", "约 2–4 分钟", "约 3–5 分钟"]) {
+    assert.ok(seen.has(dur), `Missing duration key: ${dur}`);
+  }
 });
 
-test("DeepCheckBanner renders desktop floating notice with NEW badge, CTA, and dismiss button", () => {
-  const DeepCheckBanner = loadComponent("components/DeepCheckBanner.tsx", {
-    "next/navigation": {
-      usePathname: () => "/",
-      useRouter: () => ({ push: () => {} }),
-    },
-  }).default;
-
+test("DeepCheckBanner is retired and returns empty markup", () => {
+  const DeepCheckBanner = loadComponent("components/DeepCheckBanner.tsx").default;
   const html = renderToStaticMarkup(React.createElement(DeepCheckBanner));
-  assert.match(html, /class="deep-banner-wrap"/);
-  assert.match(html, /class="deep-banner-badge"/);
-  assert.match(html, />NEW</);
-  assert.match(html, /Claude 深度体检已升级/);
-  assert.match(html, /title="Claude 深度体检已升级/);
-  assert.match(html, /立即体验/);
-  assert.match(html, /aria-label="关闭提示"/);
+  assert.equal(html, "");
+});
+
+test("DetectPage translates presets, key honesty copy, and local-run callout across all non-zh locales", () => {
+  const realI18n = appRequire("@/lib/i18n");
+  for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
+    const DetectPage = loadComponent("app/page.tsx", {
+      "next/navigation": { useRouter: () => ({ push: () => {} }) },
+      "next/link": {
+        default: ({ href, children, ...props }) =>
+          React.createElement("a", { href, ...props }, children),
+      },
+      "@/lib/i18n": {
+        ...realI18n,
+        useI18n: () => ({
+          lang,
+          follow: false,
+          locale: realI18n.intlLocale(lang),
+          t: (source, vars) => realI18n.translate(lang, source, vars),
+          setLang: () => {},
+        }),
+      },
+    }).default;
+
+    const html = renderToStaticMarkup(React.createElement(DetectPage));
+    assert.doesNotMatch(html, /极速验真|完整体检|深度取证|高级自定义选项|不放心填入付费/, `Leaked Simplified Chinese on / in locale ${lang}`);
+    assert.match(html, /docker run --rm -p 8770:8770 ghcr\.io\/kiss-kedaya\/chanshui:latest/);
+  }
 });

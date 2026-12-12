@@ -167,7 +167,7 @@ func TestNumericResamplesInvalidAnswersWithinChallengeBudget(t *testing.T) {
 	}
 }
 
-func TestNumericAliasUsesFamilyBaseline(t *testing.T) {
+func TestNumericAliasUsesFamilyBaselineAndKeepsSamplingOnMismatch(t *testing.T) {
 	s, _, _, _ := testSetup(t)
 	var calls atomic.Int32
 	answer := bankSample(t, s, "deepseek-v4-flash", 315)
@@ -181,15 +181,30 @@ func TestNumericAliasUsesFamilyBaseline(t *testing.T) {
 		})
 	}))
 	defer up.Close()
+	// Requesting "deepseek-flash" (canonicalized to v4.1-flash) against a
+	// "deepseek-v4-flash" sample is a non-match with TopProb < 0.999 after 3
+	// samples, so the loop must NOT early-stop at 0.90 and must sample up to 10.
 	result, err := s.numeric(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "deepseek-flash", Timeout: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := result.(map[string]any)
-	if out["basis"] != "numeric" || out["used_outputs"] != 3 || out["top_model"] == "" {
+	if out["basis"] != "numeric" || out["top_model"] == "" {
 		t.Fatalf("alias did not use numeric family baseline: %+v", out)
 	}
-	if calls.Load() != 3 {
-		t.Fatalf("calls=%d", calls.Load())
+	used, _ := out["used_outputs"].(int)
+	if used <= 3 {
+		t.Fatalf("mismatched candidate stopped prematurely at %d outputs (prob=%v)", used, out["top_prob"])
+	}
+
+	// Claiming the matching model "deepseek-v4-flash" early-stops at 3 once TopProb >= 0.90.
+	calls.Store(0)
+	matchedRes, err := s.numeric(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "deepseek-v4-flash", Timeout: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchedOut := matchedRes.(map[string]any)
+	if matchedOut["basis"] != "numeric" || matchedOut["used_outputs"] != 3 || calls.Load() != 3 {
+		t.Fatalf("matched model should early-stop at 3: used=%v calls=%d prob=%v", matchedOut["used_outputs"], calls.Load(), matchedOut["top_prob"])
 	}
 }

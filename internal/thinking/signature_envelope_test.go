@@ -168,3 +168,106 @@ func TestV4WithTimestampStillForgedAndStaleF21StillNotFresh(t *testing.T) {
 		t.Fatalf("stale ch.f21 (>300s) MUST stay Fresh=false Stale=true Authentic=false: %+v", sInfo)
 	}
 }
+
+func TestNaiveForgedV4GarbageRejected(t *testing.T) {
+	now := time.Now()
+	highEntropy := make([]byte, 240)
+	for i := range highEntropy {
+		highEntropy[i] = byte((i*73 + 19) & 0xff)
+	}
+	zeroBytes := make([]byte, 240)
+
+	validHdr := append(pbInt(1, 20), pbInt(3, 2)...)
+	validHdr = append(validHdr, pbInt(7, 1)...)
+	validHdr = append(validHdr, pbBytes(8, []byte("thinking"))...)
+
+	cases := []struct {
+		name string
+		sig  string
+	}{
+		{
+			name: "raw_random_240B_in_outer_f2",
+			sig:  base64.StdEncoding.EncodeToString(append(pbInt(1, 4), pbBytes(2, highEntropy)...)),
+		},
+		{
+			name: "naive_f1_240B_no_aead_no_header",
+			sig:  base64.StdEncoding.EncodeToString(append(pbInt(1, 4), pbBytes(2, pbBytes(1, highEntropy))...)),
+		},
+		{
+			name: "naive_f5_240B_no_aead_no_header",
+			sig:  base64.StdEncoding.EncodeToString(append(pbInt(1, 4), pbBytes(2, pbBytes(5, highEntropy))...)),
+		},
+		{
+			name: "valid_aead_sizes_but_all_zero_ciphertext",
+			sig: func() string {
+				mid := pbBytes(1, validHdr)
+				mid = append(mid, pbBytes(2, make([]byte, 12))...)
+				mid = append(mid, pbBytes(3, make([]byte, 12))...)
+				mid = append(mid, pbBytes(4, make([]byte, 48))...)
+				mid = append(mid, pbBytes(5, zeroBytes)...)
+				outer := append(pbInt(1, 4), pbBytes(2, mid)...)
+				outer = append(outer, pbInt(3, 1)...)
+				return base64.StdEncoding.EncodeToString(outer)
+			}(),
+		},
+		{
+			name: "valid_aead_sizes_but_raw_nonproto_header",
+			sig: func() string {
+				mid := pbBytes(1, []byte("thinking"))
+				mid = append(mid, pbBytes(2, make([]byte, 12))...)
+				mid = append(mid, pbBytes(3, make([]byte, 12))...)
+				mid = append(mid, pbBytes(4, make([]byte, 48))...)
+				mid = append(mid, pbBytes(5, highEntropy)...)
+				outer := append(pbInt(1, 4), pbBytes(2, mid)...)
+				return base64.StdEncoding.EncodeToString(outer)
+			}(),
+		},
+		{
+			name: "valid_aead_sizes_but_header_missing_metadata",
+			sig: func() string {
+				mid := pbBytes(1, pbBytes(8, []byte("thinking")))
+				mid = append(mid, pbBytes(2, make([]byte, 12))...)
+				mid = append(mid, pbBytes(3, make([]byte, 12))...)
+				mid = append(mid, pbBytes(4, make([]byte, 48))...)
+				mid = append(mid, pbBytes(5, highEntropy)...)
+				outer := append(pbInt(1, 4), pbBytes(2, mid)...)
+				return base64.StdEncoding.EncodeToString(outer)
+			}(),
+		},
+		{
+			name: "v4_wrong_mac_length",
+			sig: func() string {
+				mid := pbBytes(1, validHdr)
+				mid = append(mid, pbBytes(2, make([]byte, 12))...)
+				mid = append(mid, pbBytes(3, make([]byte, 12))...)
+				mid = append(mid, pbBytes(4, make([]byte, 16))...)
+				mid = append(mid, pbBytes(5, highEntropy)...)
+				outer := append(pbInt(1, 4), pbBytes(2, mid)...)
+				return base64.StdEncoding.EncodeToString(outer)
+			}(),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			info := InspectSignature(tc.sig, now)
+			if !info.Forged || info.Authentic {
+				t.Fatalf("%s must be rejected as forged (Forged=true, Authentic=false), got %+v", tc.name, info)
+			}
+		})
+	}
+
+	// Genuine short v4 envelope (48B high-entropy ciphertext + valid AEAD + header) must still pass.
+	shortCipher := highEntropy[:48]
+	mid := pbBytes(1, validHdr)
+	mid = append(mid, pbBytes(2, make([]byte, 12))...)
+	mid = append(mid, pbBytes(3, make([]byte, 12))...)
+	mid = append(mid, pbBytes(4, make([]byte, 48))...)
+	mid = append(mid, pbBytes(5, shortCipher)...)
+	outer := append(pbInt(1, 4), pbBytes(2, mid)...)
+	outer = append(outer, pbInt(3, 1)...)
+	shortV4 := base64.StdEncoding.EncodeToString(outer)
+	if info := InspectSignature(shortV4, now); info.Forged || !info.Authentic {
+		t.Fatalf("genuine short v4 envelope must remain authentic: %+v", info)
+	}
+}

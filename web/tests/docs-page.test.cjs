@@ -52,6 +52,16 @@ test("DocsPage SSR renders loading skeleton with aria-busy and complete tablist/
   assert.match(html, />Python</);
   assert.match(html, />Node\.js</);
   assert.match(html, /token_inflation/);
+  // v0.1.110 updates: 30d retention, preset, claude_deep, force_cache, conversation, gpt_official, verify & badge
+  assert.match(html, /30 天/);
+  assert.doesNotMatch(html, /24 小时/);
+  assert.match(html, /preset/);
+  assert.match(html, /claude_deep/);
+  assert.match(html, /force_cache/);
+  assert.match(html, /conversation/);
+  assert.match(html, /gpt_official/);
+  assert.match(html, /证书验签/);
+  assert.match(html, /验真徽章/);
 });
 
 test("DocsPage translates line 117 vision + DeepSeek note across all non-zh locales", () => {

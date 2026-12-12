@@ -94,9 +94,10 @@ func TestBuildTotalChatWithoutCacheStill100(t *testing.T) {
 	}
 }
 
-// Behavioral attribution has no numeric baseline, so it can never take points
-// away: it is a likeness hint, not proof of substitution.
-func TestBuildTotalBehavioralAttributionNeverCostsPoints(t *testing.T) {
+// Behavioral attribution has no numeric baseline, so it must be excluded from
+// the weighted channel score (Applicable=false, Known=false, Points=0) instead
+// of awarding a free 10/10 on weight 36.
+func TestBuildTotalBehavioralAttributionExcludedFromMainScore(t *testing.T) {
 	cases := []struct {
 		name, family, top string
 		low               bool
@@ -108,17 +109,26 @@ func TestBuildTotalBehavioralAttributionNeverCostsPoints(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			v := Verdict{Fingerprint: map[string]any{
-				"basis":          "behavioral",
-				"family":         tc.family,
-				"top_model":      tc.top,
-				"top_prob":       0.934,
-				"used_outputs":   3,
-				"low_confidence": tc.low,
-			}}
-			part := fingerprintPart(buildTotal(v, "deepseek-flash"))
-			if part.Points != 10 || part.Contribution != part.Coefficient {
-				t.Fatalf("behavioral fingerprint scored %+v", part)
+			v := Verdict{
+				Fingerprint: map[string]any{
+					"basis":          "behavioral",
+					"family":         tc.family,
+					"top_model":      tc.top,
+					"top_prob":       0.934,
+					"used_outputs":   3,
+					"low_confidence": tc.low,
+				},
+				Injection: map[string]any{"score": 10},
+				Tools:     map[string]any{"pass": true},
+				Web:       map[string]any{"status": "pass", "pass": true, "protocol": "messages"},
+			}
+			total := buildTotal(v, "deepseek-flash")
+			part := fingerprintPart(total)
+			if part.Applicable || part.Known || part.Points != 0 || part.Coefficient != 0 || part.Contribution != 0 {
+				t.Fatalf("behavioral fingerprint must be excluded, got %+v", part)
+			}
+			if total.Score != 100 {
+				t.Fatalf("other passing sections should reweight to 100, got %d (%+v)", total.Score, total.Parts)
 			}
 		})
 	}
@@ -471,7 +481,78 @@ func TestChannelVisionConnectivityEdgeCases(t *testing.T) {
 	}
 }
 
-func TestFinishQuestionSelfGradeLockedOnDeterministicTrapTag(t *testing.T) {
+func TestChannelVisionPlausibilityGuard(t *testing.T) {
+	cases := []struct {
+		name   string
+		vision map[string]any
+		wantPt int
+	}{
+		{
+			name: "v2_blind_42_rejected",
+			vision: map[string]any{
+				"chart_version": "v2-20bar-sum",
+				"recognized":    true,
+				"score":         50,
+				"earned":        0,
+				"question":      map[string]any{"expected": "2200", "answer": "最终答案: 42", "earned": 0},
+			},
+			wantPt: 0,
+		},
+		{
+			name: "v2_plausible_within_25pct_accepted",
+			vision: map[string]any{
+				"chart_version": "v2-20bar-sum",
+				"recognized":    true,
+				"score":         50,
+				"earned":        0,
+				"question":      map[string]any{"expected": "2200", "answer": "最终答案: 1950", "earned": 0},
+			},
+			wantPt: 1,
+		},
+		{
+			name: "v2_earned_positive_accepted",
+			vision: map[string]any{
+				"chart_version": "v2-20bar-sum",
+				"recognized":    true,
+				"score":         90,
+				"earned":        16,
+				"question":      map[string]any{"expected": "2200", "answer": "最终答案: 2201", "earned": 16},
+			},
+			wantPt: 1,
+		},
+		{
+			name: "legacy_40bar_in_range_accepted",
+			vision: map[string]any{
+				"recognized": true,
+				"score":      50,
+				"earned":     0,
+				"question":   map[string]any{"expected": "180", "answer": "最终答案: 210", "earned": 0},
+			},
+			wantPt: 1,
+		},
+		{
+			name: "legacy_40bar_out_of_range_rejected",
+			vision: map[string]any{
+				"recognized": true,
+				"score":      50,
+				"earned":     0,
+				"question":   map[string]any{"expected": "180", "answer": "最终答案: 9999", "earned": 0},
+			},
+			wantPt: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			total := buildTotal(Verdict{Vision: tc.vision}, "claude-opus-5-5")
+			vis, ok := findPart(total.Parts, "vision")
+			if !ok || vis.Points != tc.wantPt || vis.MaxPoints != 1 {
+				t.Fatalf("vision part = %+v, want points=%d", vis, tc.wantPt)
+			}
+		})
+	}
+}
+
+func TestFinishQuestionDeterministicJudgeOnlyNoSelfGradeOracle(t *testing.T) {
 	var calls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -508,15 +589,15 @@ func TestFinishQuestionSelfGradeLockedOnDeterministicTrapTag(t *testing.T) {
 		t.Fatalf("unexpected trap verdict: earned=%d tags=%v", res.Earned, res.Tags)
 	}
 
-	// Non-trap wrong answer (999 -> earned=0, tags=[]): self-grade is still allowed.
+	// Non-trap wrong answer (999): self-grade oracle is completely killed; deterministic iq.Judge is sole truth.
 	res2, err := s.finishQuestion(context.Background(), g, req, item, gateway.Metrics{Answer: "最终答案: 999"}, nil, "最终答案: 999")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("self-grade called %d times on untagged wrong answer, want 1", calls.Load())
+	if calls.Load() != 0 {
+		t.Fatalf("self-grade called %d times on wrong answer, want 0", calls.Load())
 	}
-	if res2.Earned != 12 || len(res2.Tags) != 1 || res2.Tags[0] != "自评" {
-		t.Fatalf("unexpected self-grade verdict: earned=%d tags=%v", res2.Earned, res2.Tags)
+	if res2.Earned != 0 || len(res2.Tags) != 0 {
+		t.Fatalf("unexpected deterministic wrong verdict: earned=%d tags=%v", res2.Earned, res2.Tags)
 	}
 }

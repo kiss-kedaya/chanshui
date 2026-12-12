@@ -165,6 +165,8 @@ test("Sidebar helpers handle pending badges, active report matching, and scroll 
   const html = renderToStaticMarkup(React.createElement(Sidebar));
   assert.match(html, /aria-controls="sidebar-history-list"/);
   assert.match(html, /id="sidebar-history-list"/);
+  assert.doesNotMatch(html, /class="sidebar-nav"/);
+  assert.match(html, /报告保留 30 天/);
 });
 
 test("TopBar marks the active navigation item with aria-current=page", () => {

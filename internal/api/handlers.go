@@ -24,14 +24,18 @@ import (
 
 // Options controls local runtime and test transport injection.
 type Options struct {
-	AutoSync     bool
-	AllowPrivate bool
-	SkipRecover  bool
-	HTTP         *http.Client
-	ReleasesURL  string
-	Workers      int
-	QueueSize    int
-	MaxRequests  int
+	AutoSync           bool
+	AllowPrivate       bool
+	SkipRecover        bool
+	HTTP               *http.Client
+	ReleasesURL        string
+	Workers            int
+	QueueSize          int
+	MaxRequests        int
+	DetectRatePerMin   int
+	ModelsRatePerMin   int
+	AskRatePerMin      int
+	MaxActiveJobsPerIP int
 }
 type Server struct {
 	bankMu         sync.RWMutex
@@ -48,6 +52,11 @@ type Server struct {
 	adminMu        sync.Mutex
 	adminHits      map[string]feedbackWindow
 	adminToken     string
+	certSecret     string
+	detectLimiter  *slidingLimiter
+	modelsLimiter  *slidingLimiter
+	askLimiter     *slidingLimiter
+	activeByIP     map[string]int
 	ctx            context.Context
 	stop           context.CancelFunc
 	wg             sync.WaitGroup
@@ -71,6 +80,9 @@ type Request struct {
 	Concurrency int    `json:"concurrency"`
 	Timeout     int    `json:"timeout"`
 	Cache       bool   `json:"cache"`
+	// Preset selects a detection profile ("fast" | "standard" | "deep").
+	// Empty keeps the legacy default behavior for backward compatibility.
+	Preset string `json:"preset,omitempty"`
 	// Conversation runs the reasoning paper as one serial chat thread so a
 	// gateway that classifies or re-routes mid-session shows up as a cache drop.
 	Conversation bool `json:"conversation,omitempty"`
@@ -110,6 +122,7 @@ type Verdict struct {
 	ForceCache       any                    `json:"force_cache,omitempty"`
 	DeepSeekOfficial any                    `json:"deepseek_official,omitempty"`
 	KimiKVV          any                    `json:"kimi_kvv,omitempty"`
+	GPTOfficial      any                    `json:"gpt_official,omitempty"`
 	Vision           any                    `json:"vision"`
 	Conversation     any                    `json:"conversation,omitempty"`
 	Cache            any                    `json:"cache"`
@@ -135,6 +148,7 @@ type Task struct {
 	ExpiresAt    int64   `json:"expires_at"`
 	Source       string  `json:"-"`
 	persistMu    sync.Mutex
+	lastPersist  time.Time
 	controlHash  string
 	visitorHash  string
 	finished     time.Time
@@ -183,12 +197,44 @@ func New(store *history.Store, opts Options) (*Server, error) {
 		return nil, fmt.Errorf("worker/queue/request 配置超过上限")
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	keys, e := newSealer()
+	keys, e := newSealerWithStore(store)
 	if e != nil {
 		stop()
 		return nil, e
 	}
-	s := &Server{tasks: map[string]*Task{}, store: store, bank: b, opts: opts, ctx: ctx, stop: stop, queue: make(chan queuedJob, opts.QueueSize), globalSem: make(chan struct{}, opts.MaxRequests), keys: keys}
+	certSecret, e := loadOrCreateCertSecret(store)
+	if e != nil {
+		stop()
+		return nil, e
+	}
+	detectRate := opts.DetectRatePerMin
+	if detectRate <= 0 {
+		detectRate = defaultDetectRatePerMin
+	}
+	modelsRate := opts.ModelsRatePerMin
+	if modelsRate <= 0 {
+		modelsRate = defaultModelsRatePerMin
+	}
+	askRate := opts.AskRatePerMin
+	if askRate <= 0 {
+		askRate = defaultAskRatePerMin
+	}
+	s := &Server{
+		tasks:         map[string]*Task{},
+		store:         store,
+		bank:          b,
+		opts:          opts,
+		ctx:           ctx,
+		stop:          stop,
+		queue:         make(chan queuedJob, opts.QueueSize),
+		globalSem:     make(chan struct{}, opts.MaxRequests),
+		keys:          keys,
+		certSecret:    certSecret,
+		detectLimiter: newSlidingLimiter(detectRate, time.Minute),
+		modelsLimiter: newSlidingLimiter(modelsRate, time.Minute),
+		askLimiter:    newSlidingLimiter(askRate, time.Minute),
+		activeByIP:    map[string]int{},
+	}
 	s.feedbackLimits = map[string]feedbackWindow{}
 	s.publicHits = map[string]time.Time{}
 	s.adminHits = map[string]feedbackWindow{}
@@ -237,6 +283,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/history/{id}", s.detail)
 	m.HandleFunc("GET /api/reports/{id}", s.report)
 	m.HandleFunc("GET /api/reports/{id}/vision.png", s.visionImage)
+	m.HandleFunc("GET /api/reports/{id}/verify", s.verifyReport)
+	m.HandleFunc("GET /api/reports/{id}/badge.svg", s.reportBadge)
 	m.HandleFunc("POST /api/models", s.models)
 	m.HandleFunc("POST /api/ask", s.ask)
 	m.HandleFunc("POST /api/feedback", s.feedback)
@@ -298,6 +346,12 @@ func (s *Server) validate(q *Request, model bool) error {
 	}
 	if q.Concurrency < 0 || q.Concurrency > 32 {
 		return fmt.Errorf("并发应在 0～32，0 表示当前有限探针全部并行")
+	}
+	q.Preset = strings.ToLower(strings.TrimSpace(q.Preset))
+	switch q.Preset {
+	case "", "fast", "standard", "deep":
+	default:
+		return fmt.Errorf("检测预设无效（仅支持 fast / standard / deep）")
 	}
 
 	return nil
@@ -374,6 +428,12 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 		reply(w, 503, map[string]string{"error": "服务正在平滑切换，当前不接收新检测"})
 		return
 	}
+	ip := clientIP(r)
+	if ok, wait := s.detectLimiter.allow(ip); !ok {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", wait))
+		reply(w, http.StatusTooManyRequests, map[string]any{"error": "提交检测过于频繁，请稍后再试", "retry_after": wait})
+		return
+	}
 	var q Request
 	if !s.readJSON(w, r, &q, true, true) {
 		return
@@ -394,7 +454,6 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	}
 	t := &Task{ID: id, ReportID: id, Status: "queued", BaseURL: q.BaseURL, Model: q.Model, CreatedAt: time.Now().UTC().Format(time.RFC3339), ExpiresAt: time.Now().Add(history.JobTTL).Unix(), controlHash: controlHash(token), visitorHash: visitorHashOf(r), answers: map[string]QuestionResult{}}
 	rng := mathrand.New(mathrand.NewSource(time.Now().UnixNano()))
-	t.questions = append(iq.GenerateBattery(rng), iq.GenChart(rng))
 	t.Verdict.Protocol = q.Protocol
 	t.Verdict.ScoringVersion = "2026-12-13-v11-channel-split"
 	var selected map[string]bool
@@ -403,6 +462,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 		q.Conversation = false
 		q.ClaudeDeep = false
 		q.ForceCache = false
+		t.questions = append(iq.GenerateBattery(rng), iq.GenChart(rng))
 		t.Verdict.Sections = []string{"iq", "vision"}
 		selected = map[string]bool{"iq": true, "vision": true}
 		t.Probes = []Probe{{ID: "vision", Name: "识图能力", Status: "queued"}}
@@ -413,7 +473,49 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 			t.Probes = append(t.Probes, Probe{ID: item.ID, Name: item.Title, Status: "queued"})
 			selected[item.ID] = true
 		}
+	} else if q.Preset == "fast" {
+		q.Cache = false
+		q.Conversation = false
+		q.ClaudeDeep = false
+		q.ForceCache = false
+		t.questions = []iq.Question{}
+		fastSections := []string{"fingerprint", "injection", "tools"}
+		t.Probes = []Probe{
+			{ID: "fingerprint", Name: "模型指纹归因", Status: "queued"},
+			{ID: "injection", Name: "注入大小", Status: "queued"},
+			{ID: "tools", Name: "工具调用检测", Status: "queued"},
+		}
+		if gateway.IsClaude(q.Model) {
+			fastSections = append(fastSections, "thinking")
+			t.Probes = append(t.Probes, Probe{ID: "thinking", Name: "思维链回传", Status: "queued"})
+		}
+		if gateway.IsDeepSeek(q.Model) {
+			fastSections = append(fastSections, "deepseek_official")
+			t.Probes = append(t.Probes, Probe{ID: "deepseek_official", Name: "DeepSeek 原厂鉴定", Status: "queued"})
+		}
+		if gateway.IsKimi(q.Model) {
+			fastSections = append(fastSections, "kimi_kvv")
+			t.Probes = append(t.Probes, Probe{ID: "kimi_kvv", Name: "Kimi KVV 校验", Status: "queued"})
+		}
+		if gateway.IsGPTCacheModel(q.Model) {
+			fastSections = append(fastSections, "gpt_official")
+			t.Probes = append(t.Probes, Probe{ID: "gpt_official", Name: "GPT 官方协议", Status: "queued"})
+		}
+		t.Verdict.Sections = fastSections
+		selected = make(map[string]bool, len(fastSections))
+		for _, sec := range fastSections {
+			selected[sec] = true
+		}
 	} else {
+		if q.Preset == "deep" {
+			q.Cache = true
+			q.Conversation = true
+			if gateway.IsClaude(q.Model) {
+				q.ClaudeDeep = true
+				q.ForceCache = true
+			}
+		}
+		t.questions = append(iq.GenerateBattery(rng), iq.GenChart(rng))
 		t.Probes = []Probe{{ID: "fingerprint", Name: "模型指纹归因", Status: "queued"}, {ID: "injection", Name: "注入大小", Status: "queued"}, {ID: "tools", Name: "工具调用检测", Status: "queued"}, {ID: "web", Name: "联网检测", Status: "queued"}, {ID: "knowledge", Name: "知识截止日期", Status: "queued"}, {ID: "token_inflation", Name: "Token 膨胀检测", Status: "queued"}, {ID: "vision", Name: "识图能力", Status: "queued"}}
 		if q.Cache && !q.Conversation {
 			t.Probes = append(t.Probes[:2], append([]Probe{{ID: "cache", Name: "缓存读写验证", Status: "queued"}}, t.Probes[2:]...)...)
@@ -432,6 +534,9 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 		}
 		if gateway.IsKimi(q.Model) {
 			t.Probes = append(t.Probes, Probe{ID: "kimi_kvv", Name: "Kimi KVV 校验", Status: "queued"})
+		}
+		if gateway.IsGPTCacheModel(q.Model) {
+			t.Probes = append(t.Probes, Probe{ID: "gpt_official", Name: "GPT 官方协议", Status: "queued"})
 		}
 		for _, item := range t.questions {
 			if item.ID == "vision" {
@@ -456,18 +561,29 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 		reply(w, 429, map[string]string{"error": "检测队列已满，请稍后再提交"})
 		return
 	}
+	if !s.takeActiveJobLocked(ip) {
+		cancel()
+		w.Header().Set("Retry-After", "5")
+		reply(w, 429, map[string]string{"error": "当前 IP 同时进行的检测已达上限，请等待完成后再试"})
+		return
+	}
 	progress, _ := json.Marshal(t.Probes)
 	raw, _ := json.Marshal(t.Verdict)
 	questions, _ := json.Marshal(t.questions)
-	historyID, e := s.store.CreateJob(r.Context(), history.Record{ReportID: id, CreatedAt: t.CreatedAt, BaseURL: t.BaseURL, Model: t.Model, Verdict: raw, Questions: questions}, progress, t.controlHash, t.visitorHash)
+	historyID, e := s.store.CreateJob(r.Context(), history.Record{ReportID: id, Source: "web", CreatedAt: t.CreatedAt, BaseURL: t.BaseURL, Model: t.Model, Verdict: raw, Questions: questions}, progress, t.controlHash, t.visitorHash)
 	if e != nil {
+		if n := s.activeByIP[ip]; n <= 1 {
+			delete(s.activeByIP, ip)
+		} else {
+			s.activeByIP[ip] = n - 1
+		}
 		cancel()
 		reply(w, 503, map[string]string{"error": "任务存储繁忙，请稍后重试"})
 		return
 	}
 	t.HistoryID = historyID
 	s.tasks[id] = t
-	s.queue <- queuedJob{t, q, selected, ctx}
+	s.queue <- queuedJob{t, q, selected, ctx, ip}
 	reply(w, 202, map[string]any{"task_id": id, "job_id": id, "report_id": id, "control_token": token, "expires_at": t.ExpiresAt})
 }
 func (s *Server) find(id string) *Task { s.mu.Lock(); defer s.mu.Unlock(); return s.tasks[id] }
@@ -478,26 +594,31 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 		t = nil
 	}
 	if t == nil {
-		if rec, e := s.store.GetByReportID(id); e == nil {
+		if rec, e := s.store.GetByReportID(id); e == nil && rec.Source != "api" {
 			t = s.fromRecord(rec)
 		}
 	}
 	if t == nil {
-		reply(w, 404, map[string]string{"error": "任务不存在或已过期（有效期24小时）"})
+		reply(w, 404, map[string]string{"error": "任务不存在或已过期（有效期30天）"})
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.refreshUsageLocked()
 	if t.ExpiresAt <= time.Now().Unix() {
-		reply(w, 410, map[string]string{"error": "检测报告已超过24小时有效期"})
+		reply(w, 410, map[string]string{"error": "检测报告已超过30天有效期"})
 		return
 	}
+	rawVerdict, _ := json.Marshal(t.Verdict)
+	trimmedVerdict := trimVisionImage(scrubReferenceSource(rawVerdict), t.ID)
 	payload := map[string]any{
 		"id": t.ID, "task_id": t.ID, "job_id": t.ID, "report_id": t.ID,
 		"status": t.Status, "model": t.Model,
 		"created_at": t.CreatedAt, "expires_at": t.ExpiresAt,
-		"probes": t.Probes, "verdict": t.Verdict,
+		"probes": t.Probes, "verdict": trimmedVerdict,
+	}
+	if cert := s.buildCertMeta(t.ID, t.CreatedAt, t.Model, t.Status, t.ExpiresAt, rawVerdict); cert != nil {
+		payload["cert"] = cert
 	}
 	if t.Warning != "" {
 		payload["warning"] = t.Warning
@@ -542,7 +663,7 @@ func (s *Server) retry(w http.ResponseWriter, r *http.Request) {
 	t.mu.Lock()
 	if t.ExpiresAt <= time.Now().Unix() {
 		t.mu.Unlock()
-		reply(w, 410, map[string]string{"error": "任务已超过24小时有效期"})
+		reply(w, 410, map[string]string{"error": "任务已超过30天有效期"})
 		return
 	}
 	if !s.authorize(r, t) {
@@ -558,7 +679,7 @@ func (s *Server) retry(w http.ResponseWriter, r *http.Request) {
 	t.mu.Lock()
 	if t.ExpiresAt <= time.Now().Unix() {
 		t.mu.Unlock()
-		reply(w, 410, map[string]string{"error": "任务已超过24小时有效期"})
+		reply(w, 410, map[string]string{"error": "任务已超过30天有效期"})
 		return
 	}
 	q.BaseURL, q.Model = t.BaseURL, t.Model
@@ -614,7 +735,7 @@ func (s *Server) retry(w http.ResponseWriter, r *http.Request) {
 		reply(w, 429, map[string]string{"error": "检测队列已满，请稍后重试"})
 		return
 	}
-	s.queue <- queuedJob{t, q, pick, ctx}
+	s.queue <- queuedJob{t, q, pick, ctx, ""}
 	s.mu.Unlock()
 	reply(w, 202, map[string]string{"task_id": t.ID})
 }
@@ -671,7 +792,7 @@ func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setReportCacheHeaders(w, rec.Status, rec.Progress)
-	replyConditional(w, r, reportPayload(rec.ID, rec.ReportID, rec.Model, rec.CreatedAt, rec.Status, rec.ExpiresAt, rec.Progress, rec.Verdict))
+	replyConditional(w, r, s.reportPayload(rec.ID, rec.ReportID, rec.Model, rec.CreatedAt, rec.Status, rec.ExpiresAt, rec.Progress, rec.Verdict))
 }
 
 // visitorMatches reports whether the request's visitor identifier owns this job.
@@ -687,22 +808,31 @@ func (s *Server) visitorMatches(r *http.Request, reportID string) bool {
 	return controlHashMatches(raw, expected)
 }
 
-func reportPayload(id int64, reportID, model, createdAt, status string, expiresAt int64, probes, verdict json.RawMessage) map[string]any {
-	return map[string]any{
+func (s *Server) reportPayload(id int64, reportID, model, createdAt, status string, expiresAt int64, probes, verdict json.RawMessage) map[string]any {
+	payload := map[string]any{
 		"id": id, "report_id": reportID, "job_id": reportID,
 		"model":      model,
 		"created_at": createdAt, "status": status, "expires_at": expiresAt,
 		"probes": probes, "verdict_json": trimVisionImage(scrubReferenceSource(verdict), reportID),
 	}
+	if cert := s.buildCertMeta(reportID, createdAt, model, status, expiresAt, verdict); cert != nil {
+		payload["cert"] = cert
+	}
+	return payload
 }
 
 func visionImageURL(reportID string) string { return "/api/reports/" + reportID + "/vision.png" }
 
-// trimVisionImage replaces an inline PNG data URL with the image endpoint so
-// the report JSON stays small; the stored snapshot keeps the original bytes.
+// trimVisionImage replaces an inline PNG data URL — or populates the image URL
+// when a vision question carries a deterministic chart seed tag — so persisted
+// verdict_json stays free of Base64 PNG blobs while clients still fetch the
+// exact chart from /api/reports/{id}/vision.png.
 func trimVisionImage(verdict json.RawMessage, reportID string) json.RawMessage {
+	if reportID == "" || len(verdict) == 0 {
+		return verdict
+	}
 	var doc map[string]json.RawMessage
-	if len(verdict) == 0 || json.Unmarshal(verdict, &doc) != nil {
+	if json.Unmarshal(verdict, &doc) != nil {
 		return verdict
 	}
 	var vision map[string]json.RawMessage
@@ -713,8 +843,26 @@ func trimVisionImage(verdict json.RawMessage, reportID string) json.RawMessage {
 	if raw, ok := vision["question"]; !ok || json.Unmarshal(raw, &question) != nil {
 		return verdict
 	}
-	var image string
-	if raw, ok := question["image"]; !ok || json.Unmarshal(raw, &image) != nil || !strings.HasPrefix(image, "data:image/png;base64,") {
+	hasInline := false
+	if raw, ok := question["image"]; ok {
+		var image string
+		if json.Unmarshal(raw, &image) == nil && strings.HasPrefix(image, "data:image/png;base64,") {
+			hasInline = true
+		}
+	}
+	hasSeed := false
+	if raw, ok := question["tags"]; ok {
+		var tags []string
+		if json.Unmarshal(raw, &tags) == nil {
+			for _, tg := range tags {
+				if strings.HasPrefix(tg, "种子:") {
+					hasSeed = true
+					break
+				}
+			}
+		}
+	}
+	if !hasInline && !hasSeed {
 		return verdict
 	}
 	question["image"], _ = json.Marshal(visionImageURL(reportID))
@@ -749,6 +897,32 @@ func visionPNG(verdict json.RawMessage) []byte {
 	return png
 }
 
+func rebuildVisionPNG(verdict json.RawMessage, questions []iq.Question) []byte {
+	var doc struct {
+		Vision struct {
+			Question struct {
+				Tags []string `json:"tags"`
+			} `json:"question"`
+		} `json:"vision"`
+	}
+	if len(verdict) > 0 && json.Unmarshal(verdict, &doc) == nil && len(doc.Vision.Question.Tags) > 0 {
+		rebuilt := iq.WithChartImage(iq.Question{ID: "vision", Tags: doc.Vision.Question.Tags})
+		if len(rebuilt.ImagePNG) > 0 {
+			return rebuilt.ImagePNG
+		}
+	}
+	for _, q := range questions {
+		if q.ID != "vision" {
+			continue
+		}
+		rebuilt := iq.WithChartImage(q)
+		if len(rebuilt.ImagePNG) > 0 {
+			return rebuilt.ImagePNG
+		}
+	}
+	return nil
+}
+
 func (s *Server) visionImage(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(r.PathValue("id"))
 	if !history.ValidReportID(id) {
@@ -756,21 +930,29 @@ func (s *Server) visionImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var verdict json.RawMessage
-	if t := s.find(id); t != nil && t.Source != "api" {
+	var questions []iq.Question
+	if t := s.find(id); t != nil {
 		t.mu.Lock()
 		verdict, _ = json.Marshal(t.Verdict)
+		questions = append([]iq.Question(nil), t.questions...)
 		t.mu.Unlock()
 	} else if rec, e := s.store.GetByReportID(id); e == nil {
 		verdict = rec.Verdict
+		if len(rec.Questions) > 0 {
+			_ = json.Unmarshal(rec.Questions, &questions)
+		}
 	}
 	png := visionPNG(verdict)
+	if len(png) == 0 {
+		png = rebuildVisionPNG(verdict, questions)
+	}
 	if len(png) == 0 {
 		reply(w, 404, map[string]string{"error": "识图图片不存在"})
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Content-Length", strconv.Itoa(len(png)))
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
 	w.Write(png)
 }
 
@@ -834,7 +1016,7 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 		reply(w, 400, map[string]string{"error": "检测 ID 无效"})
 		return
 	}
-	if t := s.find(id); t != nil && t.Source != "api" {
+	if t := s.find(id); t != nil {
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		t.refreshUsageLocked()
@@ -845,14 +1027,14 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 		verdict, _ := json.Marshal(t.Verdict)
 		probes, _ := json.Marshal(t.Probes)
 		setReportCacheHeaders(w, t.Status, probes)
-		replyConditional(w, r, reportPayload(t.HistoryID, t.ID, t.Model, t.CreatedAt, t.Status, t.ExpiresAt, probes, verdict))
+		replyConditional(w, r, s.reportPayload(t.HistoryID, t.ID, t.Model, t.CreatedAt, t.Status, t.ExpiresAt, probes, verdict))
 		return
 	}
 	rec, e := s.store.GetByReportID(id)
 	if e != nil {
-		reply(w, 404, map[string]string{"error": "报告不存在或已过期（有效期24小时）"})
+		reply(w, 404, map[string]string{"error": "报告不存在或已过期（有效期30天）"})
 		return
 	}
 	setReportCacheHeaders(w, rec.Status, rec.Progress)
-	replyConditional(w, r, reportPayload(rec.ID, rec.ReportID, rec.Model, rec.CreatedAt, rec.Status, rec.ExpiresAt, rec.Progress, rec.Verdict))
+	replyConditional(w, r, s.reportPayload(rec.ID, rec.ReportID, rec.Model, rec.CreatedAt, rec.Status, rec.ExpiresAt, rec.Progress, rec.Verdict))
 }

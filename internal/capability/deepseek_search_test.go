@@ -11,10 +11,11 @@ import (
 )
 
 func TestDeepSeekSearchValidatesResponse(t *testing.T) {
-	var gotPath, gotAuth, gotQuery string
+	var gotPath, gotAuth, gotUA, gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
+		gotUA = r.Header.Get("User-Agent")
 		var body struct {
 			Query       string `json:"query"`
 			Count       int    `json:"count"`
@@ -44,6 +45,9 @@ func TestDeepSeekSearchValidatesResponse(t *testing.T) {
 	}
 	if gotPath != "/v1/tools/search" || gotAuth != "Bearer fixture-key" || gotQuery == "" {
 		t.Fatalf("path=%q auth=%q query=%q", gotPath, gotAuth, gotQuery)
+	}
+	if gotUA != gateway.DefaultCompatibleUA {
+		t.Fatalf("User-Agent = %q, want %q (must not leak Go-http-client)", gotUA, gateway.DefaultCompatibleUA)
 	}
 	evidence, _ := res.Evidence.(map[string]any)
 	sources, _ := evidence["sources"].([]string)

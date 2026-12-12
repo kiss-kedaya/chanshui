@@ -21,6 +21,7 @@ type queuedJob struct {
 	request  Request
 	selected map[string]bool
 	ctx      context.Context
+	clientIP string
 }
 
 func controlHash(value string) string {
@@ -69,14 +70,17 @@ func (s *Server) startWorkers() {
 				case <-s.ctx.Done():
 					return
 				case j := <-s.queue:
-					j.task.mu.Lock()
-					if j.task.Status == "queued" {
-						j.task.Status = "running"
-					}
-					j.task.mu.Unlock()
-					s.persist(j.task)
-					s.run(j.ctx, j.task, j.request, j.selected)
-					j.request.Key = ""
+					func(j queuedJob) {
+						defer s.releaseActiveJob(j.clientIP)
+						j.task.mu.Lock()
+						if j.task.Status == "queued" {
+							j.task.Status = "running"
+						}
+						j.task.mu.Unlock()
+						s.persist(j.task)
+						s.run(j.ctx, j.task, j.request, j.selected)
+						j.request.Key = ""
+					}(j)
 				}
 			}
 		}()
@@ -114,19 +118,12 @@ func (s *Server) cleanup() {
 	for id, t := range s.tasks {
 		t.mu.Lock()
 		expired := now.Unix() >= t.ExpiresAt
-		apiTask := t.Source == "api"
 		finished := t.Status != "running" && t.Status != "queued"
 		old := now.Sub(t.finished) > time.Minute
 		if expired && t.cancel != nil {
 			t.cancel()
 		}
 		t.mu.Unlock()
-		if apiTask {
-			if expired {
-				delete(s.tasks, id)
-			}
-			continue
-		}
 		if expired || finished && old {
 			delete(s.tasks, id)
 		}
@@ -134,18 +131,35 @@ func (s *Server) cleanup() {
 	s.mu.Unlock()
 }
 func (s *Server) Close() { s.stop(); s.wg.Wait(); s.transport.CloseIdleConnections() }
+
+const persistDebounceWindow = 2 * time.Second
+
+func isTerminalStatus(status string) bool {
+	switch status {
+	case "done", "partial", "failed", "cancelled", "interrupted":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) persist(t *Task) {
-	if t.Source == "api" {
+	if s.store == nil {
 		return
 	}
 	t.persistMu.Lock()
 	defer t.persistMu.Unlock()
 	t.mu.Lock()
+	terminal := isTerminalStatus(t.Status)
+	if !terminal && !t.lastPersist.IsZero() && time.Since(t.lastPersist) < persistDebounceWindow {
+		t.mu.Unlock()
+		return
+	}
 	t.refreshUsageLocked()
 	if t.Status == "done" {
 		t.controlHash = ""
 	}
-	r := history.Record{ReportID: t.ID, Status: t.Status, Model: t.Model, BaseURL: t.BaseURL, CreatedAt: t.CreatedAt}
+	r := history.Record{ReportID: t.ID, Source: t.Source, Status: t.Status, Model: t.Model, BaseURL: t.BaseURL, CreatedAt: t.CreatedAt}
 	raw, e := json.Marshal(t.Verdict)
 	if e != nil {
 		t.mu.Unlock()
@@ -181,7 +195,9 @@ func (s *Server) persist(t *Task) {
 		t.mu.Lock()
 		t.Warning = "结果保存暂时失败，请稍后刷新"
 		t.mu.Unlock()
+		return
 	}
+	t.lastPersist = time.Now()
 }
 
 // authorize accepts either the per-job control token or the visitor identifier
@@ -197,7 +213,7 @@ func (s *Server) authorize(r *http.Request, t *Task) bool {
 	return s.visitorMatches(r, t.ID)
 }
 func (s *Server) fromRecord(r *history.Record) *Task {
-	t := &Task{ID: r.ReportID, ReportID: r.ReportID, HistoryID: r.ID, CreatedAt: r.CreatedAt, BaseURL: r.BaseURL, Model: r.Model, Status: r.Status, ExpiresAt: r.ExpiresAt}
+	t := &Task{ID: r.ReportID, ReportID: r.ReportID, HistoryID: r.ID, Source: r.Source, CreatedAt: r.CreatedAt, BaseURL: r.BaseURL, Model: r.Model, Status: r.Status, ExpiresAt: r.ExpiresAt}
 	json.Unmarshal(r.Verdict, &t.Verdict)
 	if fp, ok := t.Verdict.Fingerprint.(map[string]any); ok {
 		if ref, ok := fp["reference"].(map[string]any); ok {

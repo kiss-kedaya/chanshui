@@ -1,11 +1,14 @@
 "use client";
+import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import AnimatedNumber from "@/components/AnimatedNumber";
 import Hint from "@/components/Hint";
+import Icon from "@/components/Icon";
 import ResultSkeleton from "@/components/ResultSkeleton";
-import { DetectVerdict } from "@/lib/api";
+import { CertMeta, DetectVerdict } from "@/lib/api";
+import { buildBattleReportMarkdown, downloadCertificatePNG } from "@/lib/certificate-export";
 import { translateError } from "@/lib/error-i18n";
-import { channelChips, deepseekChannelChips, FingerprintState, kimiChannelChips, reportVerdict } from "@/lib/report-view";
+import { channelChips, deepseekChannelChips, FingerprintState, gptChannelChips, kimiChannelChips, reportVerdict } from "@/lib/report-view";
 import { formatLocaleNumber, useI18n } from "@/lib/i18n";
 import { formatTokenTotal } from "@/lib/token-usage";
 
@@ -52,14 +55,34 @@ export default function ScoreHero({
   claude,
   loading,
   progress,
+  reportId,
+  model,
+  createdAt,
+  cert,
+  siteAlias,
+  onOpenCertModal,
 }: {
   verdict: DetectVerdict;
   fp: FingerprintState;
   claude: boolean;
   loading: boolean;
   progress?: { done: number; total: number };
+  reportId?: string;
+  model?: string;
+  createdAt?: string;
+  cert?: CertMeta | null;
+  siteAlias?: string;
+  onOpenCertModal?: () => void;
 }) {
   const { t: tr, lang, locale } = useI18n();
+  const [certBusy, setCertBusy] = useState(false);
+  const [copiedMd, setCopiedMd] = useState(false);
+  const mdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (mdTimerRef.current) clearTimeout(mdTimerRef.current);
+    };
+  }, []);
   const total = verdict.total;
   const usage = verdict.usage;
   const result = reportVerdict(verdict, fp);
@@ -200,6 +223,7 @@ export default function ScoreHero({
   const chips = showClaudeChannel ? channelChips(verdict) : [];
   const dsChips = verdict.deepseek_official ? deepseekChannelChips(verdict) : [];
   const kimiChips = verdict.kimi_kvv ? kimiChannelChips(verdict) : [];
+  const gptChips = verdict.gpt_official ? gptChannelChips(verdict) : [];
   const cheated = Boolean(verdict.anticheat?.detected || verdict.thinking?.sig_forged || verdict.thinking?.replay_confessed);
   const headlineText = cheated
     ? tr("检测到针对性作假")
@@ -209,6 +233,47 @@ export default function ScoreHero({
     : result.level === "ok" && scopedAbilityOnly
       ? tr("本次仅检测识图与推理，未发现异常。这不是型号证明。")
       : tr(LEDE[result.level]);
+  const decision =
+    cheated || result.level === "fake" || total.score < 60
+      ? { tone: "bad", text: "高危掺水，建议立即留证维权" }
+      : result.level === "caution" || result.level === "unknown"
+        ? { tone: "warn", text: "建议慎买或重点复核疑点项" }
+        : { tone: "ok", text: "可放心用于生产" };
+  const buildQuickCertInput = () => {
+    const theme: "light" | "dark" =
+      typeof document !== "undefined" && document.documentElement.dataset.mode === "dark" ? "dark" : "light";
+    return {
+      reportId: reportId || "",
+      model: model || "",
+      createdAt,
+      verdict,
+      fp,
+      cert: cert ?? (reportId ? { cert_no: "", sig: "", verify_url: `https://chanshui.dev/history?id=${encodeURIComponent(reportId)}`, issued_at: createdAt, issuer: "chanshui.dev" } : undefined),
+      siteAlias: siteAlias?.trim() || undefined,
+      theme,
+      lang,
+      tr,
+    };
+  };
+  async function handleQuickDownloadCert() {
+    if (!reportId) return;
+    setCertBusy(true);
+    try {
+      await downloadCertificatePNG(buildQuickCertInput());
+    } finally {
+      setCertBusy(false);
+    }
+  }
+  async function handleQuickCopyMD() {
+    if (!reportId) return;
+    const md = buildBattleReportMarkdown(buildQuickCertInput());
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopiedMd(true);
+      if (mdTimerRef.current) clearTimeout(mdTimerRef.current);
+      mdTimerRef.current = setTimeout(() => setCopiedMd(false), 1800);
+    } catch {}
+  }
   const scoreMax = total.max || 100;
   const scoreRatio = Math.min(1, Math.max(0, total.score / scoreMax));
   const gaugeR = 58;
@@ -293,6 +358,10 @@ export default function ScoreHero({
             </ul>
           )}
         </div>
+      </div>
+      <div className="sh-decision" data-decision={decision.tone}>
+        <span className="sh-decision-tag">{tr("买前建议")}</span>
+        <strong className="sh-decision-text">{tr(decision.text)}</strong>
       </div>
       {parts.length > 0 && (
         <ul className="sh-parts">
@@ -431,6 +500,48 @@ export default function ScoreHero({
               <b>{tr(chip.value)}</b>
             </span>
           ))}
+        </div>
+      )}
+      {gptChips.length > 0 && (
+        <div className="sh-channel">
+          <span className="sh-channel-label">{tr("GPT 渠道")}</span>
+          {gptChips.map((chip) => (
+            <span className="sh-chip is-pill" key={chip.key} data-state={chip.state}>
+              <i>{tr(chip.label)}</i>
+              <b>{tr(chip.value)}</b>
+            </span>
+          ))}
+        </div>
+      )}
+      {reportId && !loading && (
+        <div className="sh-quick-actions">
+          <button
+            type="button"
+            className="btn-primary sh-quick-btn"
+            disabled={certBusy}
+            onClick={handleQuickDownloadCert}
+          >
+            <Icon name="shield" width="14" height="14" />
+            <span>{certBusy ? tr("生成中…") : tr("导出鉴定证书")}</span>
+          </button>
+          {onOpenCertModal && (
+            <button
+              type="button"
+              className="btn-secondary sh-quick-btn"
+              onClick={onOpenCertModal}
+            >
+              <Icon name="eye" width="14" height="14" />
+              <span>{tr("预览证书")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-secondary sh-quick-btn"
+            onClick={handleQuickCopyMD}
+          >
+            <Icon name={copiedMd ? "check" : "copy"} width="14" height="14" />
+            <span>{copiedMd ? tr("已复制战报") : tr("复制战报 MD")}</span>
+          </button>
         </div>
       )}
     </section>

@@ -13,6 +13,7 @@ const M3_FILES = [
   "components/ReportShare.tsx",
   "components/ReportStage.tsx",
   "components/ResultSkeleton.tsx",
+  "lib/certificate-export.ts",
 ];
 
 test("reportRows has valid 6-locale entries and no duplicate keys with base rows", () => {
@@ -581,5 +582,27 @@ test("v11 dual-score channel authenticity, capability sub-card, and v2 20-bar vi
     assert.ok(!html.includes("v2-20bar-sum"), `Internal tag leaked in ${lang}`);
     const visible = html.replace(/<pre>[\s\S]*?<\/pre>/g, "");
     assert.doesNotMatch(visible, /[\u4e00-\u9fff]/, `Leaked CJK in rendered channel report (${lang})`);
+  }
+});
+
+test("GPT official error-i18n templates translate cleanly across all non-zh locales", () => {
+  const { translate } = appRequire("@/lib/i18n");
+  const { translateError } = appRequire("@/lib/error-i18n");
+  const samples = [
+    "核心协议校验 3/3 全部通过（service_tier=priority），符合 OpenAI Responses 官方协议特征。",
+    "检测到非法参数返回 HTTP 200 软着陆/静默忽略，核心协议校验通过 1/3，判定为非官方渠道。",
+    "SSE 协议完整（response.completed，id=resp_123，in=12，out=8）",
+    "HTTP 400 严格拒绝越界参数（temperature=99, top_p=5）",
+    "返回 reasoning.encrypted_content（256 字符，reasoning_tokens=48）",
+  ];
+  for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
+    const tr = (src, vars) => translate(lang, src, vars);
+    for (const s of samples) {
+      const out = translateError(s, tr);
+      assert.ok(out && out !== s, `Expected ${lang} translation for "${s}"`);
+      if (lang === "en" || lang === "ko" || lang === "ru") {
+        assert.doesNotMatch(out, /[\u4e00-\u9fff]/, `Leaked CJK in ${lang}: ${out}`);
+      }
+    }
   }
 });

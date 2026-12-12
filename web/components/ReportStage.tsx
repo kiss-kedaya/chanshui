@@ -1,5 +1,130 @@
 "use client";
-import { useI18n } from "@/lib/i18n";
+import Icon from "@/components/Icon";
+import type { VerifyReportResponse } from "@/lib/api";
+import { translateError } from "@/lib/error-i18n";
+import { formatLocaleDate, useI18n } from "@/lib/i18n";
+
+export interface ProvenanceBannerProps {
+  state: "loading" | "verified" | "tampered" | "error";
+  data?: VerifyReportResponse | null;
+  error?: string;
+  verifySig?: string;
+}
+
+export function ProvenanceBanner({ state, data, error, verifySig }: ProvenanceBannerProps) {
+  const { t: tr, locale } = useI18n();
+  if (state === "loading") {
+    return (
+      <section
+        className="provenance-banner is-loading"
+        role="status"
+        aria-live="polite"
+        aria-busy="true"
+      >
+        <i className="provenance-spin is-round" aria-hidden="true" />
+        <div className="provenance-copy">
+          <strong>{tr("正在核验官方证书签名…")}</strong>
+          <p>{tr("正在向 chanshui.dev 官方服务端比对 HMAC 防伪签章")}</p>
+        </div>
+      </section>
+    );
+  }
+  if (state === "verified" && data) {
+    const issued = data.issued_at
+      ? formatLocaleDate(data.issued_at, locale, {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "";
+    return (
+      <section
+        className="provenance-banner is-verified"
+        role="status"
+        aria-live="polite"
+        data-provenance="verified"
+      >
+        <span className="provenance-icon is-round" aria-hidden="true">
+          <Icon name="shield" width="20" height="20" />
+        </span>
+        <div className="provenance-copy">
+          <strong>{tr("chanshui.dev 官方原版报告 · 溯源验真通过")}</strong>
+          <p>{tr("此页面与扫码证书签名完全一致（30 天内有效）")}</p>
+          <div className="provenance-meta">
+            {data.cert_no ? (
+              <span className="provenance-pill is-pill">
+                <i>{tr("证书编号")}</i>
+                <code>{data.cert_no}</code>
+              </span>
+            ) : null}
+            {issued ? (
+              <span className="provenance-pill is-pill">
+                <i>{tr("签发时间")}</i>
+                <b>{issued}</b>
+              </span>
+            ) : null}
+            {data.sig ? (
+              <span className="provenance-pill is-pill">
+                <i>{tr("防伪签章")}</i>
+                <code>{data.sig}</code>
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </section>
+    );
+  }
+  if (state === "tampered") {
+    return (
+      <section
+        className="provenance-banner is-tampered"
+        role="alert"
+        data-provenance="tampered"
+      >
+        <span className="provenance-icon is-round" aria-hidden="true">
+          <Icon name="ban" width="20" height="20" />
+        </span>
+        <div className="provenance-copy">
+          <strong>{tr("溯源签名不匹配 · 证书可能已被篡改")}</strong>
+          <p>{tr("二维码签名与 chanshui.dev 官方记录不符，请以本页在线数据为准")}</p>
+          <div className="provenance-meta">
+            {data?.cert_no ? (
+              <span className="provenance-pill is-pill">
+                <i>{tr("官方编号")}</i>
+                <code>{data.cert_no}</code>
+              </span>
+            ) : null}
+            {verifySig ? (
+              <span className="provenance-pill is-pill">
+                <i>{tr("扫码签章")}</i>
+                <code>{verifySig.slice(0, 24)}</code>
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </section>
+    );
+  }
+  return (
+    <section
+      className="provenance-banner is-error"
+      role="status"
+      aria-live="polite"
+      data-provenance="error"
+    >
+      <span className="provenance-icon is-round" aria-hidden="true">
+        <Icon name="info" width="20" height="20" />
+      </span>
+      <div className="provenance-copy">
+        <strong>{tr("暂无法完成在线验签")}</strong>
+        <p>{error ? translateError(error, tr) : tr("未能连接到官方验签服务，请稍后刷新重试")}</p>
+      </div>
+    </section>
+  );
+}
+
 export default function ReportStage({
   label = "正在读取报告",
 }: {

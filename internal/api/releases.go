@@ -63,6 +63,14 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.110", Title: "掺水？ v0.1.110", PublishedAt: "2026-12-12T17:50:00Z", Date: "2026-12-13",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.110",
+		Items: []string{
+			"官方鉴定证书 PNG 与扫码溯源验真：一图清晰展示全量能力板块与官方盖章，内置 HMAC-SHA256 签名二维码可扫码溯源核验（报告留存提至 30 天，同步上线 SVG 验真徽章、论坛战报 MD 与双站 PK）",
+			"新增 GPT 官方协议保真套件并全面反绕过与安全加固：修补 22 个孤儿指纹、取消行为回退白送满分、删除 IQ 自评、加限流与 15m 硬超时、库内剥离 PNG 瘦身 67%，首页升级 3 档预设与移动端首屏置顶",
+		},
+	},
+	{
 		Tag: "v0.1.109", Title: "掺水？ v0.1.109", PublishedAt: "2026-12-12T16:50:00Z", Date: "2026-12-13",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.109",
 		Items: []string{

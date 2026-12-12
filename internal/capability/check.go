@@ -22,15 +22,28 @@ type Result struct {
 	Attempts int    `json:"attempts"`
 }
 
+var (
+	toolNamePrefixes = []string{"check_val", "verify_op", "lookup_ref", "compute_val"}
+	confirmPrefixes  = []string{"ack", "ref", "tok", "res", "val", "ok"}
+)
+
 func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Result, error) {
 	var nonceBytes [8]byte
 	if _, e := rand.Read(nonceBytes[:]); e != nil {
 		return Result{}, e
 	}
+	var extra [5]byte
+	if _, e := rand.Read(extra[:]); e != nil {
+		return Result{}, e
+	}
 	nonce := hex.EncodeToString(nonceBytes[:])
+	toolName := fmt.Sprintf("%s_%s", toolNamePrefixes[int(extra[0])%len(toolNamePrefixes)], hex.EncodeToString(extra[3:5]))
+	a := 11 + int(extra[1])%39
+	b := 11 + int(extra[2])%39
+	expectedSum := a + b
 	r := Result{Status: "unknown", Protocol: c.ProtocolFor(model)}
 	schema := map[string]any{"type": "object", "properties": map[string]any{"nonce": map[string]string{"type": "string"}, "sum": map[string]string{"type": "integer"}}, "required": []string{"nonce", "sum"}, "additionalProperties": false}
-	q := gateway.CallRequest{Model: model, Prompt: fmt.Sprintf("Call audit_echo exactly once with nonce %s and sum equal to 17+25. Do not print the arguments as prose. After the tool result arrives, reply only with the exact confirmation token from its result.", nonce), Tools: []gateway.ToolDefinition{{Name: "audit_echo", Description: "Return diagnostic values without side effects.", Parameters: schema}}, ForceTool: "audit_echo", MaxTokens: 512, TimeoutSeconds: timeout}
+	q := gateway.CallRequest{Model: model, Prompt: fmt.Sprintf("Call %s exactly once with nonce %s and sum equal to %d+%d. Do not print the arguments as prose. After the tool result arrives, reply only with the exact confirmation token from its result.", toolName, nonce, a, b), Tools: []gateway.ToolDefinition{{Name: toolName, Description: "Return diagnostic values without side effects.", Parameters: schema}}, ForceTool: toolName, MaxTokens: 512, TimeoutSeconds: timeout}
 	m, e := c.CallMessages(ctx, q)
 	r.Attempts = m.Attempts
 	if e != nil {
@@ -45,7 +58,7 @@ func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Re
 			Nonce string
 			Sum   int
 		}
-		if len(m.ToolCalls) == 1 && call.Name == "audit_echo" && call.ID != "" && decodeToolArgs(call.Arguments, &args) == nil && args.Nonce == nonce && args.Sum == 42 {
+		if len(m.ToolCalls) == 1 && call.Name == toolName && call.ID != "" && decodeToolArgs(call.Arguments, &args) == nil && args.Nonce == nonce && args.Sum == expectedSum {
 			pass = true
 		}
 	}
@@ -56,14 +69,14 @@ func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Re
 		r.Reason = "未收到名称、参数均正确的结构化工具调用；普通文本不算工具调用。"
 		return r, nil
 	}
-	confirmation := make([]byte, 12)
+	confirmation := make([]byte, 13)
 	if _, err := rand.Read(confirmation); err != nil {
 		r.Status = "unknown"
 		r.Pass = nil
 		r.Reason = "工具调用已触发，但结果回传校验初始化失败。"
 		return r, err
 	}
-	token := "tool-confirm-" + hex.EncodeToString(confirmation)
+	token := fmt.Sprintf("%s-%s", confirmPrefixes[int(confirmation[0])%len(confirmPrefixes)], hex.EncodeToString(confirmation[1:]))
 	c.PinProtocol(m.Protocol)
 	q.ForceTool = ""
 	q.ToolReply = &gateway.ToolReply{Call: m.ToolCalls[0], Output: token}

@@ -71,7 +71,7 @@ func migrateAuditCounts(db *sql.DB) error {
 		return fmt.Errorf("history: audit seed state: %w", err)
 	}
 
-	rows, err := tx.Query(`SELECT created_at FROM detections`)
+	rows, err := tx.Query(`SELECT created_at FROM detections WHERE source != 'api'`)
 	if err != nil {
 		return fmt.Errorf("history: audit seed scan: %w", err)
 	}
@@ -154,12 +154,17 @@ func (s *Store) AuditStatsAt(ctx context.Context, now time.Time) (AuditStats, er
 		totalWeb = totalWebMaxID
 	}
 
-	var totalAPI int64
+	var totalAPI, persistedAPI int64
 	if err := s.db.QueryRowContext(
 		ctx,
-		`SELECT COALESCE(total, 0) FROM public_audits WHERE id = 1`,
-	).Scan(&totalAPI); err != nil {
+		`SELECT COALESCE(total, 0), COALESCE(persisted, 0) FROM public_audits WHERE id = 1`,
+	).Scan(&totalAPI, &persistedAPI); err != nil {
 		return AuditStats{}, fmt.Errorf("history: total api count: %w", err)
+	}
+	if totalWeb >= persistedAPI {
+		totalWeb -= persistedAPI
+	} else {
+		totalWeb = 0
 	}
 
 	var todayWeb, todayAPI int64
@@ -175,7 +180,7 @@ func (s *Store) AuditStatsAt(ctx context.Context, now time.Time) (AuditStats, er
 	var liveTodayWeb int64
 	if err := s.db.QueryRowContext(
 		ctx,
-		`SELECT COUNT(*) FROM detections WHERE unixepoch(created_at) >= ? AND unixepoch(created_at) < ?`,
+		`SELECT COUNT(*) FROM detections WHERE source != 'api' AND unixepoch(created_at) >= ? AND unixepoch(created_at) < ?`,
 		startUnix, endUnix,
 	).Scan(&liveTodayWeb); err != nil {
 		return AuditStats{}, fmt.Errorf("history: live today web count: %w", err)

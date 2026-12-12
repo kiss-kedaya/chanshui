@@ -425,6 +425,24 @@ type gptTestReq struct {
 	} `json:"input"`
 }
 
+func countProbePhraseReps(t *testing.T, sys string) int {
+	t.Helper()
+	if strings.Contains(strings.ToLower(sys), "cache threshold probe") {
+		t.Errorf("cache probe system text leaked static phrase: %q", sys[:min(80, len(sys))])
+	}
+	for _, phrase := range cacheProbePhrases {
+		if strings.HasPrefix(sys, phrase+" ") {
+			reps := strings.Count(sys, phrase) - 1
+			if reps < 0 {
+				return 0
+			}
+			return reps
+		}
+	}
+	t.Errorf("unexpected cache probe phrase prefix: %q", sys[:min(60, len(sys))])
+	return 0
+}
+
 func decodeGPTTestReq(t *testing.T, r *http.Request) (gptTestReq, string, int) {
 	t.Helper()
 	var req gptTestReq
@@ -438,12 +456,9 @@ func decodeGPTTestReq(t *testing.T, r *http.Request) (gptTestReq, string, int) {
 			break
 		}
 	}
-	// Match o200k_base density on "cache threshold probe " (22 chars = 3 tokens)
-	// plus ~10 tokens for base prefix + nonce + user turn.
-	reps := strings.Count(sys, "cache threshold probe") - 1
-	if reps < 0 {
-		reps = 0
-	}
+	// Match o200k_base density on each 21-char 3-word probe phrase (22 chars with space = 3 tokens)
+	// plus ~12 tokens for base prefix + nonce + user turn.
+	reps := countProbePhraseReps(t, sys)
 	toks := 12 + reps*3
 	return req, sys, toks
 }
@@ -474,8 +489,11 @@ func TestMeasureGPTCleanSingleShotReadTrigger(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		req, _, toks := decodeGPTTestReq(t, r)
-		if !strings.HasPrefix(req.PromptCacheKey, "pck-") {
-			t.Errorf("prompt_cache_key = %q, want neutral pck- prefix", req.PromptCacheKey)
+		if req.PromptCacheKey == "" || strings.HasPrefix(req.PromptCacheKey, "pck-") {
+			t.Errorf("prompt_cache_key = %q, want plain random key without pck- prefix", req.PromptCacheKey)
+		}
+		if len(req.PromptCacheKey) < 16 {
+			t.Errorf("prompt_cache_key too short: %q", req.PromptCacheKey)
 		}
 		if strings.Contains(strings.ToLower(req.PromptCacheKey), "chanshui") {
 			t.Errorf("prompt_cache_key must not contain fingerprint string: %q", req.PromptCacheKey)
@@ -727,10 +745,7 @@ func TestMeasureGPTModerateVisibleInjectionAndHeavyCompressionExpansion(t *testi
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
 			_, sys, _ := decodeGPTTestReq(t, r)
-			reps := strings.Count(sys, "cache threshold probe") - 1
-			if reps < 0 {
-				reps = 0
-			}
+			reps := countProbePhraseReps(t, sys)
 			if reps > maxReps {
 				maxReps = reps
 			}

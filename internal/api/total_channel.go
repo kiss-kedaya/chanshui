@@ -55,11 +55,14 @@ func deepseekChannelParts(v Verdict, model string, selected map[string]bool) []i
 		return nil
 	}
 	points, max := countHardChecks(m["checks"])
+	if softland, _ := m["softland_detected"].(bool); softland {
+		if max <= 0 {
+			max = 1
+		}
+		points = 0
+	}
 	if max <= 0 {
 		return nil
-	}
-	if softland, _ := m["softland_detected"].(bool); softland {
-		points = 0
 	}
 	return []integrity.Part{{
 		Key:        "deepseek_official",
@@ -86,11 +89,14 @@ func kimiChannelParts(v Verdict, model string, selected map[string]bool) []integ
 		return nil
 	}
 	points, max := countHardChecks(m["checks"])
+	if softland, _ := m["softland_detected"].(bool); softland {
+		if max <= 0 {
+			max = 1
+		}
+		points = 0
+	}
 	if max <= 0 {
 		return nil
-	}
-	if softland, _ := m["softland_detected"].(bool); softland {
-		points = 0
 	}
 	return []integrity.Part{{
 		Key:        "kimi_kvv",
@@ -102,18 +108,58 @@ func kimiChannelParts(v Verdict, model string, selected map[string]bool) []integ
 	}}
 }
 
-// countHardChecks counts passes among non-skipped, non-soft checks.
+// gptChannelParts scores the GPT/Codex official protocol audit over answered
+// non-soft checks. Soft-landing HTTP 200 on invalid parameters zeroes the
+// section outright.
+func gptChannelParts(v Verdict, model string, selected map[string]bool) []integrity.Part {
+	if !gateway.IsGPTCacheModel(model) {
+		return nil
+	}
+	if selected != nil && !selected["gpt_official"] {
+		return nil
+	}
+	m, ok := v.GPTOfficial.(map[string]any)
+	if !ok {
+		return nil
+	}
+	points, max := countHardChecks(m["checks"])
+	if softland, _ := m["softland_detected"].(bool); softland {
+		if max <= 0 {
+			max = 1
+		}
+		points = 0
+	}
+	if max <= 0 {
+		return nil
+	}
+	return []integrity.Part{{
+		Key:        "gpt_official",
+		Label:      "GPT 官方协议",
+		Applicable: true,
+		Known:      true,
+		Points:     points,
+		MaxPoints:  max,
+		Weight:     10,
+	}}
+}
+
+// countHardChecks counts passes among non-skipped, non-soft checks. When a
+// suite has at least 4 non-soft checks and more than half were skipped (e.g.
+// via 429/470/5xx throttling), the section is treated as unmeasured (0, 0) so
+// passing 2 trivial checks cannot score 100%.
 func countHardChecks(list any) (points, max int) {
 	items, _ := list.([]any)
+	totalNonSoft := 0
 	for _, item := range items {
 		check, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if skipped, _ := check["skipped"].(bool); skipped {
+		if soft, _ := check["soft"].(bool); soft {
 			continue
 		}
-		if soft, _ := check["soft"].(bool); soft {
+		totalNonSoft++
+		if skipped, _ := check["skipped"].(bool); skipped {
 			continue
 		}
 		max++
@@ -121,17 +167,23 @@ func countHardChecks(list any) (points, max int) {
 			points++
 		}
 	}
+	if totalNonSoft >= 4 && max*2 < totalNonSoft {
+		return 0, 0
+	}
 	return points, max
 }
 
-// countChecks counts passes among the checks that were not skipped.
+// countChecks counts passes among the checks that were not skipped, applying
+// the same >50%-skipped exclusion guard when total >= 4.
 func countChecks(list any) (points, max int) {
 	items, _ := list.([]any)
+	total := 0
 	for _, item := range items {
 		check, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
+		total++
 		if skipped, _ := check["skipped"].(bool); skipped {
 			continue
 		}
@@ -139,6 +191,9 @@ func countChecks(list any) (points, max int) {
 		if pass, _ := check["pass"].(bool); pass {
 			points++
 		}
+	}
+	if total >= 4 && max*2 < total {
+		return 0, 0
 	}
 	return points, max
 }

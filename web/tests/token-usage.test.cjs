@@ -18,11 +18,45 @@ function loadComponent(relPath) {
   return scope.exports;
 }
 
-test("estimateAuditTokens adjusts dynamically by model family and toggles", () => {
-  const { estimateAuditTokens, formatTokenRange, formatTokenCount, formatTokenTotal, formatCompactTokens } =
-    appRequire("@/lib/token-usage");
+test("estimateAuditTokens unifies presets, model tiers, USD ranges, and option deltas", () => {
+  const {
+    AUDIT_PRESETS,
+    EXTRA_OPTION_TOKENS,
+    modelPriceTier,
+    estimateAuditTokens,
+    estimateDurationKey,
+    formatTokenRange,
+    formatTokenRangeCompact,
+    formatTokenDelta,
+    formatCostRange,
+    formatTokenCount,
+    formatTokenTotal,
+    formatCompactTokens,
+  } = appRequire("@/lib/token-usage");
 
-  const baseGpt = estimateAuditTokens({
+  assert.deepEqual(
+    Array.from(AUDIT_PRESETS, (p) => p.id),
+    ["fast", "standard", "deep"],
+  );
+
+  // Single-source arithmetic invariant: standard + conversation + claudeDeep + forceCache === deep
+  assert.equal(
+    AUDIT_PRESETS[1].tokens.minK +
+      EXTRA_OPTION_TOKENS.conversation.minK +
+      EXTRA_OPTION_TOKENS.claudeDeep.minK +
+      EXTRA_OPTION_TOKENS.forceCache.minK,
+    AUDIT_PRESETS[2].tokens.minK,
+  );
+  assert.equal(
+    AUDIT_PRESETS[1].tokens.maxK +
+      EXTRA_OPTION_TOKENS.conversation.maxK +
+      EXTRA_OPTION_TOKENS.claudeDeep.maxK +
+      EXTRA_OPTION_TOKENS.forceCache.maxK,
+    AUDIT_PRESETS[2].tokens.maxK,
+  );
+
+  const fastDefault = estimateAuditTokens({
+    preset: "fast",
     claude: false,
     iqVisionOnly: false,
     cache: false,
@@ -30,10 +64,56 @@ test("estimateAuditTokens adjusts dynamically by model family and toggles", () =
     claudeDeep: false,
     forceCache: false,
   });
-  assert.equal(baseGpt.minK, 28);
-  assert.equal(baseGpt.maxK, 65);
+  assert.equal(fastDefault.minK, 15);
+  assert.equal(fastDefault.maxK, 30);
+  assert.equal(formatCostRange(fastDefault.minUSD, fastDefault.maxUSD, "zh"), "约 $0.05–$0.2");
 
-  const baseClaude = estimateAuditTokens({
+  const standardDefault = estimateAuditTokens({
+    preset: "standard",
+    claude: false,
+    iqVisionOnly: false,
+    cache: false,
+    conversation: false,
+    claudeDeep: false,
+    forceCache: false,
+  });
+  assert.equal(standardDefault.minK, 60);
+  assert.equal(standardDefault.maxK, 120);
+  assert.equal(formatCostRange(standardDefault.minUSD, standardDefault.maxUSD, "zh"), "约 $0.3–$1.2");
+
+  const deepClaude = estimateAuditTokens({
+    preset: "deep",
+    model: "claude-sonnet-5-5",
+    claude: true,
+    iqVisionOnly: false,
+    cache: false,
+    conversation: true,
+    claudeDeep: true,
+    forceCache: true,
+  });
+  assert.equal(deepClaude.minK, 150);
+  assert.equal(deepClaude.maxK, 280);
+  assert.equal(formatCostRange(deepClaude.minUSD, deepClaude.maxUSD, "zh"), "约 $1.0–$3.5");
+  assert.equal(formatCostRange(deepClaude.minUSD, deepClaude.maxUSD, "en"), "~$1.0–$3.5");
+
+  const deepBudgetNonClaude = estimateAuditTokens({
+    preset: "deep",
+    model: "deepseek-chat",
+    claude: false,
+    iqVisionOnly: false,
+    cache: false,
+    conversation: true,
+    claudeDeep: false,
+    forceCache: false,
+  });
+  assert.equal(deepBudgetNonClaude.minK, 85);
+  assert.equal(deepBudgetNonClaude.maxK, 165);
+  assert.equal(deepBudgetNonClaude.tier, "budget");
+  assert.ok(deepBudgetNonClaude.maxUSD < standardDefault.maxUSD);
+
+  const fastFlagship = estimateAuditTokens({
+    preset: "fast",
+    model: "claude-opus-4-6",
     claude: true,
     iqVisionOnly: false,
     cache: false,
@@ -41,10 +121,21 @@ test("estimateAuditTokens adjusts dynamically by model family and toggles", () =
     claudeDeep: false,
     forceCache: false,
   });
-  assert.equal(baseClaude.minK, 32);
-  assert.equal(baseClaude.maxK, 75);
+  assert.equal(fastFlagship.tier, "flagship");
+  assert.ok(fastFlagship.minUSD > fastDefault.minUSD);
+
+  assert.equal(modelPriceTier(""), "standard");
+  assert.equal(modelPriceTier("deepseek-reasoner"), "budget");
+  assert.equal(modelPriceTier("kimi-k2.5"), "budget");
+  assert.equal(modelPriceTier("claude-haiku-4-5"), "budget");
+  assert.equal(modelPriceTier("gpt-4o-mini"), "budget");
+  assert.equal(modelPriceTier("claude-sonnet-5-5"), "standard");
+  assert.equal(modelPriceTier("gpt-5.4"), "standard");
+  assert.equal(modelPriceTier("claude-opus-5"), "flagship");
+  assert.equal(modelPriceTier("o3-pro"), "flagship");
 
   const iqOnly = estimateAuditTokens({
+    preset: "fast",
     claude: true,
     iqVisionOnly: true,
     cache: true,
@@ -52,10 +143,11 @@ test("estimateAuditTokens adjusts dynamically by model family and toggles", () =
     claudeDeep: true,
     forceCache: true,
   });
-  assert.equal(iqOnly.minK, 12);
-  assert.equal(iqOnly.maxK, 28);
+  assert.equal(iqOnly.minK, 20);
+  assert.equal(iqOnly.maxK, 45);
 
   const withCache = estimateAuditTokens({
+    preset: "standard",
     claude: false,
     iqVisionOnly: false,
     cache: true,
@@ -63,10 +155,11 @@ test("estimateAuditTokens adjusts dynamically by model family and toggles", () =
     claudeDeep: false,
     forceCache: false,
   });
-  assert.equal(withCache.minK, 43);
-  assert.equal(withCache.maxK, 90);
+  assert.equal(withCache.minK, 75);
+  assert.equal(withCache.maxK, 145);
 
   const withConvAndExtras = estimateAuditTokens({
+    preset: "standard",
     claude: true,
     iqVisionOnly: false,
     cache: true, // ignored when conversation is enabled
@@ -74,8 +167,30 @@ test("estimateAuditTokens adjusts dynamically by model family and toggles", () =
     claudeDeep: true,
     forceCache: true,
   });
-  assert.equal(withConvAndExtras.minK, 182);
-  assert.equal(withConvAndExtras.maxK, 285);
+  assert.equal(withConvAndExtras.minK, 150);
+  assert.equal(withConvAndExtras.maxK, 280);
+
+  assert.equal(
+    estimateDurationKey({ preset: "fast", iqVisionOnly: false, conversation: false, claudeDeep: false, claude: false }),
+    "约 30 秒",
+  );
+  assert.equal(
+    estimateDurationKey({ preset: "standard", iqVisionOnly: false, conversation: false, claudeDeep: false, claude: false }),
+    "约 2 分钟",
+  );
+  assert.equal(
+    estimateDurationKey({ preset: "deep", iqVisionOnly: false, conversation: true, claudeDeep: true, claude: true }),
+    "约 3–5 分钟",
+  );
+  assert.equal(
+    estimateDurationKey({ preset: "standard", iqVisionOnly: true, conversation: false, claudeDeep: false, claude: false }),
+    "约 1 分钟",
+  );
+
+  assert.equal(formatTokenRangeCompact(15, 30, "zh"), "≈ 1.5–3 万 tok");
+  assert.equal(formatTokenRangeCompact(60, 120, "en"), "~60k–120k tok");
+  assert.equal(formatTokenDelta(45, 80, "zh"), "+4.5–8 万");
+  assert.equal(formatTokenDelta(45, 80, "en"), "+45k–80k");
 
   assert.equal(formatTokenRange(12, 28, "zh"), "≈ 1.2–2.8 万 token");
   assert.equal(formatTokenRange(32, 75, "en"), "~32k–75k tokens");

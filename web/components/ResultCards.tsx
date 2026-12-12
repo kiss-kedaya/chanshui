@@ -1,23 +1,24 @@
 "use client";
-import { ReactNode } from "react";
+import { ReactNode, useRef, useState } from "react";
 import AnimatedNumber from "@/components/AnimatedNumber";
 import ResultSkeleton from "@/components/ResultSkeleton";
 import ConversationPanel, { trConvReason } from "@/components/ConversationPanel";
 import ErrorFold from "@/components/ErrorFold";
 import Hint from "@/components/Hint";
+import Icon from "@/components/Icon";
 import ScoreHero from "@/components/ScoreHero";
 import {
   effectiveClaudeDeepChecks,
   effectiveInjection,
-  fingerprintState,
   formatSigAgeParts,
   modelFamily,
   presentedTotal,
   probabilityVisible,
+  resolveFingerprintState,
   thinkingHasFreshSignature,
   thinkingHasStaleSignature,
 } from "@/lib/report-view";
-import { DetectVerdict, Probe, TokenInflationRound, TokenInflationVerdict } from "@/lib/api";
+import { CertMeta, DetectVerdict, Probe, TokenInflationRound, TokenInflationVerdict } from "@/lib/api";
 import { translateError } from "@/lib/error-i18n";
 import { formatLocaleDate, formatLocaleNumber, useI18n } from "@/lib/i18n";
 
@@ -448,6 +449,7 @@ const ANTICHEAT_SECTION_LABEL: Record<string, string> = {
   vision: "识图能力",
   tools: "工具调用",
   web: "联网检测",
+  gpt_official: "GPT 官方协议",
 };
 
 function sigBytes(cls: string): string {
@@ -497,6 +499,11 @@ export default function ResultCards({
   showCache = false,
   probes,
   progress,
+  reportId,
+  createdAt,
+  cert,
+  siteAlias,
+  onOpenCertModal,
 }: {
   verdict: DetectVerdict;
   model?: string;
@@ -504,8 +511,15 @@ export default function ResultCards({
   showCache?: boolean;
   probes?: Probe[];
   progress?: { done: number; total: number };
+  reportId?: string;
+  createdAt?: string;
+  cert?: CertMeta | null;
+  siteAlias?: string;
+  onOpenCertModal?: () => void;
 }) {
   const { t: tr, lang, locale } = useI18n();
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const [allExpanded, setAllExpanded] = useState(false);
   const fmtInt = (n: number) => formatLocaleNumber(n, lang, { maximumFractionDigits: 0 });
   const a = v.injection,
     f = v.fingerprint,
@@ -520,8 +534,10 @@ export default function ResultCards({
   const claude = (model || "").toLowerCase().startsWith("claude-");
   const deepseek = (model || "").toLowerCase().includes("deepseek");
   const kimi = modelFamily(model || "") === "kimi";
+  const gpt = modelFamily(model || "") === "gpt";
   const dso = v.deepseek_official;
   const kvv = v.kimi_kvv;
+  const gpo = v.gpt_official;
   const cache = v.cache;
   const conversationCache = Boolean(v.conversation && cache?.samples?.length);
   const cacheSamples = cache?.samples ?? [];
@@ -564,13 +580,7 @@ export default function ResultCards({
   const behavioral = f?.basis === "behavioral";
   const sampleLimit =
     f?.sample_limit ?? (f?.confidence_reached === undefined ? 3 : 10);
-  const fpState =
-    !f || f.error || f.low_confidence
-      ? "match"
-      : fingerprintState(model || "", f.family || "", f.top_model || "", {
-          behavioral,
-          prob: f.top_prob,
-        });
+  const fpState = resolveFingerprintState(model || "", f);
   const diluted = fpState === "fake";
   const suspicious = fpState === "suspicious";
   const strictChecks = t?.strictness ?? [];
@@ -599,6 +609,9 @@ export default function ResultCards({
   const showKimiKVV =
     Boolean(kvv) ||
     (kimi && (!sectionSet || sectionSet.has("kimi_kvv")) && loading);
+  const showGPTOfficial =
+    Boolean(gpo) ||
+    (gpt && (!sectionSet || sectionSet.has("gpt_official")) && loading);
   const hasInflationProbe = Boolean(probes?.some((p) => p.id === "token_inflation"));
   const showTokenInflation =
     Boolean(inflation) ||
@@ -614,6 +627,7 @@ export default function ResultCards({
     showClaudeDeep ||
     showDeepSeekOfficial ||
     showKimiKVV ||
+    showGPTOfficial ||
     showTokenInflation;
   const showIQ = wantSection("iq") || Boolean(q);
   const showVision = Boolean(vision) || (wantSection("vision") && loading);
@@ -621,11 +635,46 @@ export default function ResultCards({
   const showWeb = wantSection("web") || Boolean(v.web);
   const showKnowledge = wantSection("knowledge") || Boolean(knowledge);
   const showAbilityGroup = showIQ || showVision || showTools || showWeb || showKnowledge;
+  function toggleAllDetails() {
+    const next = !allExpanded;
+    setAllExpanded(next);
+    const root = resultsRef.current;
+    if (!root) return;
+    root.querySelectorAll<HTMLDetailsElement>("details.fold").forEach((el) => {
+      el.open = next;
+    });
+  }
   return (
     <div
+      ref={resultsRef}
       className={"results " + (loading ? "results-loading" : "results-settled")}
     >
-      <ScoreHero verdict={scored} fp={fpState} claude={claude} loading={loading} progress={progress} />
+      <ScoreHero
+        verdict={scored}
+        fp={fpState}
+        claude={claude}
+        loading={loading}
+        progress={progress}
+        reportId={reportId}
+        model={model}
+        createdAt={createdAt}
+        cert={cert}
+        siteAlias={siteAlias}
+        onOpenCertModal={onOpenCertModal}
+      />
+      {!loading && (showIdentityGroup || showAbilityGroup) && (
+        <div className="results-disclosure-bar">
+          <button
+            type="button"
+            className="btn-secondary results-disclosure-btn"
+            aria-expanded={allExpanded}
+            onClick={toggleAllDetails}
+          >
+            <Icon name="layers" width="14" height="14" />
+            <span>{allExpanded ? tr("折叠全部明细") : tr("展开全部明细")}</span>
+          </button>
+        </div>
+      )}
       {anticheat?.detected && (anticheat.signals?.length ?? 0) > 0 && (
         <section className="result-card anticheat-card" aria-labelledby="anticheat-title">
           <div className="rc-head">
@@ -1408,6 +1457,97 @@ export default function ResultCards({
                     />
                   )}
                   {kvv.error ? <ErrorFold text={kvv.error} compact /> : null}
+                </>
+              );
+            })()
+          )}
+        </section>
+      )}
+      {showGPTOfficial && (
+        <section className="result-card">
+          <div className="rc-head">
+            <CardTitle
+              title="GPT 官方协议"
+              label="GPT 官方协议说明"
+              text={tr("通过 OpenAI /v1/responses 原生流式事件周期、非法参数边界（防 200 软着陆）、推理参数校验、service_tier 回显与加密推理块支持，鉴别是否为 OpenAI 官方原厂通道。")}
+            />
+            <span className="rc-score">
+              <ScoreShare verdict={scored} part="gpt_official" />
+            </span>
+          </div>
+          {!gpo ? (
+            <ResultSkeleton label={loading ? tr("GPT 官方协议核验中…") : tr("暂无结果")} />
+          ) : gpo.error && !(gpo.checks?.length) ? (
+            <ErrorFold text={gpo.error} />
+          ) : (
+            (() => {
+              const statusMeta =
+                gpo.status === "official"
+                  ? { label: "原厂官方 API", cls: "good" }
+                  : gpo.status === "unofficial"
+                    ? { label: "非官方渠道", cls: "bad" }
+                    : gpo.status === "suspicious"
+                      ? { label: "疑似非官方", cls: "warn" }
+                      : { label: "证据不足", cls: "muted" };
+              const summaryText = gpo.summary || gpo.reason || "";
+              return (
+                <>
+                  <div className="metric-line">
+                    <strong className={statusMeta.cls}>{tr(statusMeta.label)}</strong>
+                    {gpo.hard_total > 0 && (
+                      <>
+                        <span>{tr("核心校验")}</span>
+                        <b className={"score-chip" + (gpo.hard_passed === 0 || gpo.softland_detected ? " is-zero" : "")}>
+                          {gpo.hard_passed} / {gpo.hard_total}
+                        </b>
+                      </>
+                    )}
+                  </div>
+                  {gpo.service_tier && (
+                    <div className="mini-stats">
+                      <span>
+                        {tr("服务档位")} <b>{gpo.service_tier}</b>
+                      </span>
+                    </div>
+                  )}
+                  <div className="check-list">
+                    {(gpo.checks ?? []).map((c) => {
+                      const stateCls = c.skipped
+                        ? "skip"
+                        : c.pass
+                          ? "ok"
+                          : c.soft
+                            ? "skip"
+                            : "no";
+                      const stateLabel = c.skipped
+                        ? tr("跳过")
+                        : c.pass
+                          ? tr("通过")
+                          : c.soft
+                            ? tr("参考")
+                            : tr("未通过");
+                      return (
+                        <span key={c.name} className="check-item" title={c.detail ? translateError(c.detail, tr) : ""}>
+                          <i>{tr(c.title || c.name)}</i>
+                          <b className={stateCls}>{stateLabel}</b>
+                        </span>
+                      );
+                    })}
+                  </div>
+                  {summaryText ? <p className="muted">{translateError(summaryText, tr)}</p> : null}
+                  {(gpo.checks ?? []).some((c) => Boolean(c.detail)) && (
+                    <Details
+                      label={tr("查看 GPT 协议明细")}
+                      value={(gpo.checks ?? [])
+                        .filter((c) => Boolean(c.detail))
+                        .map((c) => {
+                          const tag = c.skipped ? tr("跳过") : c.pass ? tr("通过") : c.soft ? tr("参考") : tr("未通过");
+                          return `${tr(c.title || c.name)} [${tag}]: ${translateError(c.detail || "", tr)}`;
+                        })
+                        .join("\n")}
+                    />
+                  )}
+                  {gpo.error ? <ErrorFold text={gpo.error} compact /> : null}
                 </>
               );
             })()

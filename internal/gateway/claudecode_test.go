@@ -267,6 +267,10 @@ func TestClaudeCodeMimicPassesValidatorAndStrictness(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+		if strings.Contains(bodyStr, "quote it verbatim") {
+			_, _ = io.WriteString(w, `{"id":"msg_01MimicOk","type":"message","role":"assistant","content":[{"type":"text","text":"NONE"}],"stop_reason":"end_turn","usage":{"input_tokens":52,"output_tokens":2}}`)
+			return
+		}
 		_, _ = io.WriteString(w, `{"id":"msg_01MimicOk","type":"message","role":"assistant","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":52,"output_tokens":2}}`)
 	}))
 	defer srv.Close()
@@ -294,18 +298,12 @@ func TestClaudeCodeMimicPassesValidatorAndStrictness(t *testing.T) {
 		t.Fatalf("PostMessagesRaw mutated caller system type: %T", rawCaller["system"])
 	}
 
-	// 3. ProbeStrictness: 16 checks PASS, context_injection cleanly SKIPPED.
+	// 3. ProbeStrictness: all 17 checks PASS under mimic (context_injection stays active, not blinded).
 	checks := c.ProbeStrictness(context.Background(), "claude-opus-5", 10)
 	if len(checks) != 17 {
 		t.Fatalf("strictness len = %d, want 17", len(checks))
 	}
 	for _, ch := range checks {
-		if ch.Name == "context_injection" {
-			if !ch.Skipped || ch.Pass {
-				t.Fatalf("context_injection must skip under mimic: %+v", ch)
-			}
-			continue
-		}
 		if !ch.Pass || ch.Skipped {
 			t.Fatalf("strictness %s did not pass under mimic: %+v", ch.Name, ch)
 		}

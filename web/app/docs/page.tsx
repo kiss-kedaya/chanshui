@@ -5,7 +5,7 @@ import { formatLocaleNumber, useI18n } from "@/lib/i18n";
 type Param = { name: string; type: string; required: boolean; note: string };
 type Resp = { code: string; title: string; note: string; example: string; fields: Param[] };
 type SnippetLang = "json" | "curl" | "python" | "node";
-type PresetId = "all" | "identity" | "inflation" | "iq_vision";
+type PresetId = "all" | "fast" | "identity" | "inflation" | "iq_vision";
 type Item = {
   id: string;
   method?: "GET" | "POST";
@@ -25,14 +25,15 @@ type PublicCountState =
 
 const DEFAULT_ORIGIN = "https://chanshui.dev";
 
-const PRESETS: { id: PresetId; label: string; sections: "all" | string[] }[] = [
+const PRESETS: { id: PresetId; label: string; sections: "all" | string[]; preset?: "fast" | "standard" | "deep" }[] = [
+  { id: "fast", label: "极速验真", sections: ["fingerprint", "injection", "tools", "thinking", "deepseek_official", "kimi_kvv", "gpt_official"], preset: "fast" },
   { id: "all", label: "全量检测", sections: "all" },
   { id: "identity", label: "指纹 + 注入", sections: ["fingerprint", "injection"] },
   { id: "inflation", label: "仅 Token 膨胀", sections: ["token_inflation"] },
   { id: "iq_vision", label: "仅识图与推理", sections: ["iq", "vision"] },
 ];
 
-const SECTION_META: Record<string, { badge: "scored" | "ability" | "unscored" | "claude" | "deepseek" | "kimi"; desc: string }> = {
+const SECTION_META: Record<string, { badge: "scored" | "ability" | "unscored" | "claude" | "deepseek" | "kimi" | "gpt"; desc: string }> = {
   fingerprint: { badge: "scored", desc: "数字或行为基线比对，99.9% 以上确认异型才扣分" },
   injection: { badge: "scored", desc: "估算隐藏系统提示词偏移（Claude 走缓存首写阈值）" },
   cache: { badge: "scored", desc: "6 轮串行验证前缀缓存命中率与衔接" },
@@ -43,20 +44,30 @@ const SECTION_META: Record<string, { badge: "scored" | "ability" | "unscored" | 
   thinking: { badge: "claude", desc: "审计思考摘要、签名真伪、篡改拒绝与协议严格性" },
   deepseek_official: { badge: "deepseek", desc: "核验 Logprobs 透传、原生缓存计费字段、call_00_ 工具 ID、非法参数严格性与 SSE 帧，鉴别官方原厂 Key" },
   kimi_kvv: { badge: "kimi", desc: "依据 Moonshot 官方 KVV 套件，核验参数边界、128 字符工具名、Schema 正则防截断、异常工具拒收、严格 json_schema、流式 Prompt Token 基准与 K3 特性" },
+  gpt_official: { badge: "gpt", desc: "核验 OpenAI /v1/responses 原生流式事件、非法参数边界防 200 软着陆、推理参数校验、service_tier 回显与加密推理块" },
   iq: { badge: "ability", desc: "9 道随机编码防背题精确求解推理题，归入模型能力实测（不计入渠道总分）" },
   vision: { badge: "scored", desc: "20 根 K 线收盘价求和；主分仅计识图连通性，精读归入模型能力实测" },
 };
 
-const samplePayload = (sections: "all" | string[]) =>
+const samplePayload = (sections: "all" | string[], preset?: "fast" | "standard" | "deep") =>
   JSON.stringify(
-    {
-      base_url: "https://example.com/v1",
-      api_key: "sk-replace-me",
-      model: "claude-sonnet-5",
-      protocol: "auto",
-      timeout: 360,
-      sections,
-    },
+    preset
+      ? {
+          base_url: "https://example.com/v1",
+          api_key: "sk-replace-me",
+          model: "claude-sonnet-5",
+          protocol: "auto",
+          timeout: 360,
+          preset,
+        }
+      : {
+          base_url: "https://example.com/v1",
+          api_key: "sk-replace-me",
+          model: "claude-sonnet-5",
+          protocol: "auto",
+          timeout: 360,
+          sections,
+        },
     null,
     2,
   );
@@ -66,10 +77,11 @@ function buildSnippet(
   lang: SnippetLang,
   origin: string,
   sections: "all" | string[],
+  preset?: "fast" | "standard" | "deep",
 ): string {
   const base = origin || DEFAULT_ORIGIN;
   if (itemId === "create") {
-    const jsonBody = samplePayload(sections);
+    const jsonBody = samplePayload(sections, preset);
     if (lang === "json") return jsonBody;
     if (lang === "curl") {
       return [
@@ -79,7 +91,9 @@ function buildSnippet(
       ].join("\n");
     }
     if (lang === "python") {
-      const pySections = sections === "all" ? '"all"' : JSON.stringify(sections);
+      const pyField = preset
+        ? `    "preset": "${preset}",`
+        : `    "sections": ${sections === "all" ? '"all"' : JSON.stringify(sections)},`;
       return [
         "import time, requests",
         "",
@@ -90,7 +104,7 @@ function buildSnippet(
         '    "model": "claude-sonnet-5",',
         '    "protocol": "auto",',
         '    "timeout": 360,',
-        `    "sections": ${pySections},`,
+        pyField,
         "}, timeout=30)",
         "r.raise_for_status()",
         'poll_url = BASE + r.json()["poll_url"]',
@@ -103,7 +117,9 @@ function buildSnippet(
         "    time.sleep(3)",
       ].join("\n");
     }
-    const jsSections = sections === "all" ? '"all"' : JSON.stringify(sections);
+    const jsField = preset
+      ? `    preset: "${preset}",`
+      : `    sections: ${sections === "all" ? '"all"' : JSON.stringify(sections)},`;
     return [
       `const BASE = "${base}";`,
       'const created = await fetch(`${BASE}/api/v1/audits`, {',
@@ -115,7 +131,7 @@ function buildSnippet(
       '    model: "claude-sonnet-5",',
       '    protocol: "auto",',
       "    timeout: 360,",
-      `    sections: ${jsSections},`,
+      jsField,
       "  }),",
       "}).then((r) => r.json());",
       "",
@@ -132,10 +148,20 @@ function buildSnippet(
   const path =
     itemId === "poll"
       ? "/api/v1/audits/b6c1d0e29f4a4780a1b2c3d4e5f60718"
-      : itemId === "spec"
-        ? "/api/v1/openapi.json"
-        : "/api/v1";
+      : itemId === "verify"
+        ? "/api/reports/b6c1d0e29f4a4780a1b2c3d4e5f60718/verify?sig=0123456789abcdef"
+        : itemId === "badge"
+          ? "/api/reports/b6c1d0e29f4a4780a1b2c3d4e5f60718/badge.svg"
+          : itemId === "spec"
+            ? "/api/v1/openapi.json"
+            : "/api/v1";
   if (lang === "curl") return `curl -sS "${base}${path}"`;
+  if (itemId === "badge") {
+    if (lang === "python") {
+      return ["import requests", `svg = requests.get("${base}${path}", timeout=30).text`, "print(svg)"].join("\n");
+    }
+    return [`const svg = await fetch("${base}${path}").then((r) => r.text());`, "console.log(svg);"].join("\n");
+  }
   if (lang === "python") {
     return ["import requests", `res = requests.get("${base}${path}", timeout=30).json()`, "print(res)"].join("\n");
   }
@@ -146,13 +172,14 @@ const items: Item[] = [
   {
     id: "guide",
     name: "约定",
-    summary: "密钥放在请求体里。只限制创建。结果不进全站历史。",
+    summary: "密钥放在请求体里。只限制创建。结果保留 30 天，不进全站公共历史流。",
     params: [
       { name: "api_key", type: "string", required: true, note: "上游密钥放在 JSON 里，不要放进 Authorization 头" },
-      { name: "频率", type: "string", required: true, note: "每个 IP 每 60 秒只能创建 1 次。轮询和规范不计数" },
-      { name: "sections", type: "string | array", required: false, note: "不传、all，或板块数组。all 包含缓存、识图与 Token 膨胀检测" },
+      { name: "频率", type: "string", required: true, note: "每个 IP 每 60 秒只能创建 1 次。轮询、验签和规范不计数" },
+      { name: "preset", type: "string", required: false, note: "可选 fast（极速验真）、standard（完整体检）、deep（深度取证）；省略 sections 时生效" },
+      { name: "sections", type: "string | array", required: false, note: "不传、all，或板块数组。all 包含缓存、识图、厂商原厂协议与 Token 膨胀检测" },
       { name: "thinking", type: "string", required: false, note: "只适用于 claude- 前缀。全量检测会跳过其他模型；只选它会返回 400" },
-      { name: "保留", type: "string", required: true, note: "内存保留 24 小时。重启后不能再查，也没有失败重试" },
+      { name: "保留", type: "string", required: true, note: "持久化保留 30 天（重启不丢），可通过 report_url 分享和扫码验签，不入全站公共历史" },
       { name: "总分", type: "number", required: true, note: "全量检测为渠道真实度总分（不含推理与识图精读，单列在 verdict.capability）；仅测 iq/vision 时返回能力分。知识截止日期与 Token 膨胀检测不进总分" },
     ],
     responses: [],
@@ -176,17 +203,20 @@ const items: Item[] = [
   "version": "v1",
   "public_audits": 128,
   "rate_limit": {"limit": 1, "window_seconds": 60, "scope": "client_ip", "counts": "POST /api/v1/audits"},
-  "sections": ["fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "iq", "vision"],
+  "sections": ["fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "gpt_official", "iq", "vision"],
+  "presets": ["fast", "standard", "deep"],
   "docs": "/docs",
   "openapi": "/api/v1/openapi.json",
   "history": false,
-  "retention": "24h memory, dropped on restart"
+  "retention": "30d"
 }`,
         fields: [
           { name: "public_audits", type: "integer", required: true, note: "已完成的公共检测次数" },
           { name: "rate_limit", type: "object", required: true, note: "只约束创建请求" },
           { name: "sections", type: "string[]", required: true, note: "可检测板块，顺序固定" },
+          { name: "presets", type: "string[]", required: true, note: "支持的快捷预设挡位（fast / standard / deep）" },
           { name: "history", type: "boolean", required: true, note: "固定为 false，不进全站历史" },
+          { name: "retention", type: "string", required: true, note: "固定为 30d，结果持久化留存 30 天" },
         ],
       },
       {
@@ -233,7 +263,11 @@ const items: Item[] = [
       { name: "model", type: "string", required: true, note: "要检测的模型名" },
       { name: "protocol", type: "string", required: false, note: "auto、chat、anthropic、openai。不传就是 auto" },
       { name: "timeout", type: "integer", required: false, note: "单请求超时，10 到 600 秒。不传是 360" },
-      { name: "sections", type: "string | array", required: false, note: "不传、all，或板块数组。可选 fingerprint、injection、cache、tools、web、knowledge、token_inflation、thinking、iq、vision。DeepSeek 的 web 会直接调用 /v1/tools/search" },
+      { name: "preset", type: "string", required: false, note: "fast（极速验真）、standard（完整体检）或 deep（深度取证）；省略 sections 时生效" },
+      { name: "sections", type: "string | array", required: false, note: "不传、all，或板块数组。可选 fingerprint、injection、cache、tools、web、knowledge、token_inflation、thinking、deepseek_official、kimi_kvv、gpt_official、iq、vision。DeepSeek 的 web 会直接调用 /v1/tools/search" },
+      { name: "claude_deep", type: "boolean", required: false, note: "仅 Claude 模型；开启深度反劫持与通道指纹体检" },
+      { name: "force_cache", type: "boolean", required: false, note: "仅 Claude 模型；检测未带 cache_control 时是否被强制写缓存" },
+      { name: "conversation", type: "boolean", required: false, note: "开启多轮对话上下文缓存连续性与切池检测" },
     ],
     hasSnippets: true,
     responses: [
@@ -243,19 +277,23 @@ const items: Item[] = [
         note: "",
         example: `{
   "id": "b6c1d0e29f4a4780a1b2c3d4e5f60718",
+  "report_id": "b6c1d0e29f4a4780a1b2c3d4e5f60718",
   "status": "queued",
   "sections": ["fingerprint", "injection", "token_inflation"],
   "skipped": [],
   "poll_url": "/api/v1/audits/b6c1d0e29f4a4780a1b2c3d4e5f60718",
-  "expires_at": 1796212800
+  "report_url": "/history?id=b6c1d0e29f4a4780a1b2c3d4e5f60718",
+  "expires_at": 1798804800
 }`,
         fields: [
           { name: "id", type: "string", required: true, note: "检测编号" },
+          { name: "report_id", type: "string", required: true, note: "与 id 相同，可用于分享或调用验签接口" },
           { name: "status", type: "string", required: true, note: "queued、running、done、partial 或 cancelled" },
           { name: "sections", type: "string[]", required: true, note: "实际会跑的板块" },
           { name: "skipped", type: "object[]", required: true, note: "被跳过的板块和原因" },
           { name: "poll_url", type: "string", required: true, note: "轮询路径" },
-          { name: "expires_at", type: "integer", required: true, note: "过期时间，Unix 秒" },
+          { name: "report_url", type: "string", required: true, note: "独立可视化报告地址（30 天内有效）" },
+          { name: "expires_at", type: "integer", required: true, note: "过期时间，Unix 秒（30 天后过期）" },
         ],
       },
       {
@@ -297,10 +335,20 @@ const items: Item[] = [
         note: "",
         example: `{
   "id": "b6c1d0e29f4a4780a1b2c3d4e5f60718",
+  "report_id": "b6c1d0e29f4a4780a1b2c3d4e5f60718",
+  "report_url": "/history?id=b6c1d0e29f4a4780a1b2c3d4e5f60718",
   "status": "done",
   "model": "claude-sonnet-5",
-  "created_at": "2026-12-01T12:00:00Z",
-  "expires_at": 1796212800,
+  "created_at": "2026-12-13T12:00:00Z",
+  "expires_at": 1798804800,
+  "cert": {
+    "cert_no": "CS-20261213-B6C1D0E2",
+    "sig": "0123456789abcdef",
+    "verify_url": "https://chanshui.dev/history?id=b6c1d0e29f4a4780a1b2c3d4e5f60718&verify=0123456789abcdef",
+    "issued_at": "2026-12-13T12:00:00Z",
+    "expires_at": 1798804800,
+    "issuer": "chanshui.dev"
+  },
   "probes": [
     { "id": "fingerprint", "name": "模型指纹归因", "status": "done", "ms": 3120 },
     { "id": "token_inflation", "name": "Token 膨胀检测", "status": "done", "ms": 14800 }
@@ -309,6 +357,7 @@ const items: Item[] = [
     "total": { "mode": "channel", "score": 96, "max": 100, "parts": [] },
     "capability": { "score": 82, "max": 100, "iq_score": 88, "vision_score": 75, "vision_read": 40, "vision_read_max": 50 },
     "fingerprint": { "family": "anthropic", "top_model": "claude-sonnet-5", "top_prob": 0.998 },
+    "gpt_official": null,
     "token_inflation": {
       "status": "normal",
       "input_inflation_pct": 6.4,
@@ -322,23 +371,109 @@ const items: Item[] = [
         fields: [
           { name: "status", type: "string", required: true, note: "queued、running、done、partial 或 cancelled" },
           { name: "created_at", type: "string", required: true, note: "任务创建时间（RFC3339）" },
-          { name: "expires_at", type: "integer", required: true, note: "过期时间，Unix 秒" },
+          { name: "expires_at", type: "integer", required: true, note: "过期时间，Unix 秒（30 天后过期）" },
+          { name: "cert", type: "object", required: false, note: "检测完成后签发的官方防伪证书元数据（含 cert_no、sig、verify_url）" },
           { name: "probes", type: "array", required: true, note: "各探针状态、耗时与错误信息列表" },
           { name: "verdict", type: "object", required: true, note: "总分及各板块详细结论" },
         ],
       },
       {
         code: "404",
-        title: "不存在或已丢弃",
+        title: "不存在或已过期",
         note: "",
-        example: `{ "error": "检测不存在或已过期（有效期24小时，重启后不保留）" }`,
+        example: `{ "error": "检测不存在或已过期（有效期30天）" }`,
         fields: [{ name: "error", type: "string", required: true, note: "人类可读的错误原因" }],
       },
       {
         code: "410",
-        title: "超过 24 小时",
+        title: "超过 30 天",
         note: "",
-        example: `{ "error": "检测已超过24小时有效期" }`,
+        example: `{ "error": "检测已超过30天有效期" }`,
+        fields: [{ name: "error", type: "string", required: true, note: "人类可读的错误原因" }],
+      },
+    ],
+  },
+  {
+    id: "verify",
+    method: "GET",
+    name: "证书验签",
+    path: "/api/reports/{id}/verify",
+    summary: "校验官方鉴定证书 HMAC 防伪签章，确认证书编号与总分未被篡改（30 天有效）。",
+    paramsLabel: "Path / Query",
+    params: [
+      { name: "id", type: "string", required: true, note: "32 位十六进制报告编号" },
+      { name: "sig", type: "string", required: false, note: "二维码或证书底栏附带的 16 位签章；传入后会返回 verified 与 tampered 校验结果" },
+    ],
+    hasSnippets: true,
+    responses: [
+      {
+        code: "200",
+        title: "验签结果",
+        note: "",
+        example: `{
+  "verified": true,
+  "tampered": false,
+  "issuer": "chanshui.dev",
+  "cert_no": "CS-20261213-B6C1D0E2",
+  "report_id": "b6c1d0e29f4a4780a1b2c3d4e5f60718",
+  "model": "claude-sonnet-5",
+  "score": 96,
+  "mode": "channel",
+  "scoring_version": "2026-12-13-v11-channel-split",
+  "issued_at": "2026-12-13T12:00:00Z",
+  "expires_at": 1798804800,
+  "sig": "0123456789abcdef",
+  "verify_url": "https://chanshui.dev/history?id=b6c1d0e29f4a4780a1b2c3d4e5f60718&verify=0123456789abcdef"
+}`,
+        fields: [
+          { name: "verified", type: "boolean", required: true, note: "签名是否与官方服务端记录一致" },
+          { name: "tampered", type: "boolean", required: true, note: "当传入的 sig 与官方记录不符时为 true" },
+          { name: "cert_no", type: "string", required: true, note: "官方鉴定证书编号（CS-YYYYMMDD-XXXXXXXX）" },
+          { name: "sig", type: "string", required: true, note: "官方签发的 16 位十六进制 HMAC 签章" },
+          { name: "verify_url", type: "string", required: true, note: "带签章参数的官方溯源核验链接" },
+        ],
+      },
+      {
+        code: "404",
+        title: "不存在或已过期",
+        note: "",
+        example: `{ "verified": false, "tampered": false, "error": "报告不存在或已过期（有效期30天）" }`,
+        fields: [{ name: "error", type: "string", required: true, note: "人类可读的错误原因" }],
+      },
+      {
+        code: "409",
+        title: "检测尚未完成",
+        note: "",
+        example: `{ "verified": false, "tampered": false, "status": "running", "error": "检测尚未完成，暂未签发证书" }`,
+        fields: [{ name: "error", type: "string", required: true, note: "人类可读的错误原因" }],
+      },
+    ],
+  },
+  {
+    id: "badge",
+    method: "GET",
+    name: "验真徽章",
+    path: "/api/reports/{id}/badge.svg",
+    summary: "输出可嵌入 README、工单或论坛的实时 SVG 验真徽章（5 分钟缓存）。",
+    paramsLabel: "Path",
+    params: [{ name: "id", type: "string", required: true, note: "32 位十六进制报告编号" }],
+    hasSnippets: true,
+    responses: [
+      {
+        code: "200",
+        title: "SVG 徽章",
+        note: "返回 Content-Type: image/svg+xml，可直接用于 Markdown 图片链接",
+        example: `<svg xmlns="http://www.w3.org/2000/svg" width="248" height="20" role="img" aria-label="chanshui.dev: claude-sonnet-5 96/100">...</svg>`,
+        fields: [
+          { name: "Content-Type", type: "header", required: true, note: "image/svg+xml; charset=utf-8" },
+          { name: "Cache-Control", type: "header", required: true, note: "public, max-age=300" },
+        ],
+      },
+      {
+        code: "404",
+        title: "不存在或已过期",
+        note: "",
+        example: `{ "error": "报告不存在或已过期（有效期30天）" }`,
         fields: [{ name: "error", type: "string", required: true, note: "人类可读的错误原因" }],
       },
     ],
@@ -435,7 +570,7 @@ export default function DocsPage() {
         ];
   const activeLang: SnippetLang = availableLangs.some((l) => l.id === snippetLang) ? snippetLang : "curl";
   const snippetCode = item.hasSnippets
-    ? buildSnippet(item.id, activeLang, origin, activePreset.sections)
+    ? buildSnippet(item.id, activeLang, origin, activePreset.sections, activePreset.preset)
     : "";
 
   const sections = useMemo(
@@ -450,6 +585,7 @@ export default function DocsPage() {
       ["thinking", "思维链回传"],
       ["deepseek_official", "DeepSeek 原厂鉴定"],
       ["kimi_kvv", "Kimi KVV 校验"],
+      ["gpt_official", "GPT 官方协议"],
       ["iq", "推理表现"],
       ["vision", "识图能力"],
     ],
@@ -541,15 +677,15 @@ export default function DocsPage() {
       "",
       t("鉴权：没有请求头令牌。把上游密钥放进 JSON 的 api_key。不要把密钥写进仓库、日志或回复。"),
       t("频率：每个 IP 每 60 秒只能 POST /api/v1/audits 一次。轮询和 OpenAPI 不计数。429 时读取 Retry-After，单位是秒。"),
-      t("创建成功返回 202，然后 GET poll_url。没有操作 key，不能重试失败项，不进全站历史。结果只在内存保留 24 小时，重启后查不到。"),
-      t("sections 可省略、传 all，或传板块数组。可选 fingerprint、injection、cache、tools、web、knowledge、token_inflation、thinking、iq、vision。all 包含缓存、识图与 Token 膨胀检测。"),
+      t("创建成功返回 202，然后 GET poll_url。结果持久化保留 30 天（重启不丢），可通过 report_url 分享、导出证书或调用 /api/reports/{id}/verify 验签，不进全站公共历史。"),
+      t("支持 preset（fast / standard / deep）及 claude_deep / force_cache / conversation 开关；sections 可省略、传 all，或传板块数组（含 deepseek_official、kimi_kvv、gpt_official）。"),
       t("thinking 只适用于 claude- 前缀。全部检测里遇到其他模型会跳过；只选这一项会返回 400。"),
       t("protocol 取 auto、chat、anthropic、openai，默认 auto。timeout 为 10 到 600 秒，默认 360。"),
       t("全量检测总分为渠道真实度（verdict.total.mode=channel，推理与识图精读单列在 verdict.capability）；仅选 iq/vision 时为能力分。知识截止日期与 Token 膨胀检测不进总分。"),
       t("轮询直到 status 为 done 或 partial 后，回报检测 id、总分和各板块结论，不要复述 api_key。"),
       "",
       "POST /api/v1/audits",
-      samplePayload(activePreset.sections),
+      samplePayload(activePreset.sections, activePreset.preset),
     ].join("\n");
     if (await copyText(text)) flash("agent");
   }
@@ -560,7 +696,7 @@ export default function DocsPage() {
         <div>
           <p className="api-doc-kicker">{t("公共接口")}</p>
           <h1>{t("接口文档")}</h1>
-          <p className="api-doc-subtitle">{t("面向脚本与编程 Agent 的异步检测 API，结果内存留存 24 小时，不入全站历史。")}</p>
+          <p className="api-doc-subtitle">{t("面向脚本与编程 Agent 的异步检测 API，结果持久化保留 30 天并支持证书验签，不入全站公共历史。")}</p>
         </div>
         <div className="api-doc-actions">
           <button type="button" className="agent-onboard is-pill" data-on={copied === "agent" ? "1" : "0"} onClick={copyAgent} aria-describedby="agent-onboard-tip">
@@ -669,9 +805,11 @@ export default function DocsPage() {
                         ? t("仅 DeepSeek")
                         : meta?.badge === "kimi"
                           ? t("仅 Kimi")
-                          : t("计分");
+                          : meta?.badge === "gpt"
+                            ? t("仅 GPT")
+                            : t("计分");
                 const badgeClass =
-                  meta?.badge === "deepseek" || meta?.badge === "kimi"
+                  meta?.badge === "deepseek" || meta?.badge === "kimi" || meta?.badge === "gpt"
                     ? "is-claude"
                     : meta?.badge === "ability"
                       ? "is-unscored"

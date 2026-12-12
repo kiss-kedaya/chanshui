@@ -23,10 +23,55 @@ env:
   GO_VERSION: "1.25.x"
 
 jobs:
+  prepare:
+    name: Verify & Build Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Verify Go source before packaging
+        run: |
+          go test -race ./...
+          go vet ./...
+
+      - name: Build static frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run typecheck
+          npm run build
+
+      - name: Upload frontend build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-out-build
+          path: web/out-build
+          if-no-files-found: error
+          retention-days: 1
+
   package:
     name: Package ${{ matrix.target }}
+    needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -63,25 +108,11 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - name: Download frontend build artifact
+        uses: actions/download-artifact@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Verify source before packaging
-        run: |
-          go test -race ./...
-          go vet ./...
-
-      - name: Build static frontend
-        working-directory: web
-        run: |
-          npm ci
-          npm test
-          npm run typecheck
-          npm run build
+          name: web-out-build
+          path: web/out-build
 
       - name: Build and archive
         shell: bash

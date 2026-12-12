@@ -28,15 +28,17 @@ func TestPublicAuditSectionsRateAndHistory(t *testing.T) {
 		t.Fatalf("create %d %s", first.Code, first.Body.String())
 	}
 	var created struct {
-		ID       string   `json:"id"`
-		Sections []string `json:"sections"`
-		PollURL  string   `json:"poll_url"`
+		ID        string   `json:"id"`
+		ReportID  string   `json:"report_id"`
+		ReportURL string   `json:"report_url"`
+		Sections  []string `json:"sections"`
+		PollURL   string   `json:"poll_url"`
 	}
 	if err := json.Unmarshal(first.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(first.Body.String(), "secret-never-persist") || created.PollURL != "/api/v1/audits/"+created.ID {
-		t.Fatalf("response leaked or poll url wrong: %s", first.Body.String())
+	if strings.Contains(first.Body.String(), "secret-never-persist") || created.PollURL != "/api/v1/audits/"+created.ID || created.ReportID != created.ID || created.ReportURL != "/history?id="+created.ID {
+		t.Fatalf("response leaked or urls wrong: %s", first.Body.String())
 	}
 	if len(created.Sections) != 1 || created.Sections[0] != "injection" {
 		t.Fatalf("sections %+v", created.Sections)
@@ -57,32 +59,46 @@ func TestPublicAuditSectionsRateAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(items) != 0 {
-		t.Fatalf("api audit entered history: %+v", items)
+		t.Fatalf("api audit entered global history feed: %+v", items)
 	}
-	for _, path := range []string{"/api/reports/" + created.ID, "/api/detect/" + created.ID} {
-		r := httptest.NewRequest(http.MethodGet, path, nil)
-		w := httptest.NewRecorder()
-		s.Handler().ServeHTTP(w, r)
-		if w.Code != 404 {
-			t.Fatalf("%s -> %d %s", path, w.Code, w.Body.String())
-		}
+	// Public API report is directly viewable via /api/reports/{id} (backing report_url),
+	// while web-only /api/detect/{id} stays 404.
+	if w := getJSON(t, s.Handler(), "/api/reports/"+created.ID); w.Code != 200 {
+		t.Fatalf("/api/reports/%s -> %d %s", created.ID, w.Code, w.Body.String())
+	}
+	if w := getJSON(t, s.Handler(), "/api/detect/"+created.ID); w.Code != 404 {
+		t.Fatalf("/api/detect/%s -> %d %s", created.ID, w.Code, w.Body.String())
 	}
 	poll := httptest.NewRequest(http.MethodGet, created.PollURL, nil)
 	pw := httptest.NewRecorder()
 	s.Handler().ServeHTTP(pw, poll)
-	if pw.Code != 200 || !strings.Contains(pw.Body.String(), `"model":"claude-opus-5"`) {
+	if pw.Code != 200 || !strings.Contains(pw.Body.String(), `"model":"claude-opus-5"`) || !strings.Contains(pw.Body.String(), `"report_url":"/history?id=`+created.ID+`"`) {
 		t.Fatalf("poll %d %s", pw.Code, pw.Body.String())
+	}
+	// Wait for completion and verify /api/v1/audits/{id} survives memory eviction / restart.
+	_ = waitTask(t, s, created.ID)
+	s.mu.Lock()
+	delete(s.tasks, created.ID)
+	s.mu.Unlock()
+	restarted, err := New(s.store, Options{AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	afterRestart := getJSON(t, restarted.Handler(), created.PollURL)
+	if afterRestart.Code != 200 || !strings.Contains(afterRestart.Body.String(), `"model":"claude-opus-5"`) {
+		t.Fatalf("poll after restart %d %s", afterRestart.Code, afterRestart.Body.String())
 	}
 	countReq := httptest.NewRequest(http.MethodGet, "/api/v1", nil)
 	cw := httptest.NewRecorder()
 	s.Handler().ServeHTTP(cw, countReq)
-	if cw.Code != 200 || !strings.Contains(cw.Body.String(), `"public_audits":1`) {
+	if cw.Code != 200 || !strings.Contains(cw.Body.String(), `"public_audits":1`) || !strings.Contains(cw.Body.String(), `"retention":"30d"`) || !strings.Contains(cw.Body.String(), `"gpt_official"`) {
 		t.Fatalf("count %d %s", cw.Code, cw.Body.String())
 	}
 	spec := httptest.NewRequest(http.MethodGet, "/api/v1/openapi.json", nil)
 	sw := httptest.NewRecorder()
 	s.Handler().ServeHTTP(sw, spec)
-	if sw.Code != 200 || !strings.Contains(sw.Body.String(), `"openapi":"3.1.0"`) || !strings.Contains(sw.Body.String(), "/api/v1/audits/{id}") || !strings.Contains(sw.Body.String(), `"capability"`) || !strings.Contains(sw.Body.String(), `"mode"`) {
+	if sw.Code != 200 || !strings.Contains(sw.Body.String(), `"openapi":"3.1.0"`) || !strings.Contains(sw.Body.String(), "/api/v1/audits/{id}") || !strings.Contains(sw.Body.String(), `"capability"`) || !strings.Contains(sw.Body.String(), `"mode"`) || !strings.Contains(sw.Body.String(), `"gpt_official"`) || !strings.Contains(sw.Body.String(), `"preset"`) || !strings.Contains(sw.Body.String(), `"claude_deep"`) {
 		t.Fatalf("openapi %d %s", sw.Code, sw.Body.String())
 	}
 	second := postPublic(s, body, "203.0.113.10:4321")
@@ -170,6 +186,56 @@ func TestPublicAuditKimiKVVSectionGating(t *testing.T) {
 	okMoonshot := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"moonshot-v1-128k","timeout":10,"sections":["kimi_kvv"]}`, "203.0.113.34:1")
 	if okMoonshot.Code != 202 {
 		t.Fatalf("kimi_kvv on moonshot model %d %s", okMoonshot.Code, okMoonshot.Body.String())
+	}
+}
+
+func TestPublicAuditGPTOfficialSectionGatingAndPresets(t *testing.T) {
+	s, up, _, _ := testSetup(t)
+	denied := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"claude-opus-5","timeout":10,"sections":["gpt_official"]}`, "203.0.113.50:1")
+	if denied.Code != 400 {
+		t.Fatalf("gpt_official-only non-gpt %d %s", denied.Code, denied.Body.String())
+	}
+	okGPT := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"gpt-5.4","timeout":10,"sections":["gpt_official"]}`, "203.0.113.51:1")
+	if okGPT.Code != 202 {
+		t.Fatalf("gpt_official on gpt model %d %s", okGPT.Code, okGPT.Body.String())
+	}
+	// Preset "fast" schedules fast channel probes only (no IQ/vision).
+	fastW := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"gpt-5.4","timeout":10,"preset":"fast"}`, "203.0.113.52:1")
+	if fastW.Code != 202 {
+		t.Fatalf("preset fast %d %s", fastW.Code, fastW.Body.String())
+	}
+	var fastCreated struct {
+		ID       string   `json:"id"`
+		Sections []string `json:"sections"`
+	}
+	_ = json.Unmarshal(fastW.Body.Bytes(), &fastCreated)
+	if !containsSection(fastCreated.Sections, "gpt_official") || !containsSection(fastCreated.Sections, "fingerprint") || containsSection(fastCreated.Sections, "iq") || containsSection(fastCreated.Sections, "vision") {
+		t.Fatalf("fast sections unexpected: %+v", fastCreated.Sections)
+	}
+	// Deep flags wired on /api/v1/audits schedule claude_deep & cache_force.
+	deepW := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"claude-opus-5","timeout":10,"sections":["thinking"],"claude_deep":true,"force_cache":true}`, "203.0.113.53:1")
+	if deepW.Code != 202 {
+		t.Fatalf("deep flags %d %s", deepW.Code, deepW.Body.String())
+	}
+	var deepCreated struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(deepW.Body.Bytes(), &deepCreated)
+	task := s.find(deepCreated.ID)
+	task.mu.Lock()
+	var probeIDs []string
+	for _, p := range task.Probes {
+		probeIDs = append(probeIDs, p.ID)
+	}
+	task.mu.Unlock()
+	joined := strings.Join(probeIDs, ",")
+	if !strings.Contains(joined, "claude_deep") || !strings.Contains(joined, "cache_force") {
+		t.Fatalf("expected claude_deep and cache_force probes, got %v", probeIDs)
+	}
+	// Invalid preset rejected with 400.
+	badPreset := postPublic(s, `{"base_url":"`+up.URL+`","api_key":"secret-never-persist","model":"gpt-5.4","timeout":10,"preset":"turbo"}`, "203.0.113.54:1")
+	if badPreset.Code != 400 {
+		t.Fatalf("invalid preset %d %s", badPreset.Code, badPreset.Body.String())
 	}
 }
 

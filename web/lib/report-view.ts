@@ -19,6 +19,50 @@ export function parseReportID(value: string): string {
   } catch {}
   return /^[a-f0-9]{32}$/i.test(id) ? id.toLowerCase() : "";
 }
+
+const SITE_ALIAS_STORAGE_KEY = "chanshui-site-aliases";
+
+export function getAllSiteAliases(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(SITE_ALIAS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string" && v.trim()) out[k.toLowerCase()] = v.trim().slice(0, 40);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function getSiteAlias(reportId: string): string {
+  const id = reportId.trim().toLowerCase();
+  if (!id) return "";
+  return getAllSiteAliases()[id] || "";
+}
+
+export function setSiteAlias(reportId: string, label: string): Record<string, string> {
+  const id = reportId.trim().toLowerCase();
+  const all = getAllSiteAliases();
+  if (!id) return all;
+  const clean = label.trim().slice(0, 40);
+  if (clean) all[id] = clean;
+  else delete all[id];
+  if (typeof window !== "undefined") {
+    try {
+      const keys = Object.keys(all);
+      if (keys.length > 200) {
+        for (const old of keys.slice(0, keys.length - 200)) delete all[old];
+      }
+      window.localStorage.setItem(SITE_ALIAS_STORAGE_KEY, JSON.stringify(all));
+    } catch {}
+  }
+  return all;
+}
 export function probabilityVisible(probability: number): boolean {
   return (
     Number.isFinite(probability) &&
@@ -72,6 +116,17 @@ export function fingerprintState(
   const differs = claimDiffers(requested, family, topModel);
   if (!differs) return "match";
   return (opts.prob ?? 0) >= 0.999 ? "fake" : "suspicious";
+}
+
+export function resolveFingerprintState(
+  model: string,
+  f: DetectVerdict["fingerprint"] | undefined,
+): FingerprintState {
+  if (!f || f.error || f.low_confidence) return "match";
+  return fingerprintState(model || "", f.family || "", f.top_model || "", {
+    behavioral: f.basis === "behavioral",
+    prob: f.top_prob,
+  });
 }
 
 function claimDiffers(requested: string, family: string, topModel: string): boolean {
@@ -390,6 +445,8 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
     const top = f.top_display || f.top_model || f.family_name || "?";
     if (fp === "fake") add("bad", "指纹显示实际是 {model}（{p}%）", { model: top, p: ((f.top_prob ?? 0) * 100).toFixed(1) });
     else add("warn", "指纹更像 {model}，证据不足以判假", { model: top });
+  } else if (f && !f.error && f.basis === "behavioral") {
+    add("note", "当前模型未覆盖数字指纹，仅作行为参考");
   }
 
   const inj = v.injection;
@@ -483,13 +540,29 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
       });
     }
   }
+  const gpo = v.gpt_official;
+  if (gpo && !gpo.error) {
+    if (gpo.softland_detected) {
+      add("bad", "GPT 官方协议检测到非法参数 HTTP 200 软着陆伪装，疑似非官方 GPT 渠道");
+    } else if (gpo.status === "unofficial") {
+      add("bad", "GPT 官方协议未通过（核心 {a}/{b}），判定为非官方渠道", {
+        a: gpo.hard_passed,
+        b: gpo.hard_total,
+      });
+    } else if (gpo.status === "suspicious") {
+      add("warn", "GPT 官方协议存在异常（核心 {a}/{b}），疑似代理改写", {
+        a: gpo.hard_passed,
+        b: gpo.hard_total,
+      });
+    }
+  }
   const ti = v.token_inflation;
   if (ti && !ti.error && ti.status === "inflated") {
     const fmt = (n: number | null | undefined) =>
       typeof n === "number" && Number.isFinite(n) ? `${n >= 0 ? "+" : ""}${n.toFixed(1)}%` : "—";
-    add("note", "Token 计量明显膨胀（输入 {inPct} / 输出 {outPct}，暂不计分）", {
-      inPct: fmt(ti.input_inflation_pct),
-      outPct: fmt(ti.output_inflation_pct),
+    add("warn", "Token 计量明显膨胀（输入 {inPct} / 输出 {outPct}，暂不计分）", {
+      inPct: fmt(ti.input_inflation_pct ?? ti.payload_input_inflation_pct),
+      outPct: fmt(ti.output_inflation_pct ?? ti.echo_output_inflation_pct),
     });
   }
   if (v.client_mimic === "claude_code") {
@@ -515,6 +588,7 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
     forcecache: !!v.force_cache?.error,
     deepseek_official: !!v.deepseek_official?.error,
     kimi_kvv: !!v.kimi_kvv?.error,
+    gpt_official: !!v.gpt_official?.error,
     iq: questions.length > 0 && questions.filter((q) => q.error).length * 2 > questions.length,
   };
   const isChannelMode = total.mode === "channel";
@@ -733,6 +807,50 @@ export function kimiChannelChips(v: DetectVerdict): Chip[] {
   if (rf) {
     if (rf.skipped) push("schema", "结构化输出", "不定", "unsure");
     else push("schema", "结构化输出", rf.pass ? "合规" : "异常", rf.pass ? "ok" : rf.soft ? "info" : "no");
+  }
+
+  return out;
+}
+
+export function gptChannelChips(v: DetectVerdict): Chip[] {
+  const gpo = v.gpt_official;
+  if (!gpo || gpo.error) return [];
+  const checks = new Map((gpo.checks ?? []).map((c) => [c.name, c] as const));
+  const out: Chip[] = [];
+  const push = (key: string, label: string, value: string, state: ChipState) => out.push({ key, label, value, state });
+
+  if (gpo.status === "official") push("origin", "GPT 官方协议", "原厂官方", "ok");
+  else if (gpo.status === "unofficial") push("origin", "GPT 官方协议", "非官方", "no");
+  else if (gpo.status === "suspicious") push("origin", "GPT 官方协议", "疑似异常", "warn");
+  else push("origin", "GPT 官方协议", "不定", "unsure");
+
+  if (gpo.service_tier) {
+    push("tier", "服务档位", gpo.service_tier, "info");
+  }
+
+  const wire = checks.get("responses_wire");
+  if (wire) {
+    if (wire.skipped) push("wire", "Responses 原生", "不定", "unsure");
+    else push("wire", "Responses 原生", wire.pass ? "通过" : "异常", wire.pass ? "ok" : "no");
+  }
+
+  const ps = checks.get("param_strictness");
+  if (ps) {
+    if (ps.skipped) push("bounds", "参数边界", "不定", "unsure");
+    else if (gpo.softland_detected) push("bounds", "参数边界", "200 软着陆", "no");
+    else push("bounds", "参数边界", ps.pass ? "严格" : "异常", ps.pass ? "ok" : "no");
+  }
+
+  const effort = checks.get("reasoning_effort");
+  if (effort) {
+    if (effort.skipped) push("effort", "推理参数", "不定", "unsure");
+    else push("effort", "推理参数", effort.pass ? "支持" : "异常", effort.pass ? "ok" : "no");
+  }
+
+  const enc = checks.get("encrypted_reasoning");
+  if (enc) {
+    if (enc.skipped) push("encrypted", "加密推理块", "不定", "unsure");
+    else push("encrypted", "加密推理块", enc.pass ? "支持" : "无", enc.pass ? "ok" : "info");
   }
 
   return out;

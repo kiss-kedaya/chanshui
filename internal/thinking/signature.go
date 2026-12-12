@@ -143,11 +143,17 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 	}
 	middle, ok := parseProtoFields(container)
 	if !ok {
+		if a.Version == 4 && len(container) >= 16 {
+			a.Forged = true
+			a.ForgeReason = fmt.Sprintf("v4 payload 非合法 protobuf（%d 字节）", len(container))
+			return a, "伪造信封（v4 结构异常）"
+		}
 		return a, fmt.Sprintf("未识别格式（payload 不可解析，%d 字节）", len(container))
 	}
 	middleHasEnvelope := hasBytesField(middle, 2) && hasBytesField(middle, 3) && hasBytesField(middle, 4) && hasBytesField(middle, 5)
 	middleHasValidAEAD := hasBytesLen(middle, 2, 12) && hasBytesLen(middle, 3, 12) && hasBytesLen(middle, 4, 48) && hasBytesMinLen(middle, 5, 1)
 	headerHasRole := false
+	validV4Header := false
 	if hdr := lastBytes(middle, 1); hdr != nil {
 		var hdrStrings []string
 		collectSignatureStrings(hdr, &hdrStrings, 0)
@@ -157,6 +163,9 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 				headerHasRole = true
 				break
 			}
+		}
+		if hdrFields, hdrOK := parseProtoFields(hdr); hdrOK && len(hdrFields) >= 2 && hasAnyIntField(hdrFields) && headerHasRole {
+			validV4Header = true
 		}
 	}
 	fields := middle
@@ -234,11 +243,11 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 	}
 
 	// Forged protobuf envelope detection:
-	// 1. Authentic v4 envelopes never embed a legacy plaintext f21 timestamp.
+	// 1. Authentic v4 envelopes never embed a legacy plaintext f21 timestamp or plaintext model name.
 	// 2. Unknown outer versions (not 0/2/4) carrying outer.field3 are synthetic.
 	// 3. Mixed channel+AEAD envelopes that fail real Anthropic v0/v2 wire-type
 	//    and cryptographic field-size checks (e.g. varint f5/f8/f11) are forged.
-	if (a.Version == 4 && a.HasTimestamp) ||
+	if (a.Version == 4 && (a.HasTimestamp || channelHasModelName)) ||
 		(!validBedrockEnvelope && a.Version != 4 && a.Version != 2 && a.Version != 0 && outerHasField3) ||
 		(!validLegacyEnvelope && followedChannel && middleHasEnvelope && (a.HasTimestamp || channelHasModelName)) ||
 		(!validLegacyEnvelope && a.Version == 0 && outerHasField3 && (a.HasTimestamp || channelHasModelName)) {
@@ -260,9 +269,15 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 			}
 			return a, fmt.Sprintf("标准信封（Bedrock，密文 %d 字节）", a.CipherLen)
 		}
-		if a.Version == 4 && (a.CipherLen >= 200 || (middleHasValidAEAD && headerHasRole)) {
-			a.Authentic = true
-			return a, fmt.Sprintf("标准信封（无时间戳，密文 %d 字节）", a.CipherLen)
+		if a.Version == 4 {
+			v4Cipher := lastBytes(middle, 5)
+			if middleHasValidAEAD && validV4Header && hasPlausibleCiphertext(v4Cipher) {
+				a.Authentic = true
+				return a, fmt.Sprintf("标准信封（无时间戳，密文 %d 字节）", a.CipherLen)
+			}
+			a.Forged = true
+			a.ForgeReason = fmt.Sprintf("v4 信封结构异常（AEAD=%v, header=%v, 密文 %d 字节）", middleHasValidAEAD, validV4Header, len(v4Cipher))
+			return a, "伪造信封（v4 结构异常）"
 		}
 		if a.Version == 2 && headerHasRole {
 			a.Authentic = true
@@ -316,7 +331,7 @@ func parseProtoFields(buf []byte) ([]protoField, bool) {
 	for i < len(buf) {
 		key, n := signatureVarint(buf[i:])
 		if n <= 0 {
-			return out, len(out) > 0
+			return out, false
 		}
 		i += n
 		num, wire := int(key>>3), int(key&7)
@@ -365,6 +380,48 @@ func hasIntField(fields []protoField, num int) bool {
 		}
 	}
 	return false
+}
+
+func hasAnyIntField(fields []protoField) bool {
+	for _, field := range fields {
+		if field.Wire == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPlausibleCiphertext(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var counts [256]int
+	distinct := 0
+	for _, b := range data {
+		if counts[b] == 0 {
+			distinct++
+		}
+		counts[b]++
+	}
+	if len(data) < 32 {
+		if len(data) >= 8 && distinct < 4 {
+			return false
+		}
+		return true
+	}
+	if distinct < 12 {
+		return false
+	}
+	total := float64(len(data))
+	entropy := 0.0
+	for _, c := range counts {
+		if c == 0 {
+			continue
+		}
+		p := float64(c) / total
+		entropy -= p * math.Log2(p)
+	}
+	return entropy >= 3.5
 }
 
 func hasBytesField(fields []protoField, num int) bool {

@@ -2,7 +2,6 @@ package api
 
 import (
 	"github.com/kiss-kedaya/chanshui/internal/history"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -37,10 +36,7 @@ func (s *Server) feedback(w http.ResponseWriter, r *http.Request) {
 		reply(w, 400, map[string]string{"error": "请移除反馈中的 API 密钥后提交"})
 		return
 	}
-	host, _, e := net.SplitHostPort(r.RemoteAddr)
-	if e != nil {
-		host = r.RemoteAddr
-	}
+	host := clientIP(r)
 	now := time.Now()
 	s.feedbackMu.Lock()
 	for key, v := range s.feedbackLimits {

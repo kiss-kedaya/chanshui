@@ -5,14 +5,18 @@ import (
 	"strings"
 )
 
-var oFamily = regexp.MustCompile(`^o[134](?:[.-]|$)`)
+var (
+	oFamily    = regexp.MustCompile(`^o[134](?:[.-]|$)`)
+	stepFamily = regexp.MustCompile(`^step(?:\d|[.-]|$)`)
+	sweFamily  = regexp.MustCompile(`^swe(?:\d|[.-]|$)`)
+)
 
 func ModelFamily(model string) string {
 	m := unqualifiedModel(model)
 	switch {
 	case strings.HasPrefix(m, "claude"):
 		return "claude"
-	case strings.HasPrefix(m, "gpt") || oFamily.MatchString(m) || strings.Contains(m, "chatgpt"):
+	case strings.HasPrefix(m, "gpt") || strings.HasPrefix(m, "codex") || oFamily.MatchString(m) || strings.Contains(m, "chatgpt"):
 		return "gpt"
 	case strings.HasPrefix(m, "gemini"):
 		return "gemini"
@@ -20,10 +24,30 @@ func ModelFamily(model string) string {
 		return "deepseek"
 	case strings.HasPrefix(m, "grok"):
 		return "grok"
-	case strings.HasPrefix(m, "kimi") || strings.HasPrefix(m, "moonshot-") || strings.HasPrefix(m, "moonshot."):
+	case strings.HasPrefix(m, "kimi") || strings.HasPrefix(m, "moonshot-") || strings.HasPrefix(m, "moonshot.") || m == "moonshot":
 		return "kimi"
-	case strings.HasPrefix(m, "glm"):
+	case strings.HasPrefix(m, "glm") || strings.HasPrefix(m, "chatglm") || strings.HasPrefix(m, "zhipu"):
 		return "glm"
+	case strings.HasPrefix(m, "qwen"):
+		return "qwen"
+	case strings.HasPrefix(m, "minimax"):
+		return "minimax"
+	case strings.HasPrefix(m, "mimo"):
+		return "mimo"
+	case strings.HasPrefix(m, "hunyuan") || strings.HasPrefix(m, "hy4") || strings.HasPrefix(m, "hy-"):
+		return "hunyuan"
+	case strings.HasPrefix(m, "muse"):
+		return "muse"
+	case strings.HasPrefix(m, "seed") || strings.HasPrefix(m, "doubao"):
+		return "seed"
+	case strings.HasPrefix(m, "openpangu") || strings.HasPrefix(m, "pangu"):
+		return "openpangu"
+	case stepFamily.MatchString(m):
+		return "step"
+	case sweFamily.MatchString(m):
+		return "swe"
+	case strings.HasPrefix(m, "ergo") || strings.HasPrefix(m, "amazon-ergo") || strings.HasPrefix(m, "amazon.ergo"):
+		return "ergo"
 	default:
 		return ""
 	}
@@ -32,16 +56,30 @@ func ModelFamily(model string) string {
 func FingerprintFamily(family string) string {
 	f := strings.ToLower(strings.TrimSpace(family))
 	switch f {
-	case "openai", "chatgpt":
+	case "openai", "chatgpt", "codex":
 		return "gpt"
 	case "anthropic":
 		return "claude"
 	case "xai", "x-ai":
 		return "grok"
-	case "zhipu", "z-ai":
+	case "zhipu", "z-ai", "zhipuai", "chatglm":
 		return "glm"
 	case "google":
 		return "gemini"
+	case "moonshot", "moonshotai", "moonshot-ai":
+		return "kimi"
+	case "amazon ergo", "amazon-ergo", "amazon_ergo":
+		return "ergo"
+	case "doubao", "bytedance":
+		return "seed"
+	case "pangu":
+		return "openpangu"
+	case "hy", "hy4", "tencent":
+		return "hunyuan"
+	case "xiaomi":
+		return "mimo"
+	case "stepfun":
+		return "step"
 	default:
 		return f
 	}

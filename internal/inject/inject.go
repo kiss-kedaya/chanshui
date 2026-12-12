@@ -141,10 +141,11 @@ func Measure(ctx context.Context, gw gateway.Client, model string, timeout ...in
 func measureClaudeThreshold(ctx context.Context, gw gateway.Client, model string, seconds int) (Result, error) {
 	nominal := claudeNominal(model)
 	r := Result{MaxScore: 10, Mode: "cache_threshold", Nominal: nominal, Note: "Claude 按缓存首写阈值反推隐藏前缀。"}
+	phrase := randomCacheProbePhrase()
 	points := []Point{}
 	probe := func(reps int) (int, error) {
 		nonce := fmt.Sprintf("%x", time.Now().UnixNano())
-		text := "cache threshold probe " + nonce + " " + strings.TrimSpace(strings.Repeat("cache threshold probe ", reps))
+		text := phrase + " " + nonce + " " + strings.TrimSpace(strings.Repeat(phrase+" ", reps))
 		m, err := gw.CallMessages(ctx, gateway.CallRequest{
 			Model: model, Prompt: "Reply OK", MaxTokens: 4, TimeoutSeconds: seconds,
 			System: []gateway.SystemBlock{{Text: text, CacheControl: &gateway.CacheControl{}}},
@@ -234,7 +235,8 @@ func measureClaudeThreshold(ctx context.Context, gw gateway.Client, model string
 // two-sample linear regression when an upstream never activates caching.
 func measureGPTThreshold(ctx context.Context, gw gateway.Client, model string, seconds int) (Result, error) {
 	r := Result{MaxScore: 10, Mode: "cache_threshold", Nominal: gptNominal, Note: "GPT 按缓存首写/首读阈值反推隐藏前缀。"}
-	promptCacheKey := "pck-" + randomHex()
+	promptCacheKey := randomCacheKey()
+	phrase := randomCacheProbePhrase()
 	effort := gptProbeEffort(model)
 	points := make([]Point, 0, 12)
 	recordPoint := func(pt Point) {
@@ -247,7 +249,7 @@ func measureGPTThreshold(ctx context.Context, gw gateway.Client, model string, s
 		points = append(points, pt)
 	}
 	probeWithTag := func(reps int, warm bool, nonce, warmPrompt string) (Point, bool, error) {
-		text := gptProbeText(nonce, reps)
+		text := gptProbeText(phrase, nonce, reps)
 		prompt := "Reply OK-1"
 		if warm {
 			prompt = warmPrompt
@@ -539,12 +541,44 @@ func measureGPTThreshold(ctx context.Context, gw gateway.Client, model string, s
 	return r, nil
 }
 
-func gptProbeText(nonce string, reps int) string {
-	base := "cache threshold probe " + nonce
+// cacheProbePhrases holds neutral 3-word phrases with identical 21-char
+// length (22 chars with trailing space, 3 BPE tokens each) so randomizing the
+// cache-probe filler per run preserves exact token scaling while removing the
+// static "cache threshold probe" fingerprint.
+var cacheProbePhrases = []string{
+	"prefix context buffer",
+	"session memory window",
+	"prompt segment sample",
+	"context window marker",
+	"history block section",
+	"request layout record",
+}
+
+func randomCacheProbePhrase() string {
+	var b [1]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return cacheProbePhrases[int(b[0])%len(cacheProbePhrases)]
+	}
+	return cacheProbePhrases[int(time.Now().UnixNano())%len(cacheProbePhrases)]
+}
+
+func randomCacheKey() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		b[6] = (b[6] & 0x0f) | 0x40
+		b[8] = (b[8] & 0x3f) | 0x80
+		return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+			b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	}
+	return randomHex() + randomHex()
+}
+
+func gptProbeText(phrase, nonce string, reps int) string {
+	base := phrase + " " + nonce
 	if reps <= 0 {
 		return base
 	}
-	return base + " " + strings.TrimSpace(strings.Repeat("cache threshold probe ", reps))
+	return base + " " + strings.TrimSpace(strings.Repeat(phrase+" ", reps))
 }
 
 func gptPointTotal(m gateway.Metrics) int {

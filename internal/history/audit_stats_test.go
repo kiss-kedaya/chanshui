@@ -72,8 +72,8 @@ func TestAuditStatsCombinesWebAndAPIAcrossCSTDayAndPurge(t *testing.T) {
 		t.Fatalf("total = %+v, want web=3 api=4 total=7", got)
 	}
 
-	// Purge all detections rows (simulating 24h expiry); totals & today must survive.
-	if _, err := s.PurgeExpired(ctx, time.Now().Add(48*time.Hour)); err != nil {
+	// Purge all detections rows (simulating 30d expiry); totals & today must survive.
+	if _, err := s.PurgeExpired(ctx, time.Now().Add(JobTTL+24*time.Hour)); err != nil {
 		t.Fatalf("PurgeExpired: %v", err)
 	}
 	afterPurge, err := s.AuditStatsAt(ctx, now)

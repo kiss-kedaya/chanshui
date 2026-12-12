@@ -3,7 +3,6 @@ import "./styles/home.css";
 import "./styles/report.css";
 import "./styles/docs-admin.css";
 import TopBar from "@/components/TopBar";
-import DeepCheckBanner from "@/components/DeepCheckBanner";
 import { SkipLink } from "@/components/LanguageMenu";
 import Sidebar from "@/components/Sidebar";
 import { I18nProvider } from "@/lib/i18n";
@@ -161,7 +160,6 @@ export default function RootLayout({
           <Sidebar />
           <main className="main" id="main-content">
             <TopBar />
-            <DeepCheckBanner />
             <div className="main-stage">{children}</div>
           </main>
         </I18nProvider>

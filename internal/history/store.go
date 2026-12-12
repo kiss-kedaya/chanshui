@@ -34,6 +34,7 @@ type Store struct {
 // Record mirrors the detections columns; Verdict holds the raw verdict JSON.
 type Record struct {
 	Questions    json.RawMessage `json:"-"`
+	Source       string          `json:"-"`
 	Status       string          `json:"status"`
 	ExpiresAt    int64           `json:"expires_at"`
 	Progress     json.RawMessage `json:"probes"`
@@ -96,6 +97,7 @@ func Open(path string) (*Store, error) {
 	// modernc sqlite serializes writes; a single connection avoids
 	// SQLITE_BUSY on concurrent saves.
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("history: schema: %w", err)
@@ -119,10 +121,6 @@ func Open(path string) (*Store, error) {
 	if err := migrateAuditCounts(db); err != nil {
 		db.Close()
 		return nil, err
-	}
-	if path != ":memory:" {
-		db.SetMaxOpenConns(8)
-		db.SetMaxIdleConns(8)
 	}
 	return &Store{db: db}, nil
 }
@@ -221,6 +219,7 @@ func (s *Store) ListBefore(limit int, before int64) ([]Summary, error) {
 		) THEN 1 ELSE 0 END,
 		CAST(json_extract(verdict_json, '$.usage.total_tokens') AS INTEGER)
 		FROM detections WHERE expires_at > ?
+		AND source != 'api'
 		AND COALESCE(total_score, iq_score, -1) != 0`
 	args := []any{time.Now().Unix()}
 	if before > 0 {
@@ -287,7 +286,7 @@ func (s *Store) Get(id int64) (*Record, error) {
 	}
 	rec := Record{ID: id}
 	var progress, questions string
-	row := s.db.QueryRow(`SELECT report_id, status, expires_at, progress_json, questions_json, created_at, base_url, model,
+	row := s.db.QueryRow(`SELECT report_id, source, status, expires_at, progress_json, questions_json, created_at, base_url, model,
 		injection, slope,
 		family, family_prob, top_model, top_prob,
 		thinking_pass, thinking_note,
@@ -305,7 +304,7 @@ func (s *Store) Get(id int64) (*Record, error) {
 		iqScore    sql.NullInt64
 		verdict    sql.NullString
 	)
-	if err := row.Scan(&rec.ReportID, &rec.Status, &rec.ExpiresAt, &progress, &questions, &rec.CreatedAt, &rec.BaseURL, &rec.Model,
+	if err := row.Scan(&rec.ReportID, &rec.Source, &rec.Status, &rec.ExpiresAt, &progress, &questions, &rec.CreatedAt, &rec.BaseURL, &rec.Model,
 		&injection, &slope,
 		&family, &familyProb, &topModel, &topProb,
 		&pass, &note,

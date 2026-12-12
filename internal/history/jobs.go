@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const JobTTL = 24 * time.Hour
+const JobTTL = 30 * 24 * time.Hour
 
 func migrateJobs(db *sql.DB) error {
 	tx, e := db.Begin()
@@ -32,15 +32,47 @@ func migrateJobs(db *sql.DB) error {
 		cols[name] = true
 	}
 	rows.Close()
-	for _, col := range []struct{ name, kind string }{{"status", "TEXT NOT NULL DEFAULT 'done'"}, {"expires_at", "INTEGER NOT NULL DEFAULT 0"}, {"progress_json", "TEXT NOT NULL DEFAULT '[]'"}, {"control_hash", "TEXT NOT NULL DEFAULT ''"}, {"visitor_hash", "TEXT NOT NULL DEFAULT ''"}, {"questions_json", "TEXT NOT NULL DEFAULT '[]'"}, {"total_score", "INTEGER"}} {
+	for _, col := range []struct{ name, kind string }{
+		{"status", "TEXT NOT NULL DEFAULT 'done'"},
+		{"expires_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"progress_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"control_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"visitor_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"questions_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"total_score", "INTEGER"},
+		{"source", "TEXT NOT NULL DEFAULT 'web'"},
+	} {
 		if !cols[col.name] {
 			if _, e = tx.Exec("ALTER TABLE detections ADD COLUMN " + col.name + " " + col.kind); e != nil {
 				return e
 			}
 		}
 	}
-	// Existing reports inherit 24 hours from their creation, not from each restart.
-	if _, e = tx.Exec("UPDATE detections SET expires_at=COALESCE(unixepoch(created_at),unixepoch())+86400 WHERE expires_at=0"); e != nil {
+	paRows, e := tx.Query("PRAGMA table_info(public_audits)")
+	if e != nil {
+		return e
+	}
+	hasPersisted := false
+	for paRows.Next() {
+		var a, c, d int
+		var name, kind string
+		var val any
+		if e := paRows.Scan(&a, &name, &kind, &c, &val, &d); e != nil {
+			paRows.Close()
+			return e
+		}
+		if name == "persisted" {
+			hasPersisted = true
+		}
+	}
+	paRows.Close()
+	if !hasPersisted {
+		if _, e = tx.Exec("ALTER TABLE public_audits ADD COLUMN persisted INTEGER NOT NULL DEFAULT 0"); e != nil {
+			return e
+		}
+	}
+	// Existing reports inherit 30 days from their creation, not from each restart.
+	if _, e = tx.Exec("UPDATE detections SET expires_at=COALESCE(unixepoch(created_at),unixepoch())+2592000 WHERE expires_at=0"); e != nil {
 		return e
 	}
 	if _, e = tx.Exec("CREATE INDEX IF NOT EXISTS detections_expiry ON detections(expires_at)"); e != nil {
@@ -56,6 +88,10 @@ func (s *Store) CreateJob(ctx context.Context, r Record, progress json.RawMessag
 	if !ValidReportID(r.ReportID) {
 		return 0, fmt.Errorf("invalid job ID")
 	}
+	source := r.Source
+	if source == "" {
+		source = "web"
+	}
 	now := time.Now()
 	expires := now.Add(JobTTL).Unix()
 	tx, e := s.db.BeginTx(ctx, nil)
@@ -63,7 +99,7 @@ func (s *Store) CreateJob(ctx context.Context, r Record, progress json.RawMessag
 		return 0, e
 	}
 	defer tx.Rollback()
-	res, e := tx.ExecContext(ctx, "INSERT INTO detections(report_id,created_at,base_url,model,status,expires_at,progress_json,control_hash,visitor_hash,verdict_json,questions_json,iq_max) VALUES(?,?,?,?,?,?,?,?,?,?,?,100)", r.ReportID, r.CreatedAt, r.BaseURL, r.Model, "queued", expires, string(progress), controlHash, visitorHash, string(r.Verdict), string(r.Questions))
+	res, e := tx.ExecContext(ctx, "INSERT INTO detections(report_id,created_at,base_url,model,status,expires_at,progress_json,control_hash,visitor_hash,verdict_json,questions_json,iq_max,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,100,?)", r.ReportID, r.CreatedAt, r.BaseURL, r.Model, "queued", expires, string(progress), controlHash, visitorHash, string(r.Verdict), string(r.Questions), source)
 	if e != nil {
 		return 0, e
 	}
@@ -71,8 +107,30 @@ func (s *Store) CreateJob(ctx context.Context, r Record, progress json.RawMessag
 	if e != nil {
 		return 0, e
 	}
-	if e := bumpDailyWebTx(ctx, tx, r.CreatedAt, now); e != nil {
-		return 0, e
+	if source == "api" {
+		resPA, err := tx.ExecContext(ctx, `UPDATE public_audits SET total = total + 1, persisted = persisted + 1 WHERE id = 1`)
+		if err != nil {
+			return 0, fmt.Errorf("history: public audit count: %w", err)
+		}
+		n, err := resPA.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if n != 1 {
+			return 0, fmt.Errorf("history: public audit counter missing")
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO audit_daily_counts(day, web_count, api_count) VALUES (?, 0, 1)
+			 ON CONFLICT(day) DO UPDATE SET api_count = api_count + 1`,
+			dayKeyFromCreatedAt(r.CreatedAt, now),
+		); err != nil {
+			return 0, fmt.Errorf("history: daily public audit count: %w", err)
+		}
+	} else {
+		if e := bumpDailyWebTx(ctx, tx, r.CreatedAt, now); e != nil {
+			return 0, e
+		}
 	}
 	if e := tx.Commit(); e != nil {
 		return 0, e

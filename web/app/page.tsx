@@ -3,8 +3,24 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useI18n } from "@/lib/i18n";
 import { reportPath, modelFamily } from "@/lib/report-view";
-import { estimateAuditTokens, formatTokenRange } from "@/lib/token-usage";
-import { loadKey, saveKey, clearKey } from "@/lib/keyvault";
+import {
+  AUDIT_PRESETS,
+  AuditPreset,
+  EXTRA_OPTION_TOKENS,
+  estimateAuditTokens,
+  estimateDurationKey,
+  formatCostRange,
+  formatTokenDelta,
+  formatTokenRange,
+  formatTokenRangeCompact,
+} from "@/lib/token-usage";
+import {
+  loadKey,
+  saveKey,
+  clearKey,
+  setMemoryKey,
+  hasSavedKey,
+} from "@/lib/keyvault";
 import { startDetect, getBankStats, getModels, ask, BankStats, Metrics } from "@/lib/api";
 import { saveJobControl } from "@/lib/job-controls";
 import AuditHero from "@/components/AuditHero";
@@ -15,16 +31,27 @@ import Select from "@/components/Select";
 import ModelPicker from "@/components/ModelPicker";
 import SiteOverview from "@/components/SiteOverview";
 import Link from "next/link";
+
+const LOCAL_RUN_DOCKER_CMD =
+  "docker run --rm -p 8770:8770 ghcr.io/kiss-kedaya/chanshui:latest";
+const LOCAL_RUN_RELEASES_URL =
+  "https://github.com/kiss-kedaya/chanshui/releases/latest";
+
 export default function DetectPage() {
   const { t: tr, lang } = useI18n();
   const router = useRouter();
   const [baseUrl, setBaseUrl] = useState("");
   const [key, setKey] = useState("");
   const [showKey, setShowKey] = useState(false);
+  const [rememberKey, setRememberKey] = useState(false);
+  const [hasPersistedKey, setHasPersistedKey] = useState(false);
+  const [copiedLocalCmd, setCopiedLocalCmd] = useState(false);
   const [model, setModel] = useState("");
   const [protocol, setProtocol] = useState<
     "auto" | "chat" | "anthropic" | "openai"
   >("auto");
+  const [preset, setPreset] = useState<AuditPreset>("fast");
+  const [customOpen, setCustomOpen] = useState(false);
   const [stats, setStats] = useState<BankStats | null>(null);
   const [models, setModels] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -53,6 +80,8 @@ export default function DetectPage() {
   const alive = useRef(true);
   const claudeDeepChipRef = useRef<HTMLDivElement | null>(null);
   const spotlightTimer = useRef<number | null>(null);
+  const copyTimer = useRef<number | null>(null);
+
   useEffect(() => {
     alive.current = true;
     const statsAbort = typeof AbortController === "function" ? new AbortController() : null;
@@ -76,19 +105,48 @@ export default function DetectPage() {
       setModel(p.model || "");
       if (["auto", "chat", "anthropic", "openai"].includes(p.protocol))
         setProtocol(p.protocol);
-      if (typeof p.cache === "boolean") setCacheOn(p.cache);
-      if (typeof p.claude_deep === "boolean") setClaudeDeep(p.claude_deep);
-      if (typeof p.force_cache === "boolean") setForceCache(p.force_cache);
-      if (typeof p.conversation === "boolean") {
-        setConversationOn(p.conversation);
-        if (p.conversation) setCacheOn(false);
-      }
+      const savedPreset: AuditPreset | null =
+        p.preset === "fast" || p.preset === "standard" || p.preset === "deep"
+          ? p.preset
+          : null;
       if (p.iq_vision_only === true) {
+        setPreset("standard");
         setIqVisionOnly(true);
         setCacheOn(false);
         setConversationOn(false);
         setClaudeDeep(false);
         setForceCache(false);
+      } else if (savedPreset === "deep") {
+        setPreset("deep");
+        setIqVisionOnly(false);
+        setCacheOn(false);
+        setConversationOn(true);
+        setClaudeDeep(true);
+        setForceCache(true);
+      } else if (savedPreset === "fast") {
+        setPreset("fast");
+        setIqVisionOnly(false);
+        setCacheOn(false);
+        setConversationOn(false);
+        setClaudeDeep(false);
+        setForceCache(false);
+      } else if (
+        savedPreset === "standard" ||
+        p.cache === true ||
+        p.conversation === true ||
+        p.claude_deep === true ||
+        p.force_cache === true
+      ) {
+        setPreset("standard");
+        if (typeof p.cache === "boolean") setCacheOn(p.cache);
+        if (typeof p.claude_deep === "boolean") setClaudeDeep(p.claude_deep);
+        if (typeof p.force_cache === "boolean") setForceCache(p.force_cache);
+        if (typeof p.conversation === "boolean") {
+          setConversationOn(p.conversation);
+          if (p.conversation) setCacheOn(false);
+        }
+      } else {
+        setPreset("fast");
       }
       if (cleanedBaseUrl !== storedBaseUrl) {
         localStorage.setItem(
@@ -97,17 +155,25 @@ export default function DetectPage() {
         );
       }
     } catch {}
-    // 已保存的 Key 从加固存储里异步读回；读不到就保持空，让用户重填。
+    // 若用户此前主动加密保存过 Key，仍允许加载与一键清除；未主动勾选时默认仅留内存。
+    const persisted = hasSavedKey();
     loadKey()
       .then((saved) => {
-        if (alive.current && saved) setKey(saved);
+        if (!alive.current || !saved) return;
+        setKey(saved);
+        if (persisted) {
+          setRememberKey(true);
+          setHasPersistedKey(true);
+        }
       })
       .catch(() => {});
 
     const activateClaudeDeep = () => {
       setModel((cur) => (modelFamily(cur) === "claude" ? cur : "claude-sonnet-5-5"));
+      setPreset("standard");
       setIqVisionOnly(false);
       setClaudeDeep(true);
+      setCustomOpen(true);
       setDeepSpotlight(true);
       if (spotlightTimer.current) window.clearTimeout(spotlightTimer.current);
       spotlightTimer.current = window.setTimeout(() => {
@@ -134,21 +200,84 @@ export default function DetectPage() {
       statsAbort?.abort();
       window.removeEventListener("chanshui:activate-claude-deep", activateClaudeDeep);
       if (spotlightTimer.current) window.clearTimeout(spotlightTimer.current);
+      if (copyTimer.current) window.clearTimeout(copyTimer.current);
     };
   }, []);
-  const settings = () => ({
-    base_url: baseUrl.trim(),
-    key: key.trim(),
-    model: model.trim(),
-    protocol,
-    concurrency,
-    timeout,
-    cache: iqVisionOnly || conversationOn ? false : cacheOn,
-    conversation: iqVisionOnly ? false : conversationOn,
-    claude_deep: !iqVisionOnly && modelFamily(model) === "claude" ? claudeDeep : undefined,
-    force_cache: !iqVisionOnly && modelFamily(model) === "claude" ? forceCache : undefined,
-    iq_vision_only: iqVisionOnly || undefined,
-  });
+
+  const selectPreset = (next: AuditPreset) => {
+    setPreset(next);
+    setIqVisionOnly(false);
+    if (next === "deep") {
+      setCacheOn(false);
+      setConversationOn(true);
+      setClaudeDeep(true);
+      setForceCache(true);
+    } else {
+      setCacheOn(false);
+      setConversationOn(false);
+      setClaudeDeep(false);
+      setForceCache(false);
+    }
+  };
+
+  const settings = () => {
+    const claude = modelFamily(model) === "claude";
+    if (iqVisionOnly) {
+      return {
+        base_url: baseUrl.trim(),
+        key: key.trim(),
+        model: model.trim(),
+        protocol,
+        concurrency,
+        timeout,
+        cache: false,
+        conversation: false,
+        iq_vision_only: true,
+      };
+    }
+    if (preset === "fast") {
+      return {
+        base_url: baseUrl.trim(),
+        key: key.trim(),
+        model: model.trim(),
+        protocol,
+        preset: "fast" as const,
+        concurrency,
+        timeout,
+        cache: false,
+        conversation: false,
+      };
+    }
+    if (preset === "deep") {
+      return {
+        base_url: baseUrl.trim(),
+        key: key.trim(),
+        model: model.trim(),
+        protocol,
+        preset: "deep" as const,
+        concurrency,
+        timeout,
+        cache: false,
+        conversation: true,
+        claude_deep: claude ? true : undefined,
+        force_cache: claude ? true : undefined,
+      };
+    }
+    return {
+      base_url: baseUrl.trim(),
+      key: key.trim(),
+      model: model.trim(),
+      protocol,
+      preset: "standard" as const,
+      concurrency,
+      timeout,
+      cache: conversationOn ? false : cacheOn,
+      conversation: conversationOn,
+      claude_deep: claude ? claudeDeep : undefined,
+      force_cache: claude ? forceCache : undefined,
+    };
+  };
+
   // 首页只负责“新建检测”：提交成功后直接跳到报告页，结果、重跑都在 /history 处理。
   const run = async () => {
     setError("");
@@ -161,6 +290,7 @@ export default function DetectPage() {
             base_url: baseUrl.trim(),
             model,
             protocol,
+            preset,
             cache: iqVisionOnly || conversationOn ? false : cacheOn,
             conversation: iqVisionOnly ? false : conversationOn,
             claude_deep: iqVisionOnly ? false : claudeDeep,
@@ -169,8 +299,17 @@ export default function DetectPage() {
           }),
         );
       } catch {}
-      // Key 单独加固落盘（IndexedDB 里不可提取的 AES 密钥加密），方便回报告页重试。
-      await saveKey(key);
+      // 默认仅留内存；只有用户显式勾选「记住密钥」时才以 AES-GCM 加密写入本机浏览器。
+      if (rememberKey) {
+        const saved = await saveKey(key);
+        if (alive.current) setHasPersistedKey(saved && Boolean(key.trim()));
+      } else {
+        if (hasPersistedKey || hasSavedKey()) {
+          await clearKey();
+          if (alive.current) setHasPersistedKey(false);
+        }
+        setMemoryKey(key);
+      }
       const d = await startDetect(settings());
       if (!saveJobControl({ jobId: d.task_id, token: d.control_token, expiresAt: d.expires_at }))
         setError(tr("浏览器未允许保存操作 key，刷新后将无法重试此任务"));
@@ -181,6 +320,32 @@ export default function DetectPage() {
       setBusy(false);
     }
   };
+
+  const copyLocalCmd = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(LOCAL_RUN_DOCKER_CMD);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = LOCAL_RUN_DOCKER_CMD;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      if (alive.current) {
+        setCopiedLocalCmd(true);
+        if (copyTimer.current) window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => {
+          if (alive.current) setCopiedLocalCmd(false);
+        }, 2000);
+      }
+    } catch {}
+  };
+
   const loadModels = async () => {
     setModelBusy(true);
     setError("");
@@ -210,6 +375,7 @@ export default function DetectPage() {
       setModelBusy(false);
     }
   };
+
   const askOnce = async () => {
     setAsking(true);
     setAskError("");
@@ -243,27 +409,49 @@ export default function DetectPage() {
       setAsking(false);
     }
   };
+
   const canRun = !!(baseUrl.trim() && key.trim() && model.trim() && !busy);
   const isClaudeModel = modelFamily(model) === "claude";
-  // The two Claude-only extras each read about 50k input tokens; say so up
-  // front, because a tooltip is invisible on touch screens.
-  const extraTokens =
-    !iqVisionOnly && isClaudeModel
-      ? (claudeDeep ? 5 : 0) + (forceCache ? 5 : 0)
+  const showClaudeOptions = !model.trim() || isClaudeModel;
+  const activeClaude = preset === "deep" ? showClaudeOptions : isClaudeModel;
+  const customOverrideCount = iqVisionOnly
+    ? 1
+    : preset === "standard"
+      ? [
+          cacheOn && !conversationOn,
+          conversationOn,
+          isClaudeModel && claudeDeep,
+          isClaudeModel && forceCache,
+        ].filter(Boolean).length
       : 0;
+
   const tokenEstimate = estimateAuditTokens({
-    claude: isClaudeModel,
+    preset,
+    model,
+    claude: activeClaude,
     iqVisionOnly,
     cache: iqVisionOnly || conversationOn ? false : cacheOn,
     conversation: iqVisionOnly ? false : conversationOn,
-    claudeDeep: !iqVisionOnly && isClaudeModel ? claudeDeep : false,
-    forceCache: !iqVisionOnly && isClaudeModel ? forceCache : false,
+    claudeDeep: !iqVisionOnly && activeClaude ? claudeDeep : false,
+    forceCache: !iqVisionOnly && activeClaude ? forceCache : false,
   });
   const tokenEstimateText = formatTokenRange(
     tokenEstimate.minK,
     tokenEstimate.maxK,
     lang,
   );
+  const costEstimateText = formatCostRange(
+    tokenEstimate.minUSD,
+    tokenEstimate.maxUSD,
+    lang,
+  );
+  const durationKey = estimateDurationKey({
+    preset,
+    iqVisionOnly,
+    conversation: iqVisionOnly ? false : conversationOn,
+    claudeDeep: !iqVisionOnly && activeClaude ? claudeDeep : false,
+    claude: activeClaude,
+  });
 
   return (
     <div className="page-shell">
@@ -279,7 +467,7 @@ export default function DetectPage() {
         </Link>
         <span className="local-badge">
           <i />
-          {tr("提交即分享 · 报告保留24小时")}
+          {tr("提交即分享 · 报告保留 30 天")}
         </span>
       </header>
       <div className="opening">
@@ -292,7 +480,7 @@ export default function DetectPage() {
           </div>
           <Hint
             label={tr("密钥安全说明")}
-            text={tr("密钥仅用于当前任务，不写入历史或浏览器存储。")}
+            text={tr("密钥默认仅留内存、不写历史库；勾选「记住密钥」时才以 AES-GCM 加密存于本机浏览器")}
           >
             <Icon name="shield" />
           </Hint>
@@ -374,21 +562,71 @@ export default function DetectPage() {
                   <Icon name={showKey ? "eyeOff" : "eye"} />
                 </button>
               </div>
-              {key && (
+              <div className="key-storage-row">
+                <label className="key-remember-toggle">
+                  <input
+                    id="remember-key"
+                    type="checkbox"
+                    checked={rememberKey}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setRememberKey(next);
+                      if (!next && (hasPersistedKey || hasSavedKey())) {
+                        setHasPersistedKey(false);
+                        void clearKey().then(() => setMemoryKey(key));
+                      }
+                    }}
+                  />
+                  <span>{tr("在本机浏览器加密记住密钥（AES-GCM）")}</span>
+                </label>
+                {hasPersistedKey && (
+                  <button
+                    type="button"
+                    className="key-forget"
+                    disabled={busy}
+                    onClick={() => {
+                      setKey("");
+                      setRememberKey(false);
+                      setHasPersistedKey(false);
+                      setModels(null);
+                      setModelStatus(null);
+                      void clearKey();
+                    }}
+                  >
+                    {tr("清除已保存的密钥")}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="local-run-callout" role="note">
+              <div className="local-run-head">
+                <Icon name="shield" width="14" height="14" />
+                <span>
+                  {tr("不放心填入付费 Key？推荐先建临时子 Key，或一行命令本机直连运行（密钥永不出本机）")}
+                </span>
+              </div>
+              <div className="local-run-cmd-row">
+                <code className="local-run-code">{LOCAL_RUN_DOCKER_CMD}</code>
                 <button
                   type="button"
-                  className="key-forget"
-                  disabled={busy}
-                  onClick={() => {
-                    setKey("");
-                    setModels(null);
-                    setModelStatus(null);
-                    void clearKey();
-                  }}
+                  className={"local-run-copy" + (copiedLocalCmd ? " is-copied" : "")}
+                  onClick={() => void copyLocalCmd()}
+                  aria-label={tr("复制本机运行命令")}
                 >
-                  {tr("清除已保存的密钥")}
+                  <Icon name={copiedLocalCmd ? "check" : "copy"} width="13" height="13" />
+                  <span>{copiedLocalCmd ? tr("已复制") : tr("复制命令")}</span>
                 </button>
-              )}
+                <a
+                  className="local-run-link"
+                  href={LOCAL_RUN_RELEASES_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>{tr("下载单文件版")}</span>
+                  <Icon name="arrow" width="11" height="11" />
+                </a>
+              </div>
             </div>
           </div>
           <div className="field model-field">
@@ -409,6 +647,299 @@ export default function DetectPage() {
             />
             <small id="model-help">{tr("可选择或输入自定义名称，请求时原样发送；没有对应基线时不代表已验证型号。")}</small>
           </div>
+          <div className="preset-picker">
+            <div className="preset-picker-head">
+              <span className="preset-picker-label">{tr("检测方案")}</span>
+              {iqVisionOnly && (
+                <span className="preset-custom-tag">{tr("当前仅测识图与推理（10 题）")}</span>
+              )}
+            </div>
+            <div
+              className="preset-grid"
+              role="radiogroup"
+              aria-label={tr("检测方案")}
+            >
+              {AUDIT_PRESETS.map((spec) => {
+                const isSelected = !iqVisionOnly && preset === spec.id;
+                const cardClaude =
+                  spec.id === "deep" ? showClaudeOptions : isClaudeModel;
+                const cardEst = estimateAuditTokens({
+                  preset: spec.id,
+                  model,
+                  claude: cardClaude,
+                  iqVisionOnly: false,
+                  cache: false,
+                  conversation: spec.id === "deep",
+                  claudeDeep: spec.id === "deep" && cardClaude,
+                  forceCache: spec.id === "deep" && cardClaude,
+                });
+                const showCustomized =
+                  isSelected && spec.id === "standard" && customOverrideCount > 0;
+                return (
+                  <button
+                    key={spec.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    data-preset={spec.id}
+                    disabled={busy}
+                    className={"preset-card" + (isSelected ? " is-selected" : "")}
+                    onClick={() => selectPreset(spec.id)}
+                  >
+                    <div className="preset-card-top">
+                      <span className="preset-radio" aria-hidden="true" />
+                      <strong className="preset-title">{tr(spec.title)}</strong>
+                      {showCustomized ? (
+                        <span className="preset-badge is-custom">
+                          {tr("已自定义")}
+                        </span>
+                      ) : spec.badge ? (
+                        <span className="preset-badge">{tr(spec.badge)}</span>
+                      ) : null}
+                    </div>
+                    <div className="preset-meta">
+                      <span>{formatTokenRangeCompact(cardEst.minK, cardEst.maxK, lang)}</span>
+                      <i aria-hidden="true">·</i>
+                      <span>{tr(spec.duration)}</span>
+                      <span className="preset-usd">
+                        {formatCostRange(cardEst.minUSD, cardEst.maxUSD, lang)}
+                      </span>
+                    </div>
+                    <p className="preset-desc">{tr(spec.summary)}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <details
+            className="custom-options"
+            open={customOpen}
+            onToggle={(e) => setCustomOpen((e.currentTarget as HTMLDetailsElement).open)}
+          >
+            <summary>
+              <span className="custom-options-title">{tr("高级自定义选项")}</span>
+              <span className="custom-options-meta">
+                {customOverrideCount > 0
+                  ? tr("已选 {n} 项覆盖", { n: customOverrideCount })
+                  : tr("按需微调探针")}
+              </span>
+            </summary>
+            <div className="detect-extras">
+              <div
+                className={"opt-chip is-pill" + (iqVisionOnly ? " is-on" : "")}
+                title={tr("可选。只测 9 道推理题与 1 道识图题，跳过指纹、注入、工具、联网与思维链等探针。")}
+              >
+                <label className="opt-chip-toggle">
+                  <input
+                    type="checkbox"
+                    checked={iqVisionOnly}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setIqVisionOnly(next);
+                      if (next) {
+                        setPreset("standard");
+                        setCacheOn(false);
+                        setConversationOn(false);
+                        setClaudeDeep(false);
+                        setForceCache(false);
+                      }
+                    }}
+                  />
+                  <span>{tr("仅测识图与推理")}</span>
+                </label>
+                <Hint
+                  label={tr("仅测识图与推理说明")}
+                  text={tr("默认关闭。打开后只运行 9 道推理题与 1 道识图题，跳过指纹、注入、工具、联网、知识截止和思维链探针，总分按推理与识图重算为 100 分。")}
+                />
+                <small className="opt-cost">
+                  {formatTokenRangeCompact(
+                    EXTRA_OPTION_TOKENS.iqVisionOnly.minK,
+                    EXTRA_OPTION_TOKENS.iqVisionOnly.maxK,
+                    lang,
+                  )}
+                </small>
+              </div>
+              <div
+                className={
+                  "opt-chip is-pill" +
+                  (conversationOn ? " is-locked" : cacheOn ? " is-on" : "")
+                }
+                title={
+                  conversationOn
+                    ? tr("已勾选多轮对话：直接复用多轮对话验证缓存衔接，不再单独跑 6 轮缓存探针。")
+                    : tr("可选。按普通多轮对话测前缀缓存，默认不跑。")
+                }
+              >
+                <label className="opt-chip-toggle">
+                  <input
+                    type="checkbox"
+                    checked={conversationOn ? false : cacheOn}
+                    disabled={busy || conversationOn}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setCacheOn(next);
+                      if (next) {
+                        setIqVisionOnly(false);
+                        if (preset !== "standard") setPreset("standard");
+                      } else if (preset === "deep") {
+                        setPreset("standard");
+                      }
+                    }}
+                  />
+                  <span>{tr("缓存读写")}</span>
+                </label>
+                <Hint
+                  label={tr("缓存读写说明")}
+                  text={tr("默认关闭。打开后用 6 轮普通对话串行检测：上一条读加写等于下一条读就是 100%。只对勾选的任务计分。")}
+                />
+                {conversationOn ? (
+                  <small className="opt-cost opt-locked-note">{tr("多轮已含")}</small>
+                ) : (
+                  <small className="opt-cost">
+                    {formatTokenDelta(
+                      EXTRA_OPTION_TOKENS.cache.minK,
+                      EXTRA_OPTION_TOKENS.cache.maxK,
+                      lang,
+                    )}
+                  </small>
+                )}
+              </div>
+              {showClaudeOptions && (
+                <div
+                  ref={claudeDeepChipRef}
+                  className={
+                    "opt-chip is-pill is-featured" +
+                    (claudeDeep && isClaudeModel ? " is-on" : "") +
+                    (deepSpotlight ? " is-spotlight" : "")
+                  }
+                  title={
+                    isClaudeModel
+                      ? tr("可选。跑渠道指纹、反劫持深入检测（思维链正文绑定、流式分片特征、1..355 文本与工具劫持探测、隐藏拦截检测）及高级能力与 beta 专项，仅对 Claude 模型生效。")
+                      : tr("点击切换为 Claude 模型并开启深度体检")
+                  }
+                >
+                  <label className="opt-chip-toggle">
+                    <input
+                      type="checkbox"
+                      checked={isClaudeModel ? claudeDeep : false}
+                      disabled={busy}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        if (next && !isClaudeModel) {
+                          setModel("claude-sonnet-5-5");
+                        }
+                        setClaudeDeep(next);
+                        if (next) {
+                          setIqVisionOnly(false);
+                          if (preset === "fast") setPreset("standard");
+                        } else if (preset === "deep") {
+                          setPreset("standard");
+                        }
+                      }}
+                    />
+                    <span>{tr("Claude 深度体检")}</span>
+                    <span className="opt-new-badge" aria-label="NEW">
+                      <Icon name="spark" width="10" height="10" />
+                      <span>NEW</span>
+                    </span>
+                  </label>
+                  <Hint
+                    label={tr("Claude 深度体检说明")}
+                    text={tr("可选。跑渠道指纹、反劫持深入检测（思维链正文绑定、流式分片特征、1..355 文本与工具劫持探测、隐藏拦截检测）及高级能力与 beta 专项，仅对 Claude 模型生效。")}
+                  />
+                  <small className="opt-cost">
+                    {formatTokenDelta(
+                      EXTRA_OPTION_TOKENS.claudeDeep.minK,
+                      EXTRA_OPTION_TOKENS.claudeDeep.maxK,
+                      lang,
+                    )}
+                  </small>
+                </div>
+              )}
+              {showClaudeOptions && (
+                <div
+                  className={
+                    "opt-chip is-pill" +
+                    (forceCache && isClaudeModel ? " is-on" : "")
+                  }
+                  title={
+                    isClaudeModel
+                      ? tr("可选。四步测上游会不会在没带 cache_control 时强制写缓存，仅对 Claude 模型生效。")
+                      : tr("点击切换为 Claude 模型并开启强制缓存检测")
+                  }
+                >
+                  <label className="opt-chip-toggle">
+                    <input
+                      type="checkbox"
+                      checked={isClaudeModel ? forceCache : false}
+                      disabled={busy}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        if (next && !isClaudeModel) {
+                          setModel("claude-sonnet-5-5");
+                        }
+                        setForceCache(next);
+                        if (next) {
+                          setIqVisionOnly(false);
+                          if (preset === "fast") setPreset("standard");
+                        } else if (preset === "deep") {
+                          setPreset("standard");
+                        }
+                      }}
+                    />
+                    <span>{tr("强制缓存检测")}</span>
+                  </label>
+                  <Hint
+                    label={tr("强制缓存检测说明")}
+                    text={tr("可选。四步测上游会不会在没带 cache_control 时强制写缓存，仅对 Claude 模型生效。")}
+                  />
+                  <small className="opt-cost">
+                    {formatTokenDelta(
+                      EXTRA_OPTION_TOKENS.forceCache.minK,
+                      EXTRA_OPTION_TOKENS.forceCache.maxK,
+                      lang,
+                    )}
+                  </small>
+                </div>
+              )}
+              <div
+                className={"opt-chip is-pill" + (conversationOn ? " is-on" : "")}
+                title={tr("可选。把 9 道推理题放进同一段对话串行提问，中间插入闲聊。")}
+              >
+                <label className="opt-chip-toggle">
+                  <input
+                    type="checkbox"
+                    checked={conversationOn}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setConversationOn(next);
+                      if (next) {
+                        setCacheOn(false);
+                        setIqVisionOnly(false);
+                        if (preset === "fast") setPreset("standard");
+                      } else if (preset === "deep") {
+                        setPreset("standard");
+                      }
+                    }}
+                  />
+                  <span>{tr("多轮对话")}</span>
+                </label>
+                <Hint
+                  label={tr("多轮对话说明")}
+                  text={tr("默认关闭。打开后开场先寒暄，再按 Q1 到 Q9 串行追问，中途插入几句闲聊。逐轮看读取有没有接上前一轮读加写，能抓到按请求分类后换池的中转。串行会明显变慢。")}
+                />
+                <small className="opt-cost">
+                  {formatTokenDelta(
+                    EXTRA_OPTION_TOKENS.conversation.minK,
+                    EXTRA_OPTION_TOKENS.conversation.maxK,
+                    lang,
+                  )}
+                </small>
+              </div>
+            </div>
+          </details>
           <details className="advanced">
             <summary>
               {tr("高级设置")} <span>{tr("并发 · 超时")}</span>
@@ -441,170 +972,18 @@ export default function DetectPage() {
             </div>
           </details>
           <div className="form-bottom">
-            <div className="detect-extras">
-              <span className="detect-extras-label">{tr("可选检测")}</span>
-              <div
-                className={"opt-chip is-pill" + (iqVisionOnly ? " is-on" : "")}
-                title={tr("可选。只测 9 道推理题与 1 道识图题，跳过指纹、注入、工具、联网与思维链等探针。")}
-              >
-                <label className="opt-chip-toggle">
-                  <input
-                    type="checkbox"
-                    checked={iqVisionOnly}
-                    disabled={busy}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setIqVisionOnly(next);
-                      if (next) {
-                        setCacheOn(false);
-                        setConversationOn(false);
-                        setClaudeDeep(false);
-                        setForceCache(false);
-                      }
-                    }}
-                  />
-                  <span>{tr("仅测识图与推理")}</span>
-                </label>
-                <Hint
-                  label={tr("仅测识图与推理说明")}
-                  text={tr("默认关闭。打开后只运行 9 道推理题与 1 道识图题，跳过指纹、注入、工具、联网、知识截止和思维链探针，总分按推理与识图重算为 100 分。")}
-                />
-                <small className="opt-cost">{tr("10 题")}</small>
-              </div>
-              <div
-                className={
-                  "opt-chip is-pill" +
-                  (conversationOn ? " is-locked" : cacheOn ? " is-on" : "")
-                }
-                title={
-                  conversationOn
-                    ? tr("已勾选多轮对话：直接复用多轮对话验证缓存衔接，不再单独跑 6 轮缓存探针。")
-                    : tr("可选。按普通多轮对话测前缀缓存，默认不跑。")
-                }
-              >
-                <label className="opt-chip-toggle">
-                  <input
-                    type="checkbox"
-                    checked={conversationOn ? false : cacheOn}
-                    disabled={busy || conversationOn}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setCacheOn(next);
-                      if (next) setIqVisionOnly(false);
-                    }}
-                  />
-                  <span>{tr("缓存读写")}</span>
-                </label>
-                <Hint
-                  label={tr("缓存读写说明")}
-                  text={tr("默认关闭。打开后用 6 轮普通对话串行检测：上一条读加写等于下一条读就是 100%。只对勾选的任务计分。")}
-                />
-                {conversationOn && (
-                  <small className="opt-cost opt-locked-note">{tr("多轮已含")}</small>
-                )}
-              </div>
-              {(!model.trim() || modelFamily(model) === "claude") && (
-                <div
-                  ref={claudeDeepChipRef}
-                  className={
-                    "opt-chip is-pill is-featured" +
-                    (claudeDeep && isClaudeModel ? " is-on" : "") +
-                    (deepSpotlight ? " is-spotlight" : "")
-                  }
-                  title={
-                    isClaudeModel
-                      ? tr("可选。跑渠道指纹、反伪造深入检测（思维链正文绑定、流式分片真实性、1..355 劫持探测、隐藏拦截检测）及高级能力与 beta 专项，大约多花 5 万输入 token。")
-                      : tr("点击切换为 Claude 模型并开启深度体检")
-                  }
-                >
-                  <label className="opt-chip-toggle">
-                    <input
-                      type="checkbox"
-                      checked={isClaudeModel ? claudeDeep : false}
-                      disabled={busy}
-                      onChange={(e) => {
-                        const next = e.target.checked;
-                        if (next && !isClaudeModel) {
-                          setModel("claude-sonnet-5-5");
-                        }
-                        setClaudeDeep(next);
-                        if (next) setIqVisionOnly(false);
-                      }}
-                    />
-                    <span>{tr("Claude 深度体检")}</span>
-                    <span className="opt-new-badge" aria-label="NEW">
-                      <Icon name="spark" width="10" height="10" />
-                      <span>NEW</span>
-                    </span>
-                  </label>
-                  <Hint
-                    label={tr("Claude 深度体检说明")}
-                    text={tr("可选。跑渠道指纹、反劫持深入检测（思维链正文绑定、流式分片特征、1..355 文本与工具劫持探测、隐藏拦截检测）及高级能力与 beta 专项，大约多花 9 万输入 token。")}
-                  />
-                  <small className="opt-cost">{tr("≈9 万 token")}</small>
-                </div>
-              )}
-              {modelFamily(model) === "claude" && (
-                <div
-                  className={"opt-chip is-pill" + (forceCache ? " is-on" : "")}
-                  title={tr("可选。四步测上游会不会在没带 cache_control 时强制写缓存，约多花 5 万输入 token。")}
-                >
-                  <label className="opt-chip-toggle">
-                    <input
-                      type="checkbox"
-                      checked={forceCache}
-                      disabled={busy}
-                      onChange={(e) => {
-                        const next = e.target.checked;
-                        setForceCache(next);
-                        if (next) setIqVisionOnly(false);
-                      }}
-                    />
-                    <span>{tr("强制缓存检测")}</span>
-                    <small className="opt-cost">{tr("≈5 万 token")}</small>
-                  </label>
-                </div>
-              )}
-              <div
-                className={"opt-chip is-pill" + (conversationOn ? " is-on" : "")}
-                title={tr("可选。把 9 道推理题放进同一段对话串行提问，中间插入闲聊。")}
-              >
-                <label className="opt-chip-toggle">
-                  <input
-                    type="checkbox"
-                    checked={conversationOn}
-                    disabled={busy}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setConversationOn(next);
-                      if (next) {
-                        setCacheOn(false);
-                        setIqVisionOnly(false);
-                      }
-                    }}
-                  />
-                  <span>{tr("多轮对话")}</span>
-                </label>
-                <Hint
-                  label={tr("多轮对话说明")}
-                  text={tr("默认关闭。打开后开场先寒暄，再按 Q1 到 Q9 串行追问，中途插入几句闲聊。逐轮看读取有没有接上前一轮读加写，能抓到按请求分类后换池的中转。串行会明显变慢。")}
-                />
-                <small className="opt-cost">{tr("较慢")}</small>
-              </div>
-            </div>
             <div className="form-bottom-row">
               <p>
                 <span className="usage-note">
                   {tr("预估消耗")} <b className="usage-estimate">{tokenEstimateText}</b>
                 </span>
-                {iqVisionOnly ? (
-                  <span className="usage-extra">{tr("仅测识图与推理（10 题）")}</span>
-                ) : (
-                  extraTokens > 0 && <span className="usage-extra">{tr("可选项额外约 {n} 万 token", { n: extraTokens })}</span>
-                )}
+                <span className="usage-sep" aria-hidden="true">·</span>
+                <span className="usage-cost">{costEstimateText}</span>
+                <span className="usage-sep" aria-hidden="true">·</span>
+                <span className="usage-duration">{tr(durationKey)}</span>
                 <Hint
                   label={tr("检测用量说明")}
-                  text={tr("预估包含输入、输出与缓存读写 token（按常见模型实测范围估算，实际随思考长度、重试次数和上游口径浮动）。勾选多轮对话时直接复用对话缓存，不再跑 6 轮缓存探针。报告全站可见，有效期 24 小时，完成后可在报告页和历史记录中查看实测消耗。")}
+                  text={tr("预估包含输入、输出与缓存读写 token（按当前方案与模型档位校准估算，实际随思考长度、重试次数和上游口径浮动）。勾选多轮对话时直接复用对话缓存，不再跑 6 轮缓存探针。报告全站可见，有效期 30 天，完成后可在报告页和历史记录中查看实测消耗。")}
                 />
               </p>
               <button
