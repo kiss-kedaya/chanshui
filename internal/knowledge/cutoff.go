@@ -14,17 +14,19 @@ import (
 
 // Verdict is informational only. It never contributes to IQ, integrity, or attribution.
 type Verdict struct {
-	Status     string `json:"status"`
-	Cutoff     string `json:"cutoff,omitempty"`
-	Label      string `json:"label"`
-	Correct    int    `json:"correct"`
-	Total      int    `json:"total"`
-	WebSuspect string `json:"web_suspect,omitempty"`
-	GapNote    string `json:"gap_note,omitempty"`
-	Reason     string `json:"reason"`
-	Protocol   string `json:"protocol"`
-	Attempts   int    `json:"attempts"`
-	Rows       []Row  `json:"rows"`
+	Status       string `json:"status"`
+	Cutoff       string `json:"cutoff,omitempty"`
+	Label        string `json:"label"`
+	Correct      int    `json:"correct"`
+	Total        int    `json:"total"`
+	WebSuspect   string `json:"web_suspect,omitempty"`
+	GapNote      string `json:"gap_note,omitempty"`
+	ExpectedMin  string `json:"expected_min,omitempty"`
+	BaselineNote string `json:"baseline_note,omitempty"`
+	Reason       string `json:"reason"`
+	Protocol     string `json:"protocol"`
+	Attempts     int    `json:"attempts"`
+	Rows         []Row  `json:"rows"`
 }
 
 type Row struct {
@@ -367,218 +369,26 @@ func newSearch() *search {
 	return &search{seen: map[string]bool{}, kinds: map[string]string{}}
 }
 
-const (
-	modeAsk = iota
-	modeFallback
-	modeStop
-)
-
 func (s *search) next() (Probe, bool) {
 	if s.invalid || s.asked >= maxAsks {
 		return Probe{}, false
 	}
-	id, mode := s.script()
-	if mode == modeStop {
+	// Always anchor the first probe at 2025-11-04 (mamdani), the midpoint
+	// separating 2025 models from 2026 flagships.
+	if s.asked == 0 && !s.seen["mamdani"] && s.open("mamdani") {
+		return anchorByID("mamdani"), true
+	}
+	var candidates []Probe
+	for _, p := range Anchors {
+		if s.seen[p.ID] || !s.open(p.ID) {
+			continue
+		}
+		candidates = append(candidates, p)
+	}
+	if len(candidates) == 0 {
 		return Probe{}, false
 	}
-	if mode == modeFallback {
-		id = s.fallback()
-		if id == "" {
-			return Probe{}, false
-		}
-	}
-	return anchorByID(id), true
-}
-
-func (s *search) script() (string, int) {
-	switch s.gate("mamdani") {
-	case gateAsk:
-		return "mamdani", modeAsk
-	case gateBad:
-		return "", modeFallback
-	case gateKnow:
-		return s.afterMamdani()
-	case gateUnknown:
-		return s.beforeMamdani()
-	default:
-		return "", modeFallback
-	}
-}
-
-func (s *search) afterMamdani() (string, int) {
-	switch s.gate("olympics") {
-	case gateAsk:
-		return "olympics", modeAsk
-	case gateBad:
-		return "", modeFallback
-	case gateKnow:
-		switch s.gate("worldcup") {
-		case gateAsk:
-			return "worldcup", modeAsk
-		case gateBad:
-			return "", modeFallback
-		case gateUnknown:
-			switch s.gate("us250") {
-			case gateAsk:
-				return "us250", modeAsk
-			case gateBad:
-				return "", modeFallback
-			default:
-				return "", modeStop
-			}
-		default:
-			return "", modeStop
-		}
-	case gateUnknown:
-		switch s.gate("bulgaria") {
-		case gateAsk:
-			return "bulgaria", modeAsk
-		case gateBad:
-			return "", modeFallback
-		default:
-			return "", modeStop
-		}
-	default:
-		return "", modeStop
-	}
-}
-
-func (s *search) beforeMamdani() (string, int) {
-	switch s.gate("leo") {
-	case gateAsk:
-		return "leo", modeAsk
-	case gateBad:
-		return "", modeFallback
-	case gateKnow:
-		return s.afterLeo()
-	case gateUnknown:
-		return s.beforeLeo()
-	default:
-		return "", modeFallback
-	}
-}
-
-func (s *search) afterLeo() (string, int) {
-	switch s.gate("japan") {
-	case gateAsk:
-		return "japan", modeAsk
-	case gateBad:
-		return "", modeFallback
-	case gateUnknown:
-		switch s.gate("lee") {
-		case gateAsk:
-			return "lee", modeAsk
-		case gateBad:
-			return "", modeFallback
-		default:
-			return "", modeStop
-		}
-	case gateKnow:
-		switch s.gate("kirk") {
-		case gateAsk:
-			return "kirk", modeAsk
-		case gateBad:
-			return "", modeFallback
-		case gateUnknown:
-			return "", modeStop
-		case gateKnow:
-			switch s.gate("takaichi_ldp") {
-			case gateAsk:
-				return "takaichi_ldp", modeAsk
-			case gateBad:
-				return "", modeFallback
-			case gateUnknown:
-				return "", modeStop
-			case gateKnow:
-				switch s.gate("takaichi_pm") {
-				case gateAsk:
-					return "takaichi_pm", modeAsk
-				case gateBad:
-					return "", modeFallback
-				default:
-					return "", modeStop
-				}
-			default:
-				return "", modeStop
-			}
-		default:
-			return "", modeStop
-		}
-	default:
-		return "", modeStop
-	}
-}
-
-func (s *search) beforeLeo() (string, int) {
-	switch s.gate("germany") {
-	case gateAsk:
-		return "germany", modeAsk
-	case gateBad:
-		return "", modeFallback
-	case gateUnknown:
-		switch s.gate("trump") {
-		case gateAsk:
-			return "trump", modeAsk
-		case gateBad:
-			return "", modeFallback
-		default:
-			return "", modeStop
-		}
-	case gateKnow:
-		switch s.gate("yoon") {
-		case gateAsk:
-			return "yoon", modeAsk
-		case gateBad:
-			return "", modeFallback
-		case gateUnknown:
-			switch s.gate("carney") {
-			case gateAsk:
-				return "carney", modeAsk
-			case gateBad:
-				return "", modeFallback
-			default:
-				return "", modeStop
-			}
-		case gateKnow:
-			switch s.gate("francis") {
-			case gateAsk:
-				return "francis", modeAsk
-			case gateBad:
-				return "", modeFallback
-			default:
-				return "", modeStop
-			}
-		default:
-			return "", modeStop
-		}
-	default:
-		return "", modeStop
-	}
-}
-
-const (
-	gateAsk = iota
-	gateKnow
-	gateUnknown
-	gateBad
-	gateSkip
-)
-
-func (s *search) gate(id string) int {
-	if !s.seen[id] {
-		if !s.open(id) {
-			return gateSkip
-		}
-		return gateAsk
-	}
-	switch s.kinds[id] {
-	case kindKnow:
-		return gateKnow
-	case kindUnknown:
-		return gateUnknown
-	default:
-		return gateBad
-	}
+	return candidates[len(candidates)/2], true
 }
 
 func (s *search) open(id string) bool {
@@ -592,32 +402,40 @@ func (s *search) open(id string) bool {
 	return true
 }
 
-func (s *search) fallback() string {
-	lo := s.lo
-	hi := s.hi
-	if lo.IsZero() {
-		lo = time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-	}
-	if hi.IsZero() {
-		hi = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	}
-	mid := lo.Add(hi.Sub(lo) / 2)
-	best := ""
-	var bestDist time.Duration = 1<<63 - 1
-	for _, p := range Anchors {
-		if s.seen[p.ID] || !s.open(p.ID) {
-			continue
+// expectedMinCutoff returns a conservative telemetry-calibrated floor date
+// (YYYY-MM-DD) for well-known 2025-2026 flagship models. Only upper bounds
+// strictly earlier than this floor emit an informational downgrade hint.
+func expectedMinCutoff(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	for strings.HasPrefix(m, "[") {
+		end := strings.IndexByte(m, ']')
+		if end <= 0 || end+1 >= len(m) {
+			break
 		}
-		d := p.at().Sub(mid)
-		if d < 0 {
-			d = -d
-		}
-		if d < bestDist {
-			bestDist = d
-			best = p.ID
-		}
+		m = strings.TrimSpace(m[end+1:])
 	}
-	return best
+	if i := strings.LastIndexByte(m, '/'); i >= 0 {
+		m = m[i+1:]
+	}
+	m = strings.ReplaceAll(m, ".", "-")
+	switch {
+	case strings.Contains(m, "opus-5-5"),
+		strings.Contains(m, "sonnet-5-5"),
+		strings.Contains(m, "haiku-5-5"),
+		strings.Contains(m, "fable-5-2"),
+		strings.HasPrefix(m, "gpt-6-2"),
+		strings.HasPrefix(m, "gpt-6-3"),
+		strings.HasPrefix(m, "gemini-4-"):
+		return "2025-10-04"
+	case strings.Contains(m, "opus-4-8"),
+		strings.Contains(m, "opus-5"),
+		strings.Contains(m, "sonnet-5"),
+		strings.HasPrefix(m, "gpt-6-"),
+		strings.HasPrefix(m, "gpt-5-6"):
+		return "2025-07-20"
+	default:
+		return ""
+	}
 }
 
 func (s *search) apply(p Probe, kind, answer string) {
@@ -655,7 +473,7 @@ func (s *search) apply(p Probe, kind, answer string) {
 	s.rows = append(s.rows, row)
 }
 
-func (s *search) verdict(now time.Time) Verdict {
+func (s *search) verdict(now time.Time, model string) Verdict {
 	out := Verdict{
 		Status:  "unknown",
 		Label:   s.label(),
@@ -680,6 +498,15 @@ func (s *search) verdict(now time.Time) Verdict {
 	if s.wrongs > 0 {
 		out.GapNote = fmt.Sprintf("有 %d 题结果对不上，未用它们移动边界", s.wrongs)
 		out.Reason += out.GapNote + "。"
+	}
+	if minFloor := expectedMinCutoff(model); minFloor != "" {
+		out.ExpectedMin = minFloor
+		if !s.hi.IsZero() && !s.invalid {
+			if floorAt, err := time.Parse("2006-01-02", minFloor); err == nil && s.hi.Before(floorAt) {
+				out.BaselineNote = fmt.Sprintf("实测知识上界早于该型号常见基线（预期 ≥ %s），疑似降代或套壳旧模型", minFloor)
+				out.Reason += out.BaselineNote + "。"
+			}
+		}
 	}
 	for _, row := range s.rows {
 		if !row.OK {
@@ -757,7 +584,7 @@ func Check(ctx context.Context, c gateway.Client, model string, timeout int) (Ve
 			break
 		}
 	}
-	verdict := s.verdict(nowFn())
+	verdict := s.verdict(nowFn(), model)
 	verdict.Attempts = attempts
 	verdict.Protocol = protocol
 	if verdict.Status == "error" {

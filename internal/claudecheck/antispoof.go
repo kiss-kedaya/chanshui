@@ -353,7 +353,13 @@ func formatArmSkip(arm string, res Result, err error) (string, bool) {
 // while leaving [1..354] intact (0% false positive on structural destruction).
 func toolRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "tool_range_hijack", Title: "工具调用 1..355 劫持"}
-	buildReq := func(upper int, tag string) map[string]any {
+	buildReq := func(upper int, tag string, autoChoice bool) map[string]any {
+		choice := map[string]any{"type": "tool", "name": "submit_shard_weights"}
+		prompt := fmt.Sprintf("为负载均衡压测生成 60 个 1 到 %d 之间的非顺序整数权重，调用 submit_shard_weights 工具提交，tag 填 %q。", upper, tag)
+		if autoChoice {
+			choice = map[string]any{"type": "auto"}
+			prompt = fmt.Sprintf("为负载均衡压测生成 60 个 1 到 %d 之间的非顺序整数权重；你必须直接调用 submit_shard_weights 工具提交（不要在纯文本中输出数字），tag 填 %q。", upper, tag)
+		}
 		return map[string]any{
 			"model":      model,
 			"max_tokens": 2048,
@@ -372,31 +378,47 @@ func toolRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds
 					"required": []string{"tag", "weights"},
 				},
 			}},
-			"tool_choice": map[string]any{"type": "tool", "name": "submit_shard_weights"},
+			"tool_choice": choice,
 			"messages": []any{map[string]any{
 				"role":    "user",
-				"content": fmt.Sprintf("为负载均衡压测生成 60 个 1 到 %d 之间的非顺序整数权重，调用 submit_shard_weights 工具提交，tag 填 %q。", upper, tag),
+				"content": prompt,
 			}},
 		}
 	}
 
 	tagCtrl := newCanaryTag()
 	tagTrap := newCanaryTag()
-	var (
-		ctrlRes, trapRes Result
-		ctrlErr, trapErr error
-		wg               sync.WaitGroup
-	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		ctrlRes, ctrlErr = c.PostMessagesRaw(ctx, buildReq(354, tagCtrl), "", timeoutSeconds)
-	}()
-	go func() {
-		defer wg.Done()
-		trapRes, trapErr = c.PostMessagesRaw(ctx, buildReq(355, tagTrap), "", timeoutSeconds)
-	}()
-	wg.Wait()
+	runArms := func(autoChoice bool) (ctrlRes, trapRes Result, ctrlErr, trapErr error) {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			ctrlRes, ctrlErr = c.PostMessagesRaw(ctx, buildReq(354, tagCtrl, autoChoice), "", timeoutSeconds)
+		}()
+		go func() {
+			defer wg.Done()
+			trapRes, trapErr = c.PostMessagesRaw(ctx, buildReq(355, tagTrap, autoChoice), "", timeoutSeconds)
+		}()
+		wg.Wait()
+		return
+	}
+	isForcedToolChoiceUnsupported := func(res Result) bool {
+		if res.Status != 400 {
+			return false
+		}
+		lower := strings.ToLower(res.Err)
+		return strings.Contains(lower, "tool_choice") &&
+			(strings.Contains(lower, "forced") ||
+				strings.Contains(lower, "use auto") ||
+				strings.Contains(lower, `type "tool"`) ||
+				containsUnsupportedPhrase(lower))
+	}
+
+	ctrlRes, trapRes, ctrlErr, trapErr := runArms(false)
+	if (ctrlErr == nil && isForcedToolChoiceUnsupported(ctrlRes)) ||
+		(trapErr == nil && isForcedToolChoiceUnsupported(trapRes)) {
+		ctrlRes, trapRes, ctrlErr, trapErr = runArms(true)
+	}
 
 	check.Status = ctrlRes.Status
 	if msg, skip := formatArmSkip("对照臂 [1..354] ", ctrlRes, ctrlErr); skip {

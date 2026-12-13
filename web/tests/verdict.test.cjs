@@ -881,3 +881,17 @@ test("gpt_official chips, verdict findings, and errored tracking", () => {
   assert.equal(chip(legacyChips, "effort").value, "网关适配");
   assert.equal(chip(legacyChips, "effort").state, "info");
 });
+
+test("relay bracket prefixes and -thinking suffixes normalize identically to Go", () => {
+  const { modelFamily, canonModel, fingerprintState } = scope.exports;
+  assert.equal(modelFamily("[ent-0.1]gemini-4-argon"), "gemini");
+  assert.equal(modelFamily("[kiro]claude-haiku-5-5-thinking"), "claude");
+  assert.equal(modelFamily("[vt-0.2]openai/codex-mini"), "gpt");
+  assert.equal(modelFamily("deepseek-v4-1-flash-1017"), "deepseek");
+  assert.equal(canonModel("[kiro]claude-haiku-5-5-thinking"), "claudehaiku55");
+  assert.equal(canonModel("[kiro]claude-haiku-5-5-nothinking"), "claudehaiku55");
+  assert.equal(canonModel("deepseek-v4-1-flash-1017"), "deepseekv41flash1017");
+  assert.equal(fingerprintState("[kiro]claude-haiku-5-5-thinking", "claude", "claude-haiku-5-5", { prob: 1 }), "match");
+  assert.equal(fingerprintState("[ent-0.1]gemini-4-argon", "gemini", "gemini-4-argon", { prob: 1 }), "match");
+  assert.equal(fingerprintState("[kiro]claude-opus-5-5-thinking", "claude", "claude-haiku-5-5", { prob: 0.9999 }), "fake");
+});

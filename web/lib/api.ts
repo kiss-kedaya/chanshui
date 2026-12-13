@@ -98,6 +98,8 @@ export interface KnowledgeVerdict {
   total?: number;
   web_suspect?: string;
   gap_note?: string;
+  expected_min?: string;
+  baseline_note?: string;
   raw?: string;
   reason: string;
   protocol: string;

@@ -164,6 +164,12 @@ function trKnowledgeSuspect(text: string, tr: Translator): string {
   return tr(text);
 }
 
+function trKnowledgeBaseline(text: string, tr: Translator): string {
+  const m = text.match(/^实测知识上界早于该型号常见基线（预期 ≥ ([0-9-]+)），疑似降代或套壳旧模型$/);
+  if (m) return tr("实测知识上界早于该型号常见基线（预期 ≥ {date}），疑似降代或套壳旧模型", { date: m[1] });
+  return tr(text);
+}
+
 function trKnowledgeReason(reason: string, tr: Translator): string {
   if (!reason) return "";
   const segs = reason
@@ -174,6 +180,8 @@ function trKnowledgeReason(reason: string, tr: Translator): string {
     const clean = reason.replace(/。$/, "");
     if (/^有 (\d+) 题结果对不上，未用它们移动边界$/.test(clean)) return trKnowledgeGap(clean, tr);
     if (/^答对了 (\d+) 天前的事件（(.+)），疑似联网$/.test(clean)) return trKnowledgeSuspect(clean, tr);
+    if (/^实测知识上界早于该型号常见基线（预期 ≥ ([0-9-]+)），疑似降代或套壳旧模型$/.test(clean))
+      return trKnowledgeBaseline(clean, tr);
     return tr(reason);
   }
   const endSentence = (s: string) =>
@@ -182,6 +190,8 @@ function trKnowledgeReason(reason: string, tr: Translator): string {
     const clean = seg.replace(/。$/, "");
     if (/^有 (\d+) 题结果对不上，未用它们移动边界$/.test(clean)) return endSentence(trKnowledgeGap(clean, tr));
     if (/^答对了 (\d+) 天前的事件（(.+)），疑似联网$/.test(clean)) return endSentence(trKnowledgeSuspect(clean, tr));
+    if (/^实测知识上界早于该型号常见基线（预期 ≥ ([0-9-]+)），疑似降代或套壳旧模型$/.test(clean))
+      return endSentence(trKnowledgeBaseline(clean, tr));
     return tr(seg);
   });
   return mapped.every((m, idx) => m === segs[idx]) ? reason : mapped.join(" ");
@@ -2249,6 +2259,7 @@ export default function ResultCards({
             </div>
             <p className="muted">{trKnowledgeReason(knowledge.reason || "", tr)}</p>
             {knowledge.web_suspect && <p className="knowledge-note">{trKnowledgeSuspect(knowledge.web_suspect, tr)}</p>}
+            {knowledge.baseline_note && <p className="knowledge-note">{trKnowledgeBaseline(knowledge.baseline_note, tr)}</p>}
             {knowledge.gap_note && <p className="knowledge-note">{trKnowledgeGap(knowledge.gap_note, tr)}</p>}
             {!!knowledge.rows?.length && (
               <ul className="knowledge-ladder">

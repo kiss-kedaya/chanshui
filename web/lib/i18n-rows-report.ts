@@ -7599,4 +7599,12 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "reasoning.encrypted_content 미반환 및 reasoning_tokens=0(참고 항목, 주 판정 미영향)",
     "Не возвращён reasoning.encrypted_content и reasoning_tokens=0 (справочно, на вердикт не влияет)",
   ],
+  [
+    "实测知识上界早于该型号常见基线（预期 ≥ {date}），疑似降代或套壳旧模型",
+    "Measured knowledge upper bound is earlier than this model's typical baseline (expected ≥ {date}); possible older-model substitution",
+    "實測知識上界早於該型號常見基線（預期 ≥ {date}），疑似降代或套殼舊模型",
+    "実測の知識上限はこのモデルの一般的な基準より前です（想定 ≥ {date}）。旧モデルへの差し替えの可能性があります",
+    "실측 지식 상한이 이 모델의 일반 기준보다 이릅니다(예상 ≥ {date}). 구형 모델 대체 가능성이 있습니다",
+    "Измеренная граница знаний раньше типичного базового уровня модели (ожидалось ≥ {date}); возможна подмена старой моделью",
+  ],
 ];

@@ -71,30 +71,68 @@ export function probabilityVisible(probability: number): boolean {
   );
 }
 
+function unqualifiedModel(model: string): string {
+  let m = model.trim().toLowerCase();
+  while (m.startsWith("[")) {
+    const end = m.indexOf("]");
+    if (end <= 0 || end + 1 >= m.length) break;
+    m = m.slice(end + 1).trim();
+  }
+  const slash = m.lastIndexOf("/");
+  if (slash >= 0) m = m.slice(slash + 1);
+  return m;
+}
+
+function stripRoutingVariantSuffix(model: string): string {
+  for (const suffix of ["-nothinking", "-thinking"]) {
+    if (model.endsWith(suffix) && model.length > suffix.length) {
+      return model.slice(0, -suffix.length);
+    }
+  }
+  return model;
+}
+
 export function modelFamily(model: string): string {
-  const m = model.trim().toLowerCase().replace(/^.*\//, "");
+  const m = unqualifiedModel(model);
   if (m.startsWith("claude")) return "claude";
-  if (m.startsWith("gpt") || /^o[134](?:[.-]|$)/.test(m) || m.includes("chatgpt")) return "gpt";
+  if (m.startsWith("gpt") || m.startsWith("codex") || /^o[134](?:[.-]|$)/.test(m) || m.includes("chatgpt")) return "gpt";
   if (m.startsWith("gemini")) return "gemini";
   if (m.startsWith("deepseek")) return "deepseek";
   if (m.startsWith("grok")) return "grok";
-  if (m.startsWith("glm")) return "glm";
-  if (m.startsWith("kimi") || m.startsWith("moonshot-") || m.startsWith("moonshot.")) return "kimi";
+  if (m.startsWith("kimi") || m.startsWith("moonshot-") || m.startsWith("moonshot.") || m === "moonshot") return "kimi";
+  if (m.startsWith("glm") || m.startsWith("chatglm") || m.startsWith("zhipu")) return "glm";
+  if (m.startsWith("qwen")) return "qwen";
+  if (m.startsWith("minimax")) return "minimax";
+  if (m.startsWith("mimo")) return "mimo";
+  if (m.startsWith("hunyuan") || m.startsWith("hy4") || m.startsWith("hy-")) return "hunyuan";
+  if (m.startsWith("muse")) return "muse";
+  if (m.startsWith("seed") || m.startsWith("doubao")) return "seed";
+  if (m.startsWith("openpangu") || m.startsWith("pangu")) return "openpangu";
+  if (/^step(?:\d|[.-]|$)/.test(m)) return "step";
+  if (/^swe(?:\d|[.-]|$)/.test(m)) return "swe";
+  if (m.startsWith("ergo") || m.startsWith("amazon-ergo") || m.startsWith("amazon.ergo")) return "ergo";
   return "";
 }
 export function fingerprintFamily(family: string): string {
   const f = family.trim().toLowerCase();
-  if (f === "openai" || f === "chatgpt") return "gpt";
+  if (f === "openai" || f === "chatgpt" || f === "codex") return "gpt";
   if (f === "anthropic") return "claude";
   if (f === "xai" || f === "x-ai") return "grok";
-  if (f === "zhipu" || f === "z-ai") return "glm";
+  if (f === "zhipu" || f === "z-ai" || f === "zhipuai" || f === "chatglm") return "glm";
   if (f === "google") return "gemini";
+  if (f === "moonshot" || f === "moonshotai" || f === "moonshot-ai") return "kimi";
+  if (f === "amazon ergo" || f === "amazon-ergo" || f === "amazon_ergo") return "ergo";
+  if (f === "doubao" || f === "bytedance") return "seed";
+  if (f === "pangu") return "openpangu";
+  if (f === "hy" || f === "hy4" || f === "tencent") return "hunyuan";
+  if (f === "xiaomi") return "mimo";
+  if (f === "stepfun") return "step";
   return f;
 }
 export function canonModel(model: string): string {
-  model = model.trim().toLowerCase().replace(/^[^/]+\//, "");
-	if (model.trim().toLowerCase() === "deepseek-flash") model = "deepseek-v4.1-flash-1017";
-  return model.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  let clean = stripRoutingVariantSuffix(unqualifiedModel(model));
+  if (clean === "deepseek-flash") clean = "deepseek-v4.1-flash-1017";
+  return clean.replace(/[^a-z0-9]+/g, "");
 }
 
 export type FingerprintState = "match" | "suspicious" | "fake";

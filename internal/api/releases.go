@@ -63,6 +63,14 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.112", Title: "掺水？ v0.1.112", PublishedAt: "2026-12-13T11:55:00Z", Date: "2026-12-13",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.112",
+		Items: []string{
+			"知识截止日期升级至 22 个 2025–2026 客观单答案锚点与通用二分：填补 2026-02 至 2026-12 盲区、复活 45 天内联网诱饵并新增旗舰型号知识下限降代提示（不扣分，全 6 语展示）",
+			"修复 Claude tool_range_hijack 强制 tool_choice 400 导致 92% 跳过的缺陷（自动回退 auto 重试），并剥离 [ent-0.1]/[kiro] 中转标签及 -thinking 后缀恢复数字指纹匹配",
+		},
+	},
+	{
 		Tag: "v0.1.111", Title: "掺水？ v0.1.111", PublishedAt: "2026-12-13T11:00:00Z", Date: "2026-12-13",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.111",
 		Items: []string{

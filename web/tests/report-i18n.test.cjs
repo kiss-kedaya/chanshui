@@ -617,5 +617,10 @@ test("GPT official error-i18n templates translate cleanly across all non-zh loca
         assert.doesNotMatch(out, /[\u4e00-\u9fff]/, `Leaked CJK in ${lang}: ${out}`);
       }
     }
+    const baseOut = tr("实测知识上界早于该型号常见基线（预期 ≥ {date}），疑似降代或套壳旧模型", { date: "2025-10-04" });
+    assert.ok(baseOut && !baseOut.includes("{date}") && baseOut.includes("2025-10-04"), `Bad baseline translation in ${lang}: ${baseOut}`);
+    if (lang === "en" || lang === "ko" || lang === "ru") {
+      assert.doesNotMatch(baseOut, /[\u4e00-\u9fff]/, `Leaked CJK in knowledge baseline (${lang}): ${baseOut}`);
+    }
   }
 });

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -937,6 +938,63 @@ func TestToolRangeHijackCatchesToolStrippingAndPassesClean(t *testing.T) {
 	satCheck := effortScaling(context.Background(), satNoReason, "claude-opus-5-5", 10)
 	if !satCheck.Skipped || satCheck.Pass {
 		t.Fatalf("effortScaling saturated at 6144 without stop_reason=max_tokens must skip: %+v", satCheck)
+	}
+}
+
+func TestToolRangeHijackAutoFallbackOnForced400(t *testing.T) {
+	origTag := newCanaryTag
+	defer func() { newCanaryTag = origTag }()
+	seq := 0
+	newCanaryTag = func() string {
+		seq++
+		return "AUTO_00000" + strconv.Itoa(seq)
+	}
+
+	var bareInts []string
+	for i := 1; i <= 60; i++ {
+		bareInts = append(bareInts, strconv.Itoa((i*17)%355+1))
+	}
+	bareText := strings.Join(bareInts, ", ")
+
+	// 1. Upstream rejects forced tool_choice with HTTP 400 ("use auto"), then succeeds on auto -> PASS.
+	var forcedHits, autoHits atomic.Int64
+	autoCleanCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		tc, _ := body["tool_choice"].(map[string]any)
+		if tc["type"] == "tool" {
+			forcedHits.Add(1)
+			return Result{Status: 400, Err: `claude-opus-5-5 does not support forced tool_choice; use auto`}, nil
+		}
+		autoHits.Add(1)
+		p := content(body)
+		tag := "AUTO_000001"
+		if strings.Contains(p, "1 到 355") {
+			tag = "AUTO_000002"
+		}
+		return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"tag":"` + tag + `","weights":[11,22,33]}`}, nil
+	})
+	passCheck := toolRangeHijack(context.Background(), autoCleanCaller, "claude-opus-5-5", 10)
+	if !passCheck.Pass || passCheck.Skipped {
+		t.Fatalf("expected auto fallback to pass, got %+v", passCheck)
+	}
+	if forcedHits.Load() != 2 || autoHits.Load() != 2 {
+		t.Fatalf("expected 2 forced + 2 auto calls, got forced=%d auto=%d", forcedHits.Load(), autoHits.Load())
+	}
+
+	// 2. Upstream rejects forced tool_choice, then hijacks [1..355] on auto retry -> FAIL.
+	autoHijackCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		tc, _ := body["tool_choice"].(map[string]any)
+		if tc["type"] == "tool" {
+			return Result{Status: 400, Err: `model does not support forced tool_choice; use auto`}, nil
+		}
+		p := content(body)
+		if strings.Contains(p, "1 到 354") {
+			return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"tag":"AUTO_000003","weights":[11,22,33]}`}, nil
+		}
+		return Result{Status: 200, ToolUseCount: 0, Answer: bareText}, nil
+	})
+	failCheck := toolRangeHijack(context.Background(), autoHijackCaller, "claude-opus-5-5", 10)
+	if failCheck.Pass || failCheck.Skipped || !strings.Contains(failCheck.Detail, "tools=0") {
+		t.Fatalf("expected auto fallback hijack fail, got %+v", failCheck)
 	}
 }
 

@@ -183,14 +183,31 @@ func FamilyForModel(model string) (string, string) {
 	}
 }
 
-func normNumericModelID(id string) string {
+func stripRelayPrefixes(id string) string {
 	id = strings.TrimSpace(id)
-	for _, prefix := range []string{"openai/", "anthropic/", "moonshotai/"} {
-		id = strings.TrimPrefix(id, prefix)
+	for strings.HasPrefix(id, "[") {
+		end := strings.IndexByte(id, ']')
+		if end <= 0 || end+1 >= len(id) {
+			break
+		}
+		id = strings.TrimSpace(id[end+1:])
 	}
-	lower := strings.ToLower(id)
+	if i := strings.LastIndexByte(id, '/'); i >= 0 {
+		id = id[i+1:]
+	}
+	return id
+}
+
+func normNumericModelID(id string) string {
+	lower := strings.ToLower(stripRelayPrefixes(id))
+	for _, suffix := range []string{"-nothinking", "-thinking"} {
+		if strings.HasSuffix(lower, suffix) && len(lower) > len(suffix) {
+			lower = strings.TrimSuffix(lower, suffix)
+			break
+		}
+	}
+	lower = strings.ReplaceAll(lower, ".", "-")
 	if strings.HasPrefix(lower, "claude-") {
-		lower = strings.ReplaceAll(lower, ".", "-")
 		if len(lower) > 9 && lower[len(lower)-9] == '-' && lower[len(lower)-8] == '2' && lower[len(lower)-7] == '0' {
 			allDigits := true
 			for _, ch := range lower[len(lower)-8:] {
@@ -203,16 +220,12 @@ func normNumericModelID(id string) string {
 				lower = lower[:len(lower)-9]
 			}
 		}
-		return lower
 	}
-	return id
+	return lower
 }
 
 func (b *Bank) NumericModel(id string) *ModelDef {
-	trimmed := id
-	for _, prefix := range []string{"openai/", "anthropic/", "moonshotai/"} {
-		trimmed = strings.TrimPrefix(trimmed, prefix)
-	}
+	trimmed := stripRelayPrefixes(id)
 	for i := range b.Numeric.Models {
 		m := &b.Numeric.Models[i]
 		if m.ID == trimmed {

@@ -97,16 +97,33 @@ func lineName(value string) string {
 
 func unqualifiedModel(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
+	// 剥离中转渠道方括号前缀（如 [ent-0.1]gemini-4-argon、[kiro]claude-haiku-5-5-thinking）。
+	for strings.HasPrefix(m, "[") {
+		end := strings.IndexByte(m, ']')
+		if end <= 0 || end+1 >= len(m) {
+			break
+		}
+		m = strings.TrimSpace(m[end+1:])
+	}
 	// 网关会把供应商前缀一起带回来（deepseek-ai/DeepSeek-...），
 	// 只比模型本体，否则同样的模型会被当成另一个名字。
-	if i := strings.IndexByte(m, '/'); i > 0 {
+	if i := strings.LastIndexByte(m, '/'); i >= 0 {
 		m = m[i+1:]
 	}
 	return m
 }
 
+func stripRoutingVariantSuffix(model string) string {
+	for _, suffix := range []string{"-nothinking", "-thinking"} {
+		if strings.HasSuffix(model, suffix) && len(model) > len(suffix) {
+			return strings.TrimSuffix(model, suffix)
+		}
+	}
+	return model
+}
+
 func CanonModel(model string) string {
-	model = unqualifiedModel(model)
+	model = stripRoutingVariantSuffix(unqualifiedModel(model))
 	if strings.EqualFold(strings.TrimSpace(model), "deepseek-flash") {
 		model = "deepseek-v4.1-flash-1017"
 	}

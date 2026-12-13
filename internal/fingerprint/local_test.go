@@ -33,3 +33,26 @@ func TestLocalReferenceValidationAndIdempotence(t *testing.T) {
 		t.Fatal("invalid sample accepted")
 	}
 }
+
+func TestNumericModelRelayPrefixesAndVariants(t *testing.T) {
+	var b Bank
+	if err := json.Unmarshal(bankGenerated, &b); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ query, wantID string }{
+		{"[kiro]claude-haiku-5-5-thinking", "claude-haiku-5.5"},
+		{"[kiro]claude-haiku-5-5-nothinking", "claude-haiku-5.5"},
+		{"claude-opus-5.5", "claude-opus-5.5"},
+		{"[ent-0.1]gemini-4-argon", "gemini-4-argon"},
+		{"deepseek-v4-1-flash-1017", "deepseek-v4.1-flash-1017"},
+	}
+	for _, tc := range cases {
+		m := b.NumericModel(tc.query)
+		if m == nil {
+			t.Fatalf("NumericModel(%q) = nil, want %q", tc.query, tc.wantID)
+		}
+		if m.ID != tc.wantID {
+			t.Errorf("NumericModel(%q) = %q, want %q", tc.query, m.ID, tc.wantID)
+		}
+	}
+}

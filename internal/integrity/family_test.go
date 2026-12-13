@@ -80,6 +80,11 @@ func TestExpandedModelAndFingerprintFamilies(t *testing.T) {
 		{"ergo-1", "ergo"},
 		{"amazon-ergo-pro", "ergo"},
 		{"amazon/ergo-pro", "ergo"},
+		{"[ent-0.1]gemini-4-argon", "gemini"},
+		{"[kiro]claude-haiku-5-5-thinking", "claude"},
+		{"[vt-0.2]openai/gpt-6.2-sol", "gpt"},
+		{"[proxy][sub]deepseek-v4-1-flash-1017", "deepseek"},
+		{"claude-opus-5.5", "claude"},
 	}
 	for _, tc := range modelCases {
 		if got := ModelFamily(tc.model); got != tc.want {
@@ -144,6 +149,11 @@ func TestFingerprintState(t *testing.T) {
 		{"gpt-6-sol", "claude", "claude-opus-4-6", FingerprintFake},
 		{"gemini-2.5-pro", "unknown", "", FingerprintMatch},
 		{"GPT-5.4", "openai", "gpt-5.4", FingerprintMatch},
+		{"[kiro]claude-haiku-5-5-thinking", "claude", "claude-haiku-5-5", FingerprintMatch},
+		{"[kiro]claude-haiku-5-5-nothinking", "claude", "claude-haiku-5-5", FingerprintMatch},
+		{"[ent-0.1]gemini-4-argon", "gemini", "gemini-4-argon", FingerprintMatch},
+		{"deepseek-v4-1-flash-1017", "deepseek", "deepseek-v4.1-flash-1017", FingerprintMatch},
+		{"claude-opus-5.5", "claude", "claude-opus-5-5", FingerprintMatch},
 	} {
 		if got := FingerprintState(tc.requested, tc.family, tc.top); got != tc.want {
 			t.Errorf("%s -> %s (%s) = %s, want %s", tc.requested, tc.family, tc.top, got, tc.want)

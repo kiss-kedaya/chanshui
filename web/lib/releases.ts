@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.112",
+    title: "掺水？ v0.1.112",
+    published_at: "2026-12-13T11:55:00Z",
+    date: "2026-12-13",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.112",
+    items: [
+      "知识截止日期升级至 22 个 2025–2026 客观单答案锚点与通用二分：填补 2026-02 至 2026-12 盲区、复活 45 天内联网诱饵并新增旗舰型号知识下限降代提示（不扣分，全 6 语展示）",
+      "修复 Claude tool_range_hijack 强制 tool_choice 400 导致 92% 跳过的缺陷（自动回退 auto 重试），并剥离 [ent-0.1]/[kiro] 中转标签及 -thinking 后缀恢复数字指纹匹配",
+    ],
+  },
+  {
     tag: "v0.1.111",
     title: "掺水？ v0.1.111",
     published_at: "2026-12-13T11:00:00Z",
@@ -209,6 +220,10 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.112": [
+    "Knowledge cutoff upgraded to 22 verified 2025-2026 single-answer anchors with generic binary search: fills the Feb-Dec 2026 blindspot, revives the 45-day live-web bait, and adds non-scoring baseline downgrade hints across all 6 locales",
+    "Fixed Claude tool_range_hijack 92% skip rate on forced tool_choice HTTP 400 (auto-retries with tool_choice=auto), and stripped [relay] bracket tags and -thinking suffixes for numeric fingerprint matching",
+  ],
   "v0.1.111": [
     "Aligned GPT Official Protocol audit with OpenAI OpenAPI & openai/codex specs: distinguishes 1P API direct vs. Codex OAuth gateways (structural input/protocol enum checks + 7 service_tier values) and retroactively reconciles historical GPT reports with dual-signature QR compatibility",
     "Home first-fold decluttering & UI polish: fixed 3-line API Key remember-checkbox layout into a single horizontal bar, refined compact 3-column segmented presets & unified custom options strip, relocated local-run Docker box below the fold & localized release notes",
