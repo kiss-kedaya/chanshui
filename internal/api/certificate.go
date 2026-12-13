@@ -118,6 +118,21 @@ func extractCertFields(verdict json.RawMessage) (score int, mode string, scoring
 	return score, mode, scoringVersion, hasScore
 }
 
+func extractLegacyTotalScore(verdict json.RawMessage) (int, bool) {
+	var doc struct {
+		GPTOfficial *struct {
+			LegacyTotalScore *int `json:"legacy_total_score"`
+		} `json:"gpt_official"`
+	}
+	if len(verdict) == 0 || json.Unmarshal(verdict, &doc) != nil {
+		return 0, false
+	}
+	if doc.GPTOfficial == nil || doc.GPTOfficial.LegacyTotalScore == nil {
+		return 0, false
+	}
+	return *doc.GPTOfficial.LegacyTotalScore, true
+}
+
 func certVerifyURL(reportID, sig string) string {
 	return fmt.Sprintf("https://%s/history?id=%s&verify=%s", certIssuer, reportID, sig)
 }
@@ -159,6 +174,9 @@ func (s *Server) lookupReportForCert(id string) (*reportLookup, int) {
 			return nil, http.StatusGone
 		}
 		verdict, _ := json.Marshal(t.Verdict)
+		if reconciled, _, changed := reconcileGPTVerdictJSON(t.Model, verdict); changed {
+			verdict = reconciled
+		}
 		return &reportLookup{
 			ReportID:  t.ID,
 			Model:     t.Model,
@@ -173,13 +191,17 @@ func (s *Server) lookupReportForCert(id string) (*reportLookup, int) {
 			if rec.ExpiresAt <= time.Now().Unix() {
 				return nil, http.StatusGone
 			}
+			verdict := rec.Verdict
+			if reconciled, _, changed := reconcileGPTVerdictJSON(rec.Model, verdict); changed {
+				verdict = reconciled
+			}
 			return &reportLookup{
 				ReportID:  rec.ReportID,
 				Model:     rec.Model,
 				CreatedAt: rec.CreatedAt,
 				Status:    rec.Status,
 				ExpiresAt: rec.ExpiresAt,
-				Verdict:   rec.Verdict,
+				Verdict:   verdict,
 			}, http.StatusOK
 		}
 	}
@@ -214,6 +236,12 @@ func (s *Server) verifyReport(w http.ResponseWriter, r *http.Request) {
 	tampered := false
 	if gotSig := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sig"))); gotSig != "" {
 		verified = len(gotSig) == len(expectedSig) && subtle.ConstantTimeCompare([]byte(gotSig), []byte(expectedSig)) == 1
+		if !verified {
+			if legacyScore, ok := extractLegacyTotalScore(rep.Verdict); ok && legacyScore != score {
+				legacySig := certSig(s.certSecret, rep.ReportID, rep.CreatedAt, rep.Model, legacyScore, scoringVersion)
+				verified = len(gotSig) == len(legacySig) && subtle.ConstantTimeCompare([]byte(gotSig), []byte(legacySig)) == 1
+			}
+		}
 		tampered = !verified
 	}
 	reply(w, http.StatusOK, map[string]any{

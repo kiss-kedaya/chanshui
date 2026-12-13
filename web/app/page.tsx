@@ -454,7 +454,7 @@ export default function DetectPage() {
   });
 
   return (
-    <div className="page-shell">
+    <div className="page-shell home-page">
       <header className="page-top">
         <div className="eyebrow breadcrumb">
           <Icon name="scan" />
@@ -491,30 +491,6 @@ export default function DetectPage() {
             if (canRun) void run();
           }}
         >
-          <div className="field protocol-field">
-            <div className="label-row">
-              <label htmlFor="protocol">{tr("接口格式")}</label>
-              <Hint
-                label={tr("接口格式说明")}
-                text={tr("自适应按模型选择协议。Chat使用 /v1/chat/completions；Anthropic原生使用 /v1/messages；OpenAI原生使用 /v1/responses。手动选择不会自动换协议。")}
-              />
-            </div>
-            <Select
-              id="protocol"
-              value={protocol}
-              disabled={busy}
-              onChange={(e) => {
-                setProtocol(e.target.value as typeof protocol);
-                setModels(null);
-                setModelStatus(null);
-              }}
-            >
-              <option value="auto">{tr("自适应")}</option>
-              <option value="chat">{tr("Chat Completions · OpenAI 兼容")}</option>
-              <option value="anthropic">{tr("Anthropic 原生")}</option>
-              <option value="openai">{tr("OpenAI 原生")}</option>
-            </Select>
-          </div>
           <div className="connection-grid">
             <div className="field">
               <div className="label-row">
@@ -562,90 +538,91 @@ export default function DetectPage() {
                   <Icon name={showKey ? "eyeOff" : "eye"} />
                 </button>
               </div>
-              <div className="key-storage-row">
-                <label className="key-remember-toggle">
-                  <input
-                    id="remember-key"
-                    type="checkbox"
-                    checked={rememberKey}
-                    disabled={busy}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setRememberKey(next);
-                      if (!next && (hasPersistedKey || hasSavedKey())) {
-                        setHasPersistedKey(false);
-                        void clearKey().then(() => setMemoryKey(key));
-                      }
-                    }}
-                  />
-                  <span>{tr("在本机浏览器加密记住密钥（AES-GCM）")}</span>
-                </label>
-                {hasPersistedKey && (
-                  <button
-                    type="button"
-                    className="key-forget"
-                    disabled={busy}
-                    onClick={() => {
-                      setKey("");
-                      setRememberKey(false);
-                      setHasPersistedKey(false);
-                      setModels(null);
-                      setModelStatus(null);
-                      void clearKey();
-                    }}
-                  >
-                    {tr("清除已保存的密钥")}
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="local-run-callout" role="note">
-              <div className="local-run-head">
-                <Icon name="shield" width="14" height="14" />
-                <span>
-                  {tr("不放心填入付费 Key？推荐先建临时子 Key，或一行命令本机直连运行（密钥永不出本机）")}
-                </span>
-              </div>
-              <div className="local-run-cmd-row">
-                <code className="local-run-code">{LOCAL_RUN_DOCKER_CMD}</code>
-                <button
-                  type="button"
-                  className={"local-run-copy" + (copiedLocalCmd ? " is-copied" : "")}
-                  onClick={() => void copyLocalCmd()}
-                  aria-label={tr("复制本机运行命令")}
-                >
-                  <Icon name={copiedLocalCmd ? "check" : "copy"} width="13" height="13" />
-                  <span>{copiedLocalCmd ? tr("已复制") : tr("复制命令")}</span>
-                </button>
-                <a
-                  className="local-run-link"
-                  href={LOCAL_RUN_RELEASES_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <span>{tr("下载单文件版")}</span>
-                  <Icon name="arrow" width="11" height="11" />
-                </a>
-              </div>
             </div>
           </div>
-          <div className="field model-field">
-            <label htmlFor="model">{tr("目标模型")}</label>
-            <ModelPicker
-              id="model"
-              value={model}
-              onChange={setModel}
-              options={models ?? stats?.supported_models ?? []}
-              disabled={busy}
-              loading={modelBusy}
-              refreshDisabled={!baseUrl || !key || busy || modelBusy}
-              onRefresh={loadModels}
-              placeholder={tr("例如 claude-sonnet-5-5")}
-              describedBy="model-help"
-              statusTone={modelStatus?.tone}
-              statusMessage={modelStatus?.text}
-            />
-            <small id="model-help">{tr("可选择或输入自定义名称，请求时原样发送；没有对应基线时不代表已验证型号。")}</small>
+          <div className="key-storage-row">
+            <label className="key-remember-toggle" htmlFor="remember-key">
+              <input
+                id="remember-key"
+                type="checkbox"
+                checked={rememberKey}
+                disabled={busy}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setRememberKey(next);
+                  if (!next && (hasPersistedKey || hasSavedKey())) {
+                    setHasPersistedKey(false);
+                    void clearKey().then(() => setMemoryKey(key));
+                  }
+                }}
+              />
+              <span>{tr("在本机浏览器加密记住密钥（AES-GCM）")}</span>
+            </label>
+            {hasPersistedKey && (
+              <button
+                type="button"
+                className="key-forget"
+                disabled={busy}
+                onClick={() => {
+                  setKey("");
+                  setRememberKey(false);
+                  setHasPersistedKey(false);
+                  setModels(null);
+                  setModelStatus(null);
+                  void clearKey();
+                }}
+              >
+                {tr("清除已保存的密钥")}
+              </button>
+            )}
+          </div>
+          <div className="model-protocol-grid">
+            <div className="field model-field">
+              <div className="label-row">
+                <label htmlFor="model">{tr("目标模型")}</label>
+                <Hint
+                  label={tr("目标模型")}
+                  text={tr("可选择或输入自定义名称，请求时原样发送；没有对应基线时不代表已验证型号。")}
+                />
+              </div>
+              <ModelPicker
+                id="model"
+                value={model}
+                onChange={setModel}
+                options={models ?? stats?.supported_models ?? []}
+                disabled={busy}
+                loading={modelBusy}
+                refreshDisabled={!baseUrl || !key || busy || modelBusy}
+                onRefresh={loadModels}
+                placeholder={tr("例如 claude-sonnet-5-5")}
+                statusTone={modelStatus?.tone}
+                statusMessage={modelStatus?.text}
+              />
+            </div>
+            <div className="field protocol-field">
+              <div className="label-row">
+                <label htmlFor="protocol">{tr("接口格式")}</label>
+                <Hint
+                  label={tr("接口格式说明")}
+                  text={tr("自适应按模型选择协议。Chat使用 /v1/chat/completions；Anthropic原生使用 /v1/messages；OpenAI原生使用 /v1/responses。手动选择不会自动换协议。")}
+                />
+              </div>
+              <Select
+                id="protocol"
+                value={protocol}
+                disabled={busy}
+                onChange={(e) => {
+                  setProtocol(e.target.value as typeof protocol);
+                  setModels(null);
+                  setModelStatus(null);
+                }}
+              >
+                <option value="auto">{tr("自适应")}</option>
+                <option value="chat">{tr("Chat Completions · OpenAI 兼容")}</option>
+                <option value="anthropic">{tr("Anthropic 原生")}</option>
+                <option value="openai">{tr("OpenAI 原生")}</option>
+              </Select>
+            </div>
           </div>
           <div className="preset-picker">
             <div className="preset-picker-head">
@@ -683,11 +660,11 @@ export default function DetectPage() {
                     aria-checked={isSelected}
                     data-preset={spec.id}
                     disabled={busy}
+                    title={tr(spec.summary)}
                     className={"preset-card" + (isSelected ? " is-selected" : "")}
                     onClick={() => selectPreset(spec.id)}
                   >
                     <div className="preset-card-top">
-                      <span className="preset-radio" aria-hidden="true" />
                       <strong className="preset-title">{tr(spec.title)}</strong>
                       {showCustomized ? (
                         <span className="preset-badge is-custom">
@@ -697,34 +674,67 @@ export default function DetectPage() {
                         <span className="preset-badge">{tr(spec.badge)}</span>
                       ) : null}
                     </div>
+                    <p className="preset-desc">{tr(spec.summary)}</p>
                     <div className="preset-meta">
-                      <span>{formatTokenRangeCompact(cardEst.minK, cardEst.maxK, lang)}</span>
-                      <i aria-hidden="true">·</i>
-                      <span>{tr(spec.duration)}</span>
-                      <span className="preset-usd">
-                        {formatCostRange(cardEst.minUSD, cardEst.maxUSD, lang)}
+                      <span className="preset-meta-primary">
+                        <span>{tr(spec.duration)}</span>
+                        <i aria-hidden="true">·</i>
+                        <span className="preset-usd">
+                          {formatCostRange(cardEst.minUSD, cardEst.maxUSD, lang)}
+                        </span>
+                      </span>
+                      <span className="preset-tok">
+                        {formatTokenRangeCompact(cardEst.minK, cardEst.maxK, lang)}
                       </span>
                     </div>
-                    <p className="preset-desc">{tr(spec.summary)}</p>
                   </button>
                 );
               })}
             </div>
           </div>
-          <details
-            className="custom-options"
-            open={customOpen}
-            onToggle={(e) => setCustomOpen((e.currentTarget as HTMLDetailsElement).open)}
-          >
-            <summary>
-              <span className="custom-options-title">{tr("高级自定义选项")}</span>
-              <span className="custom-options-meta">
-                {customOverrideCount > 0
-                  ? tr("已选 {n} 项覆盖", { n: customOverrideCount })
-                  : tr("按需微调探针")}
-              </span>
-            </summary>
-            <div className="detect-extras">
+          <div className={"utility-strip" + (customOpen ? " is-open" : "")}>
+            <div className="utility-strip-main">
+              <p className="utility-estimate">
+                <span className="usage-note">
+                  {tr("预估消耗")} <b className="usage-estimate">{tokenEstimateText}</b>
+                </span>
+                <span className="usage-sep" aria-hidden="true">·</span>
+                <span className="usage-cost">{costEstimateText}</span>
+                <span className="usage-sep" aria-hidden="true">·</span>
+                <span className="usage-duration">{tr(durationKey)}</span>
+                <Hint
+                  label={tr("检测用量说明")}
+                  text={tr("预估包含输入、输出与缓存读写 token（按当前方案与模型档位校准估算，实际随思考长度、重试次数和上游口径浮动）。勾选多轮对话时直接复用对话缓存，不再跑 6 轮缓存探针。报告全站可见，有效期 30 天，完成后可在报告页和历史记录中查看实测消耗。")}
+                />
+              </p>
+              <button
+                type="button"
+                className={
+                  "utility-customize-btn" +
+                  (customOpen ? " is-open" : "") +
+                  (customOverrideCount > 0 ? " has-override" : "")
+                }
+                aria-expanded={customOpen}
+                aria-controls="custom-options-body"
+                onClick={() => setCustomOpen((v) => !v)}
+              >
+                <span>{tr("高级自定义选项")}</span>
+                {customOverrideCount > 0 && (
+                  <span className="utility-count">{customOverrideCount}</span>
+                )}
+                <Icon name="chevron" width="11" height="11" className="utility-chevron" />
+              </button>
+            </div>
+            <details
+              className="custom-options"
+              open={customOpen}
+              onToggle={(e) => setCustomOpen((e.currentTarget as HTMLDetailsElement).open)}
+            >
+              <summary className="custom-options-summary-hidden" tabIndex={-1} aria-hidden="true">
+                {tr("高级自定义选项")}
+              </summary>
+              <div id="custom-options-body" className="custom-options-body">
+                <div className="detect-extras">
               <div
                 className={"opt-chip is-pill" + (iqVisionOnly ? " is-on" : "")}
                 title={tr("可选。只测 9 道推理题与 1 道识图题，跳过指纹、注入、工具、联网与思维链等探针。")}
@@ -938,80 +948,74 @@ export default function DetectPage() {
                   )}
                 </small>
               </div>
-            </div>
-          </details>
-          <details className="advanced">
-            <summary>
-              {tr("高级设置")} <span>{tr("并发 · 超时")}</span>
-            </summary>
-            <div className="advanced-grid">
-              <div className="field">
-                <label htmlFor="concurrency">{tr("并发（0 = 全部并行）")}</label>
-                <input
-                  id="concurrency"
-                  type="number"
-                  min="0"
-                  max="32"
-                  disabled={busy}
-                  value={concurrency}
-                  onChange={(e) => setConcurrency(Number(e.target.value))}
-                />
+                </div>
+                <div className="advanced-inline">
+                  <div className="advanced-inline-head">
+                    <span>{tr("高级设置")}</span>
+                    <small>{tr("并发 · 超时")}</small>
+                  </div>
+                  <div className="advanced-grid">
+                    <div className="field">
+                      <label htmlFor="concurrency">{tr("并发（0 = 全部并行）")}</label>
+                      <input
+                        id="concurrency"
+                        type="number"
+                        min="0"
+                        max="32"
+                        disabled={busy}
+                        value={concurrency}
+                        onChange={(e) => setConcurrency(Number(e.target.value))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="timeout">{tr("单请求超时 / 秒")}</label>
+                      <input
+                        id="timeout"
+                        type="number"
+                        min="10"
+                        max="600"
+                        disabled={busy}
+                        value={timeout}
+                        onChange={(e) => setTimeoutValue(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="field">
-                <label htmlFor="timeout">{tr("单请求超时 / 秒")}</label>
-                <input
-                  id="timeout"
-                  type="number"
-                  min="10"
-                  max="600"
-                  disabled={busy}
-                  value={timeout}
-                  onChange={(e) => setTimeoutValue(Number(e.target.value))}
-                />
-              </div>
-            </div>
-          </details>
+            </details>
+          </div>
           <div className="form-bottom">
-            <div className="form-bottom-row">
-              <p>
-                <span className="usage-note">
-                  {tr("预估消耗")} <b className="usage-estimate">{tokenEstimateText}</b>
-                </span>
-                <span className="usage-sep" aria-hidden="true">·</span>
-                <span className="usage-cost">{costEstimateText}</span>
-                <span className="usage-sep" aria-hidden="true">·</span>
-                <span className="usage-duration">{tr(durationKey)}</span>
-                <Hint
-                  label={tr("检测用量说明")}
-                  text={tr("预估包含输入、输出与缓存读写 token（按当前方案与模型档位校准估算，实际随思考长度、重试次数和上游口径浮动）。勾选多轮对话时直接复用对话缓存，不再跑 6 轮缓存探针。报告全站可见，有效期 30 天，完成后可在报告页和历史记录中查看实测消耗。")}
-                />
-              </p>
-              <button
-                className="btn-primary detect-button"
-                type="submit"
-                disabled={!canRun}
-                aria-busy={busy}
-              >
-                <Icon
-                  name={busy ? "spinner" : "scan"}
-                  className={busy ? "icon-spin" : ""}
-                />
-                {busy ? tr("正在检测…") : tr("一键检测")}
-                <Icon name="arrow" />
-              </button>
-            </div>
+            <button
+              className="btn-primary detect-button"
+              type="submit"
+              disabled={!canRun}
+              aria-busy={busy}
+            >
+              <Icon
+                name={busy ? "spinner" : "scan"}
+                className={busy ? "icon-spin" : ""}
+              />
+              {busy ? tr("正在检测…") : tr("一键检测")}
+              <Icon name="arrow" />
+            </button>
           </div>
           {error && <ErrorFold text={error} />}
         </form>
         <div className="bank-strip">
-          <span>
-            <Icon name="layers" /> <b>{stats?.fingerprint_count ?? "—"}</b>{" "}
-            {tr("个可测模型")}
-          </span>
-          <Hint
-            label={tr("模型库说明")}
-            text={tr("服务端定期同步模型基线。数字指纹仅对库内候选比较，行为参考不等于型号证明。")}
-          />
+          <div className="bank-strip-left">
+            <span>
+              <Icon name="layers" /> <b>{stats?.fingerprint_count ?? "—"}</b>{" "}
+              {tr("个可测模型")}
+            </span>
+            <Hint
+              label={tr("模型库说明")}
+              text={tr("服务端定期同步模型基线。数字指纹仅对库内候选比较，行为参考不等于型号证明。")}
+            />
+          </div>
+          <a className="local-run-jump" href="#local-run">
+            <Icon name="shield" width="12" height="12" />
+            <span>{tr("本地零信任运行")}</span>
+          </a>
         </div>
       </section>
       </div>
@@ -1125,6 +1129,35 @@ export default function DetectPage() {
           </div>
         )}
       </details>
+      <section className="local-run-callout" id="local-run" role="note">
+        <div className="local-run-head">
+          <Icon name="shield" width="14" height="14" />
+          <span>
+            {tr("不放心填入付费 Key？推荐先建临时子 Key，或一行命令本机直连运行（密钥永不出本机）")}
+          </span>
+        </div>
+        <div className="local-run-cmd-row">
+          <code className="local-run-code">{LOCAL_RUN_DOCKER_CMD}</code>
+          <button
+            type="button"
+            className={"local-run-copy" + (copiedLocalCmd ? " is-copied" : "")}
+            onClick={() => void copyLocalCmd()}
+            aria-label={tr("复制本机运行命令")}
+          >
+            <Icon name={copiedLocalCmd ? "check" : "copy"} width="13" height="13" />
+            <span>{copiedLocalCmd ? tr("已复制") : tr("复制命令")}</span>
+          </button>
+          <a
+            className="local-run-link"
+            href={LOCAL_RUN_RELEASES_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>{tr("下载单文件版")}</span>
+            <Icon name="arrow" width="11" height="11" />
+          </a>
+        </div>
+      </section>
       <SiteOverview />
     </div>
   );

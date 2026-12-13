@@ -6,6 +6,9 @@ func TestProviderQualifiedProtocol(t *testing.T) {
 	for model, want := range map[string]string{
 		"anthropic/claude-fable-5":             "messages",
 		"openai/gpt-6.1-sol":                   "responses",
+		"codex-mini-latest":                    "responses",
+		"openai/codex-auto-review":             "responses",
+		"codex":                                "responses",
 		"moonshotai/kimi-k3":                   "chat",
 		"Pro/moonshotai/Kimi-K2.5":             "chat",
 		"moonshot-v1-128k":                     "chat",

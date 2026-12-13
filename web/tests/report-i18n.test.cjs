@@ -213,6 +213,19 @@ test("backend static and template report strings translate across all non-zh loc
     "numeric-1 与 numeric-3 由 3 个相同切片块旋转覆盖 92.0%（唯一集 Jaccard=1.000），属于静态样本数组切块旋转重排回放。",
     "检出 隐藏流式拦截、输出通道标签泄漏",
     "原始签名可续轮，篡改签名返回 HTTP 502（未按规范 400 拒签）。",
+    "核心协议校验 3/3 全部通过（Codex OAuth / 官方网关适配）（service_tier=default），符合 OpenAI Responses 官方协议特征。",
+    "核心协议校验 3/3 全部通过（OpenAI 1P API 直连），符合 OpenAI Responses 官方协议特征。",
+    "检测到非法结构请求返回 HTTP 200 软着陆/静默放行，核心协议校验通过 1/3，判定为非官方渠道。",
+    "SSE 协议完整（response.completed，id=resp_01，in=5071，out=40，items=msg_，seq=5，含 Codex 默认指令，x-codex-turn-state）",
+    "HTTP 400 严格拒绝非法 input content part (type=invalid_part_probe)（invalid_request_error）",
+    "SSE 流式错误事件严格拒绝非法协议枚举 (text.format.type / include)（invalid_value）",
+    "非法 input content part (type=invalid_part_probe)返回 HTTP 200 静默放行，未校验协议结构",
+    "HTTP 400 原样透传并拒收越界采样参数（1P API 直连特征：temperature out of range）",
+    "越界采样参数（temperature=99, top_p=5）已被网关剥离并返回 HTTP 200（常见于 Codex OAuth / 推理模型适配，参考项不扣分）",
+    "越界采样参数（temperature=99, top_p=5）已被网关剥离并返回 HTTP 200（常见于 Codex OAuth / 推理模型适配，已按新口径转为参考项不扣分）",
+    "非法 reasoning.effort 经网关归一化并返回 HTTP 200（常见于 Codex OAuth / 跨模型网关适配，已按新口径转为参考项不扣分）",
+    "返回原生 reasoning 推理块（rs_，未回显 encrypted_content）",
+    "未返回 reasoning.encrypted_content、reasoning 块且 reasoning_tokens=0（佐证项，不影响主判定）",
   ];
   for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
     const tr = (src, vars) => translate(lang, src, vars);

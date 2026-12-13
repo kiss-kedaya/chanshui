@@ -748,7 +748,7 @@ test("GPT official card, channel chips, buying decision strip, and quick cert ac
   assert.match(html, /<i>GPT 官方协议<\/i><b>原厂官方<\/b>/);
   assert.match(html, /<i>服务档位<\/i><b>priority<\/b>/);
   assert.match(html, /<h3>GPT 官方协议<\/h3>/);
-  assert.match(html, /原厂官方 API/);
+  assert.match(html, /OpenAI 官方通道/);
   assert.match(html, /3 \/ 3/);
   assert.match(html, /class="sh-quick-actions"/);
   assert.match(html, /导出鉴定证书/);

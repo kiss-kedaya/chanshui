@@ -833,4 +833,51 @@ test("gpt_official chips, verdict findings, and errored tracking", () => {
   );
   assert.equal(erroredGPT.failed, 1);
   assert.equal(erroredGPT.level, "unknown");
+
+  // New v0.1.111 official_codex with structural checks + soft param_passthrough
+  const codexVerdict = clean({
+    gpt_official: {
+      model: "gpt-5.4",
+      status: "official",
+      channel_mode: "official_codex",
+      service_tier: "default",
+      softland_detected: false,
+      hard_passed: 3,
+      hard_total: 3,
+      checks: [
+        { name: "responses_wire", title: "Responses 原生协议", pass: true },
+        { name: "input_strictness", title: "输入结构校验", pass: true },
+        { name: "protocol_strictness", title: "协议枚举校验", pass: true },
+        { name: "param_passthrough", title: "采样参数透传", pass: false, soft: true },
+      ],
+    },
+  });
+  const codexChips = gptChips(codexVerdict);
+  assert.equal(chip(codexChips, "mode").value, "Codex OAuth / 官方网关");
+  assert.equal(chip(codexChips, "mode").state, "ok");
+  assert.equal(chip(codexChips, "strictness").value, "严格");
+  assert.equal(chip(codexChips, "strictness").state, "ok");
+
+  // Reconciled legacy Codex report: soft param_strictness & reasoning_effort render info, not red fail
+  const legacyCodex = clean({
+    gpt_official: {
+      model: "gpt-5.4",
+      status: "official",
+      channel_mode: "official_codex",
+      softland_detected: false,
+      hard_passed: 1,
+      hard_total: 1,
+      legacy_total_score: 90,
+      checks: [
+        { name: "responses_wire", title: "Responses 原生协议", pass: true },
+        { name: "param_strictness", title: "参数边界校验", pass: false, soft: true },
+        { name: "reasoning_effort", title: "推理参数支持", pass: false, soft: true },
+      ],
+    },
+  });
+  const legacyChips = gptChips(legacyCodex);
+  assert.equal(chip(legacyChips, "bounds").value, "网关适配");
+  assert.equal(chip(legacyChips, "bounds").state, "info");
+  assert.equal(chip(legacyChips, "effort").value, "网关适配");
+  assert.equal(chip(legacyChips, "effort").state, "info");
 });

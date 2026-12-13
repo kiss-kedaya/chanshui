@@ -159,7 +159,7 @@ export default function AuditHero({
                 </div>
                 <ul className="hero-tl-bullets">
                   {localizeReleaseItems(rel, lang).map((line, i) => (
-                    <li key={i}>{line}</li>
+                    <li key={i} title={line}>{line}</li>
                   ))}
                 </ul>
               </li>

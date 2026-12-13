@@ -341,10 +341,12 @@ export interface GPTOfficialCheck {
 export interface GPTOfficialVerdict {
   model?: string;
   status: "official" | "suspicious" | "unofficial" | "unknown" | string;
+  channel_mode?: "official_api" | "official_codex" | "unknown" | string;
   service_tier?: string;
   softland_detected?: boolean;
   hard_passed: number;
   hard_total: number;
+  legacy_total_score?: number;
   checks?: GPTOfficialCheck[];
   summary?: string;
   reason?: string;

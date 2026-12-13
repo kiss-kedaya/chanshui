@@ -309,11 +309,13 @@ func TestGPTOfficialChannelScoring(t *testing.T) {
 		Web:         map[string]any{"status": "pass", "pass": true, "protocol": "responses"},
 		GPTOfficial: map[string]any{
 			"status":       "official",
+			"channel_mode": "official_codex",
 			"service_tier": "default",
 			"checks": []any{
 				map[string]any{"name": "responses_wire", "pass": true},
-				map[string]any{"name": "param_strictness", "pass": true},
-				map[string]any{"name": "reasoning_effort", "pass": true},
+				map[string]any{"name": "input_strictness", "pass": true},
+				map[string]any{"name": "protocol_strictness", "pass": true},
+				map[string]any{"name": "param_passthrough", "pass": false, "soft": true},
 				map[string]any{"name": "service_tier", "pass": false, "soft": true},
 				map[string]any{"name": "encrypted_reasoning", "pass": false, "soft": true},
 			},
@@ -328,13 +330,31 @@ func TestGPTOfficialChannelScoring(t *testing.T) {
 		t.Fatalf("unexpected gpt_official part: %+v", part)
 	}
 
+	suspicious := base
+	suspicious.GPTOfficial = map[string]any{
+		"status":            "suspicious",
+		"softland_detected": false,
+		"checks": []any{
+			map[string]any{"name": "responses_wire", "pass": true},
+			map[string]any{"name": "input_strictness", "pass": true},
+			map[string]any{"name": "protocol_strictness", "pass": false},
+			map[string]any{"name": "param_passthrough", "pass": false, "soft": true},
+		},
+	}
+	partial := buildTotal(suspicious, "gpt-6.1-sol")
+	pSus, ok := findPart(partial.Parts, "gpt_official")
+	if !ok || pSus.Points != 2 || pSus.MaxPoints != 3 || pSus.Contribution <= 0 || pSus.Contribution >= pSus.Coefficient {
+		t.Fatalf("suspicious 2/3 without softland should score proportionally, got: %+v", pSus)
+	}
+
 	softland := base
 	softland.GPTOfficial = map[string]any{
 		"status":            "unofficial",
 		"softland_detected": true,
 		"checks": []any{
 			map[string]any{"name": "responses_wire", "pass": true},
-			map[string]any{"name": "param_strictness", "pass": false},
+			map[string]any{"name": "input_strictness", "pass": false},
+			map[string]any{"name": "protocol_strictness", "pass": false},
 		},
 	}
 	penalized := buildTotal(softland, "gpt-6.1-sol")

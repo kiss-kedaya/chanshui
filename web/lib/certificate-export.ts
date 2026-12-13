@@ -3,6 +3,7 @@
 // Canvas rendering executes in browsers at 2x HiDPI with crisp vector seals and ISO-18004 QR codes.
 
 import type { DetectVerdict } from "@/lib/api";
+import { translateError } from "@/lib/error-i18n";
 import { drawQRToCanvas } from "@/lib/qr";
 import {
   channelChips,
@@ -30,10 +31,12 @@ export interface GPTOfficialCheck {
 export interface GPTOfficialVerdict {
   model?: string;
   status: "official" | "suspicious" | "unofficial" | "unknown" | string;
+  channel_mode?: "official_api" | "official_codex" | "unknown" | string;
   service_tier?: string;
   softland_detected?: boolean;
   hard_passed: number;
   hard_total: number;
+  legacy_total_score?: number;
   checks?: GPTOfficialCheck[];
   summary?: string;
   reason?: string;
@@ -666,8 +669,15 @@ export function extractCertificateSections(input: CertificateInput): Certificate
         headline = tr("疑似改写 · {r}", { r: hardLabel });
       }
       const bits: string[] = [];
+      const modeLabel =
+        g.channel_mode === "official_codex"
+          ? tr("Codex OAuth / 官方网关")
+          : g.channel_mode === "official_api"
+            ? tr("OpenAI 1P 直连")
+            : "";
+      if (modeLabel) bits.push(modeLabel);
       if (g.service_tier) bits.push(`service_tier=${g.service_tier}`);
-      if (g.summary || g.reason) bits.push(g.summary || g.reason || "");
+      if (g.summary || g.reason) bits.push(translateError(g.summary || g.reason || "", tr));
       else if (g.checks && g.checks.length > 0) {
         const passed = g.checks.filter((c) => !c.skipped && c.pass).length;
         const answered = g.checks.filter((c) => !c.skipped).length;

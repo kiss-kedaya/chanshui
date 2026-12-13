@@ -63,6 +63,14 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.111", Title: "掺水？ v0.1.111", PublishedAt: "2026-12-13T11:00:00Z", Date: "2026-12-13",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.111",
+		Items: []string{
+			"GPT 官方协议对齐 OpenAI OpenAPI 与 openai/codex 规范：区分 1P API 直连与 Codex OAuth 官方网关（新增输入结构/协议枚举硬校验与 7 档 service_tier），并全量按新口径平反历史 GPT 报告（兼容旧证书二维码验真）",
+			"首页首屏减噪与交互精修：修复 API Key 记住密钥三行错位为单行对齐、精简 3 档分段预设与统一自定义工具条、零信任本机运行移至首屏下方并补全英文更新日志",
+		},
+	},
+	{
 		Tag: "v0.1.110", Title: "掺水？ v0.1.110", PublishedAt: "2026-12-12T17:50:00Z", Date: "2026-12-13",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.110",
 		Items: []string{

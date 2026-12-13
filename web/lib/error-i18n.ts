@@ -629,11 +629,35 @@ export function translateError(text: string, tr: Translator): string {
   }
 
   // GPT Official protocol summaries & check details
+  const gptSoftlandStructSum = trimmed.match(/^检测到非法结构请求返回 HTTP 200 软着陆\/静默放行，核心协议校验通过 (\d+)\/(\d+)，判定为非官方渠道。$/);
+  if (gptSoftlandStructSum) {
+    return tr("检测到非法结构请求返回 HTTP 200 软着陆/静默放行，核心协议校验通过 {a}/{b}，判定为非官方渠道。", {
+      a: gptSoftlandStructSum[1],
+      b: gptSoftlandStructSum[2],
+    });
+  }
   const gptSoftlandSum = trimmed.match(/^检测到非法参数返回 HTTP 200 软着陆\/静默忽略，核心协议校验通过 (\d+)\/(\d+)，判定为非官方渠道。$/);
   if (gptSoftlandSum) {
     return tr("检测到非法参数返回 HTTP 200 软着陆/静默忽略，核心协议校验通过 {a}/{b}，判定为非官方渠道。", {
       a: gptSoftlandSum[1],
       b: gptSoftlandSum[2],
+    });
+  }
+  const gptPassModeTierSum = trimmed.match(/^核心协议校验 (\d+)\/(\d+) 全部通过（(Codex OAuth \/ 官方网关适配|OpenAI 1P API 直连)）（service_tier=([^）]+)），符合 OpenAI Responses 官方协议特征。$/);
+  if (gptPassModeTierSum) {
+    return tr("核心协议校验 {a}/{b} 全部通过（{mode}）（service_tier={tier}），符合 OpenAI Responses 官方协议特征。", {
+      a: gptPassModeTierSum[1],
+      b: gptPassModeTierSum[2],
+      mode: tr(gptPassModeTierSum[3]),
+      tier: gptPassModeTierSum[4],
+    });
+  }
+  const gptPassModeSum = trimmed.match(/^核心协议校验 (\d+)\/(\d+) 全部通过（(Codex OAuth \/ 官方网关适配|OpenAI 1P API 直连)），符合 OpenAI Responses 官方协议特征。$/);
+  if (gptPassModeSum) {
+    return tr("核心协议校验 {a}/{b} 全部通过（{mode}），符合 OpenAI Responses 官方协议特征。", {
+      a: gptPassModeSum[1],
+      b: gptPassModeSum[2],
+      mode: tr(gptPassModeSum[3]),
     });
   }
   const gptPassTierSum = trimmed.match(/^核心协议校验 (\d+)\/(\d+) 全部通过（service_tier=([^）]+)），符合 OpenAI Responses 官方协议特征。$/);
@@ -679,6 +703,14 @@ export function translateError(text: string, tr: Translator): string {
       outTok: gptWireOk[4],
     });
   }
+  const gptWireFlex = trimmed.match(/^SSE 协议完整（([\s\S]+)）$/);
+  if (gptWireFlex) {
+    const detail = gptWireFlex[1]
+      .split("，")
+      .map((seg) => (seg === "含 Codex 默认指令" || seg === "seq非单调" ? tr(seg) : seg))
+      .join(", ");
+    return tr("SSE 协议完整（{detail}）", { detail });
+  }
   const gptRejectParam = trimmed.match(/^HTTP (\d+) 严格拒绝越界参数（([\s\S]+)）$/);
   if (gptRejectParam) {
     return tr("HTTP {status} 严格拒绝越界参数（{detail}）", {
@@ -691,6 +723,103 @@ export function translateError(text: string, tr: Translator): string {
     return gptRejectEffort[2]
       ? tr("HTTP {status} 严格拒绝非法 reasoning.effort（{detail}）", { status: gptRejectEffort[1], detail: gptRejectEffort[2] })
       : tr("HTTP {status} 严格拒绝非法 reasoning.effort=ultra_invalid_tier", { status: gptRejectEffort[1] });
+  }
+  const gptStructRejectDetail = trimmed.match(/^HTTP (\d+) 严格拒绝(.+?)（([\s\S]+)）$/);
+  if (gptStructRejectDetail) {
+    return tr("HTTP {status} 严格拒绝{probe}（{detail}）", {
+      status: gptStructRejectDetail[1],
+      probe: tr(gptStructRejectDetail[2]),
+      detail: gptStructRejectDetail[3],
+    });
+  }
+  const gptStructRejectBare = trimmed.match(/^HTTP (\d+) 严格拒绝(.+)$/);
+  if (gptStructRejectBare) {
+    return tr("HTTP {status} 严格拒绝{probe}", {
+      status: gptStructRejectBare[1],
+      probe: tr(gptStructRejectBare[2]),
+    });
+  }
+  const gptSSEStructReject = trimmed.match(/^SSE 流式错误事件严格拒绝(.+?)（([\s\S]+)）$/);
+  if (gptSSEStructReject) {
+    return tr("SSE 流式错误事件严格拒绝{probe}（{detail}）", {
+      probe: tr(gptSSEStructReject[1]),
+      detail: gptSSEStructReject[2],
+    });
+  }
+  const gptStructBadreq = trimmed.match(/^(.+)返回 HTTP 200 软着陆伪装标记（badreq）$/);
+  if (gptStructBadreq) {
+    return tr("{probe}返回 HTTP 200 软着陆伪装标记（badreq）", {
+      probe: tr(gptStructBadreq[1]),
+    });
+  }
+  const gptStructSilent200 = trimmed.match(/^(.+)返回 HTTP 200 静默放行，未校验协议结构$/);
+  if (gptStructSilent200) {
+    return tr("{probe}返回 HTTP 200 静默放行，未校验协议结构", {
+      probe: tr(gptStructSilent200[1]),
+    });
+  }
+  const gptStructOtherStatus = trimmed.match(/^(.+)返回异常状态 HTTP (\d+)：([\s\S]+)$/);
+  if (gptStructOtherStatus) {
+    return tr("{probe}返回异常状态 HTTP {status}：{detail}", {
+      probe: tr(gptStructOtherStatus[1]),
+      status: gptStructOtherStatus[2],
+      detail: gptStructOtherStatus[3],
+    });
+  }
+  const gptPassthrough1PDetail = trimmed.match(/^HTTP (\d+) 原样透传并拒收越界采样参数（1P API 直连特征：([\s\S]+)）$/);
+  if (gptPassthrough1PDetail) {
+    return tr("HTTP {status} 原样透传并拒收越界采样参数（1P API 直连特征：{detail}）", {
+      status: gptPassthrough1PDetail[1],
+      detail: gptPassthrough1PDetail[2],
+    });
+  }
+  const gptPassthrough1P = trimmed.match(/^HTTP (\d+) 原样透传并拒收越界采样参数（1P API 直连特征）$/);
+  if (gptPassthrough1P) {
+    return tr("HTTP {status} 原样透传并拒收越界采样参数（1P API 直连特征）", {
+      status: gptPassthrough1P[1],
+    });
+  }
+  const gptSSEPassthrough1P = trimmed.match(/^SSE 错误事件拒收越界采样参数（1P API 直连特征：([\s\S]+)）$/);
+  if (gptSSEPassthrough1P) {
+    return tr("SSE 错误事件拒收越界采样参数（1P API 直连特征：{detail}）", {
+      detail: gptSSEPassthrough1P[1],
+    });
+  }
+  const gptStrictUnavailable = trimmed.match(/^HTTP (\d+)，上游不可用、鉴权受限或不支持端点，标不定$/);
+  if (gptStrictUnavailable) {
+    return tr("HTTP {status}，上游不可用、鉴权受限或不支持端点，标不定", { status: gptStrictUnavailable[1] });
+  }
+  const gptParamSkipStatus = trimmed.match(/^HTTP (\d+)，上游不可用或受限，跳过采样参数透传检查$/);
+  if (gptParamSkipStatus) {
+    return tr("HTTP {status}，上游不可用或受限，跳过采样参数透传检查", { status: gptParamSkipStatus[1] });
+  }
+  const gptParamOtherSkip = trimmed.match(/^采样参数探针返回异常状态 HTTP (\d+)，跳过$/);
+  if (gptParamOtherSkip) {
+    return tr("采样参数探针返回异常状态 HTTP {status}，跳过", { status: gptParamOtherSkip[1] });
+  }
+  const gptSSEAbortStrict = trimmed.match(/^SSE 流解析中断（([\s\S]+)），标不定$/);
+  if (gptSSEAbortStrict) {
+    return tr("SSE 流解析中断（{detail}），标不定", { detail: gptSSEAbortStrict[1] });
+  }
+  const gptSSEAbortParam = trimmed.match(/^SSE 流解析中断（([\s\S]+)），跳过采样参数透传检查$/);
+  if (gptSSEAbortParam) {
+    return tr("SSE 流解析中断（{detail}），跳过采样参数透传检查", { detail: gptSSEAbortParam[1] });
+  }
+  const gptSSEAbortEnc = trimmed.match(/^SSE 流解析中断（([\s\S]+)），跳过加密推理块检查$/);
+  if (gptSSEAbortEnc) {
+    return tr("SSE 流解析中断（{detail}），跳过加密推理块检查", { detail: gptSSEAbortEnc[1] });
+  }
+  const gptSSEFluctParam = trimmed.match(/^SSE 流式上游波动\/限流（([\s\S]+)），跳过采样参数透传检查$/);
+  if (gptSSEFluctParam) {
+    return tr("SSE 流式上游波动/限流（{detail}），跳过采样参数透传检查", { detail: gptSSEFluctParam[1] });
+  }
+  const gptSSEFluctEnc = trimmed.match(/^SSE 流式上游波动\/限流（([\s\S]+)），跳过加密推理块检查$/);
+  if (gptSSEFluctEnc) {
+    return tr("SSE 流式上游波动/限流（{detail}），跳过加密推理块检查", { detail: gptSSEFluctEnc[1] });
+  }
+  const gptTimeoutParam = trimmed.match(/^请求超时或网络波动（([\s\S]+)），跳过采样参数透传检查$/);
+  if (gptTimeoutParam) {
+    return tr("请求超时或网络波动（{detail}），跳过采样参数透传检查", { detail: gptTimeoutParam[1] });
   }
   const gptEncWithTok = trimmed.match(/^返回 reasoning\.encrypted_content（(\d+) 字符，reasoning_tokens=(\d+)）$/);
   if (gptEncWithTok) {

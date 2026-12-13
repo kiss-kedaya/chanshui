@@ -247,6 +247,7 @@ func New(store *history.Store, opts Options) (*Server, error) {
 			return nil, e
 		}
 	}
+	s.reconcileLegacyGPTReports()
 	s.cleanup()
 	s.startWorkers()
 	if opts.AutoSync {
@@ -809,6 +810,9 @@ func (s *Server) visitorMatches(r *http.Request, reportID string) bool {
 }
 
 func (s *Server) reportPayload(id int64, reportID, model, createdAt, status string, expiresAt int64, probes, verdict json.RawMessage) map[string]any {
+	if reconciled, _, changed := reconcileGPTVerdictJSON(model, verdict); changed {
+		verdict = reconciled
+	}
 	payload := map[string]any{
 		"id": id, "report_id": reportID, "job_id": reportID,
 		"model":      model,

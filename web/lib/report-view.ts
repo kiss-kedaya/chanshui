@@ -824,6 +824,9 @@ export function gptChannelChips(v: DetectVerdict): Chip[] {
   else if (gpo.status === "suspicious") push("origin", "GPT 官方协议", "疑似异常", "warn");
   else push("origin", "GPT 官方协议", "不定", "unsure");
 
+  if (gpo.channel_mode === "official_codex") push("mode", "通道模式", "Codex OAuth / 官方网关", "ok");
+  else if (gpo.channel_mode === "official_api") push("mode", "通道模式", "OpenAI 1P 直连", "ok");
+
   if (gpo.service_tier) {
     push("tier", "服务档位", gpo.service_tier, "info");
   }
@@ -834,16 +837,28 @@ export function gptChannelChips(v: DetectVerdict): Chip[] {
     else push("wire", "Responses 原生", wire.pass ? "通过" : "异常", wire.pass ? "ok" : "no");
   }
 
+  const inp = checks.get("input_strictness");
+  const pro = checks.get("protocol_strictness");
+  if (inp || pro) {
+    const pair = [inp, pro].filter((c): c is NonNullable<typeof c> => Boolean(c));
+    if (pair.every((c) => c.skipped)) push("strictness", "结构校验", "不定", "unsure");
+    else if (gpo.softland_detected) push("strictness", "结构校验", "200 软着陆", "no");
+    else if (pair.every((c) => c.skipped || c.pass)) push("strictness", "结构校验", "严格", "ok");
+    else push("strictness", "结构校验", "异常", "no");
+  }
+
   const ps = checks.get("param_strictness");
   if (ps) {
     if (ps.skipped) push("bounds", "参数边界", "不定", "unsure");
     else if (gpo.softland_detected) push("bounds", "参数边界", "200 软着陆", "no");
+    else if (ps.soft) push("bounds", "参数边界", ps.pass ? "严格" : "网关适配", ps.pass ? "ok" : "info");
     else push("bounds", "参数边界", ps.pass ? "严格" : "异常", ps.pass ? "ok" : "no");
   }
 
   const effort = checks.get("reasoning_effort");
   if (effort) {
     if (effort.skipped) push("effort", "推理参数", "不定", "unsure");
+    else if (effort.soft) push("effort", "推理参数", effort.pass ? "支持" : "网关适配", effort.pass ? "ok" : "info");
     else push("effort", "推理参数", effort.pass ? "支持" : "异常", effort.pass ? "ok" : "no");
   }
 

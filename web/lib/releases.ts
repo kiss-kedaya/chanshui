@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.111",
+    title: "掺水？ v0.1.111",
+    published_at: "2026-12-13T11:00:00Z",
+    date: "2026-12-13",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.111",
+    items: [
+      "GPT 官方协议对齐 OpenAI OpenAPI 与 openai/codex 规范：区分 1P API 直连与 Codex OAuth 官方网关（新增输入结构/协议枚举硬校验与 7 档 service_tier），并全量按新口径平反历史 GPT 报告（兼容旧证书二维码验真）",
+      "首页首屏减噪与交互精修：修复 API Key 记住密钥三行错位为单行对齐、精简 3 档分段预设与统一自定义工具条、零信任本机运行移至首屏下方并补全英文更新日志",
+    ],
+  },
+  {
     tag: "v0.1.110",
     title: "掺水？ v0.1.110",
     published_at: "2026-12-12T17:50:00Z",
@@ -198,6 +209,18 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.111": [
+    "Aligned GPT Official Protocol audit with OpenAI OpenAPI & openai/codex specs: distinguishes 1P API direct vs. Codex OAuth gateways (structural input/protocol enum checks + 7 service_tier values) and retroactively reconciles historical GPT reports with dual-signature QR compatibility",
+    "Home first-fold decluttering & UI polish: fixed 3-line API Key remember-checkbox layout into a single horizontal bar, refined compact 3-column segmented presets & unified custom options strip, relocated local-run Docker box below the fold & localized release notes",
+  ],
+  "v0.1.110": [
+    "Official PNG audit certificate & QR verification: full capability summary with official stamp and HMAC-SHA256 signed QR (30-day retention, SVG verify badge, forum Markdown & side-by-side PK)",
+    "Added GPT official protocol fidelity suite & anti-bypass hardening: fixed 22 orphan fingerprints, removed behavioral fallback inflation & IQ self-grading, added rate limits, 15m hard timeout, 3 presets & mobile first-fold form",
+  ],
+  "v0.1.109": [
+    "Fixed Anthropic 1P compatibility false positives & Q6/Q8 regex parsing: added unsupported-feature detection, same-protocol effort/thinking retry & exact k1+k2=N extraction",
+    "Split scoring into Channel Authenticity + Model Capability tracks: main score measures channel integrity only, while reasoning & 20-bar K-line vision display separately without penalizing older official keys",
+  ],
   "v0.1.108": [
     "Fixed GPT cache-threshold injection probe: switched to stream:true to avoid non-stream 429 blocks, widened warm-read delay to 1200ms & added confirmation retry above 1,024 tokens",
   ],

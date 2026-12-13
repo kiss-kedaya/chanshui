@@ -386,7 +386,7 @@ function CardTitle({ title, label, text }: { title: string; label?: string; text
   return (
     <div className="rc-title">
       <h3>{tr(title)}</h3>
-      {text ? <Hint label={label || title} text={text} /> : null}
+      {text ? <Hint label={tr(label || title)} text={text} /> : null}
     </div>
   );
 }
@@ -962,7 +962,7 @@ export default function ResultCards({
                     </tr>
                   </thead>
                   <tbody>
-                    {a.points.map((p, index) => {
+                    {(a.points ?? []).map((p, index) => {
                       const cacheHit = (p.write ?? 0) > 0 ? p.write! : (p.read ?? 0) > 0 ? p.read! : 0;
                       const hitTip =
                         (p.write ?? 0) > 0
@@ -1483,12 +1483,18 @@ export default function ResultCards({
             (() => {
               const statusMeta =
                 gpo.status === "official"
-                  ? { label: "原厂官方 API", cls: "good" }
+                  ? { label: "OpenAI 官方通道", cls: "good" }
                   : gpo.status === "unofficial"
                     ? { label: "非官方渠道", cls: "bad" }
                     : gpo.status === "suspicious"
                       ? { label: "疑似非官方", cls: "warn" }
                       : { label: "证据不足", cls: "muted" };
+              const modeLabel =
+                gpo.channel_mode === "official_codex"
+                  ? tr("Codex OAuth / 官方网关")
+                  : gpo.channel_mode === "official_api"
+                    ? tr("OpenAI 1P 直连")
+                    : "";
               const summaryText = gpo.summary || gpo.reason || "";
               return (
                 <>
@@ -1503,11 +1509,18 @@ export default function ResultCards({
                       </>
                     )}
                   </div>
-                  {gpo.service_tier && (
+                  {(modeLabel || gpo.service_tier) && (
                     <div className="mini-stats">
-                      <span>
-                        {tr("服务档位")} <b>{gpo.service_tier}</b>
-                      </span>
+                      {modeLabel && (
+                        <span>
+                          {tr("通道模式")} <b>{modeLabel}</b>
+                        </span>
+                      )}
+                      {gpo.service_tier && (
+                        <span>
+                          {tr("服务档位")} <b>{gpo.service_tier}</b>
+                        </span>
+                      )}
                     </div>
                   )}
                   <div className="check-list">

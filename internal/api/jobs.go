@@ -214,7 +214,11 @@ func (s *Server) authorize(r *http.Request, t *Task) bool {
 }
 func (s *Server) fromRecord(r *history.Record) *Task {
 	t := &Task{ID: r.ReportID, ReportID: r.ReportID, HistoryID: r.ID, Source: r.Source, CreatedAt: r.CreatedAt, BaseURL: r.BaseURL, Model: r.Model, Status: r.Status, ExpiresAt: r.ExpiresAt}
-	json.Unmarshal(r.Verdict, &t.Verdict)
+	verdictRaw := r.Verdict
+	if reconciled, _, changed := reconcileGPTVerdictJSON(r.Model, verdictRaw); changed {
+		verdictRaw = reconciled
+	}
+	json.Unmarshal(verdictRaw, &t.Verdict)
 	if fp, ok := t.Verdict.Fingerprint.(map[string]any); ok {
 		if ref, ok := fp["reference"].(map[string]any); ok {
 			delete(ref, "source")
@@ -228,7 +232,7 @@ func (s *Server) fromRecord(r *history.Record) *Task {
 			PerQuestion []QuestionResult `json:"per_question"`
 		}
 	}
-	json.Unmarshal(r.Verdict, &data)
+	json.Unmarshal(verdictRaw, &data)
 	for _, q := range data.IQ.PerQuestion {
 		t.answers[q.ID] = q
 	}

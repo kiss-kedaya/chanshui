@@ -17,28 +17,101 @@ import (
 
 func sseResponseCompleted(id, object, tier string, inTok, outTok, cachedTok, reasoningTok int, encryptedContent string) string {
 	var b strings.Builder
+	seq := 0
 	b.WriteString("event: response.created\n")
-	b.WriteString(fmt.Sprintf(`data: {"type":"response.created","response":{"id":%q,"object":%q,"status":"in_progress","service_tier":%q}}`, id, object, tier))
+	b.WriteString(fmt.Sprintf(`data: {"type":"response.created","sequence_number":%d,"response":{"id":%q,"object":%q,"status":"in_progress","service_tier":%q}}`, seq, id, object, tier))
 	b.WriteString("\n\n")
+	seq++
+	b.WriteString("event: response.in_progress\n")
+	b.WriteString(fmt.Sprintf(`data: {"type":"response.in_progress","sequence_number":%d,"response":{"id":%q,"object":%q,"status":"in_progress","service_tier":%q}}`, seq, id, object, tier))
+	b.WriteString("\n\n")
+	seq++
 	if encryptedContent != "" {
-		b.WriteString("event: response.output_item.done\n")
-		b.WriteString(fmt.Sprintf(`data: {"type":"response.output_item.done","item":{"id":"rs_01","type":"reasoning","encrypted_content":%q}}`, encryptedContent))
+		b.WriteString("event: response.output_item.added\n")
+		b.WriteString(fmt.Sprintf(`data: {"type":"response.output_item.added","sequence_number":%d,"item":{"id":"rs_01","type":"reasoning"}}`, seq))
 		b.WriteString("\n\n")
+		seq++
+		b.WriteString("event: response.output_item.done\n")
+		b.WriteString(fmt.Sprintf(`data: {"type":"response.output_item.done","sequence_number":%d,"item":{"id":"rs_01","type":"reasoning","encrypted_content":%q}}`, seq, encryptedContent))
+		b.WriteString("\n\n")
+		seq++
 	}
-	b.WriteString("event: response.output_text.delta\n")
-	b.WriteString(`data: {"type":"response.output_text.delta","delta":"OK"}`)
+	b.WriteString("event: response.output_item.added\n")
+	b.WriteString(fmt.Sprintf(`data: {"type":"response.output_item.added","sequence_number":%d,"item":{"id":"msg_01","type":"message","content":[]}}`, seq))
 	b.WriteString("\n\n")
+	seq++
+	b.WriteString("event: response.output_text.delta\n")
+	b.WriteString(fmt.Sprintf(`data: {"type":"response.output_text.delta","sequence_number":%d,"delta":"OK"}`, seq))
+	b.WriteString("\n\n")
+	seq++
+	b.WriteString("event: response.output_item.done\n")
+	b.WriteString(fmt.Sprintf(`data: {"type":"response.output_item.done","sequence_number":%d,"item":{"id":"msg_01","type":"message","content":[{"type":"output_text","text":"OK"}]}}`, seq))
+	b.WriteString("\n\n")
+	seq++
 	outputJSON := `[{"id":"msg_01","type":"message","content":[{"type":"output_text","text":"OK"}]}]`
 	if encryptedContent != "" {
 		outputJSON = fmt.Sprintf(`[{"id":"rs_01","type":"reasoning","encrypted_content":%q},{"id":"msg_01","type":"message","content":[{"type":"output_text","text":"OK"}]}]`, encryptedContent)
 	}
 	b.WriteString("event: response.completed\n")
 	b.WriteString(fmt.Sprintf(
-		`data: {"type":"response.completed","response":{"id":%q,"object":%q,"status":"completed","service_tier":%q,"output":%s,"usage":{"input_tokens":%d,"input_tokens_details":{"cached_tokens":%d},"output_tokens":%d,"output_tokens_details":{"reasoning_tokens":%d}}}}`,
-		id, object, tier, outputJSON, inTok, cachedTok, outTok, reasoningTok,
+		`data: {"type":"response.completed","sequence_number":%d,"response":{"id":%q,"object":%q,"status":"completed","service_tier":%q,"output":%s,"usage":{"input_tokens":%d,"input_tokens_details":{"cached_tokens":%d},"output_tokens":%d,"output_tokens_details":{"reasoning_tokens":%d}}}}`,
+		seq, id, object, tier, outputJSON, inTok, cachedTok, outTok, reasoningTok,
 	))
 	b.WriteString("\n\n")
 	return b.String()
+}
+
+func isInvalidInputPartReq(body map[string]any) bool {
+	items, ok := body["input"].([]any)
+	if !ok {
+		return false
+	}
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		parts, ok := m["content"].([]any)
+		if !ok {
+			continue
+		}
+		for _, p := range parts {
+			pm, ok := p.(map[string]any)
+			if ok && pm["type"] == "invalid_part_probe" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isInvalidProtocolEnumReq(body map[string]any) bool {
+	if inc, ok := body["include"].([]any); ok {
+		for _, item := range inc {
+			if item == "invalid_include_probe" {
+				return true
+			}
+		}
+	}
+	if txt, ok := body["text"].(map[string]any); ok {
+		if f, ok := txt["format"].(map[string]any); ok && f["type"] == "invalid_format_probe" {
+			return true
+		}
+	}
+	return false
+}
+
+func isEncryptedReasoningReq(body map[string]any) bool {
+	inc, ok := body["include"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range inc {
+		if item == "reasoning.encrypted_content" {
+			return true
+		}
+	}
+	return false
 }
 
 func findCheck(t *testing.T, checks []Check, name string) Check {
@@ -52,7 +125,7 @@ func findCheck(t *testing.T, checks []Check, name string) Check {
 	return Check{}
 }
 
-func TestRunOfficial1PReasoningPassAndUsage(t *testing.T) {
+func TestRunOfficial1PDirectReasoningPassAndUsage(t *testing.T) {
 	var reqCount atomic.Int32
 	var active atomic.Int32
 	var maxActive atomic.Int32
@@ -64,6 +137,9 @@ func TestRunOfficial1PReasoningPassAndUsage(t *testing.T) {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return
+		}
+		if got := r.Header.Get("Accept"); got != "text/event-stream" {
+			t.Errorf("Accept = %q, want text/event-stream", got)
 		}
 		reqCount.Add(1)
 		cur := active.Add(1)
@@ -82,40 +158,63 @@ func TestRunOfficial1PReasoningPassAndUsage(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		// Verify Codex + 1P compatible payload shape on every probe.
+		if _, isArr := body["input"].([]any); !isArr {
+			t.Errorf("expected input array, got %T (%v)", body["input"], body["input"])
+		}
+		if store, ok := body["store"].(bool); !ok || store {
+			t.Errorf("expected store=false, got %v", body["store"])
+		}
+		if _, hasMaxOut := body["max_output_tokens"]; hasMaxOut {
+			t.Errorf("unexpected max_output_tokens on probe: %v", body["max_output_tokens"])
+		}
+		if instr, _ := body["instructions"].(string); strings.TrimSpace(instr) == "" {
+			t.Errorf("expected non-empty instructions")
+		}
 		streamVal, _ := body["stream"].(bool)
 		mu.Lock()
 		seenStreams = append(seenStreams, streamVal)
 		mu.Unlock()
 
-		// Check 2: invalid temperature / top_p
-		if temp, ok := body["temperature"].(float64); ok && temp > 2 {
+		w.Header().Set("x-request-id", "req_1p_direct_001")
+		w.Header().Set("openai-processing-ms", "42")
+
+		// Hard 2: input_strictness
+		if isInvalidInputPartReq(body) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Invalid 'temperature': must be between 0 and 2"}}`))
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"invalid_value","param":"input[0].content[0].type","message":"Invalid value: 'invalid_part_probe'."}}`))
 			return
 		}
 
-		// Check 3: invalid reasoning.effort
-		if reasoning, ok := body["reasoning"].(map[string]any); ok {
-			if effort, _ := reasoning["effort"].(string); effort == "ultra_invalid_tier" {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Invalid value: 'ultra_invalid_tier'. Supported values are: 'low', 'medium', 'high'."}}`))
-				return
-			}
+		// Hard 3: protocol_strictness
+		if isInvalidProtocolEnumReq(body) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"invalid_value","param":"text.format.type","message":"Invalid value: 'invalid_format_probe'."}}`))
+			return
 		}
 
-		// Check 5: encrypted_reasoning
-		if include, ok := body["include"].([]any); ok && len(include) > 0 {
-			if store, hasStore := body["store"].(bool); !hasStore || store {
-				t.Errorf("expected store=false on encrypted_reasoning probe, got %v", body["store"])
+		// Soft 1: param_passthrough (1P API strictly rejects temperature=99/top_p=5)
+		if temp, ok := body["temperature"].(float64); ok && temp > 2 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"temperature","message":"Unsupported parameter: 'temperature'"}}`))
+			return
+		}
+
+		// Soft 3: encrypted_reasoning
+		if isEncryptedReasoningReq(body) {
+			rObj, _ := body["reasoning"].(map[string]any)
+			if effort, _ := rObj["effort"].(string); effort != "medium" {
+				t.Errorf("encrypted_reasoning effort = %q, want medium", effort)
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte(sseResponseCompleted("resp_enc_001", "response", "default", 30, 28, 10, 18, "gAAAAABnEncryptedReasoningBlob12345")))
 			return
 		}
 
-		// Check 1: responses_wire
+		// Hard 1: responses_wire
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte(sseResponseCompleted("resp_wire_001", "response", "default", 20, 4, 5, 0, "")))
 	}))
@@ -133,6 +232,9 @@ func TestRunOfficial1PReasoningPassAndUsage(t *testing.T) {
 	if v.Status != "official" {
 		t.Fatalf("Status = %q, want official (summary=%q, checks=%+v)", v.Status, v.Summary, v.Checks)
 	}
+	if v.ChannelMode != "official_api" {
+		t.Fatalf("ChannelMode = %q, want official_api", v.ChannelMode)
+	}
 	if v.HardPassed != 3 || v.HardTotal != 3 {
 		t.Fatalf("Hard = %d/%d, want 3/3", v.HardPassed, v.HardTotal)
 	}
@@ -142,8 +244,8 @@ func TestRunOfficial1PReasoningPassAndUsage(t *testing.T) {
 	if v.ServiceTier != "default" {
 		t.Fatalf("ServiceTier = %q, want default", v.ServiceTier)
 	}
-	if reqCount.Load() != 4 {
-		t.Fatalf("request count = %d, want 4 (Check 4 must reuse Check 1)", reqCount.Load())
+	if reqCount.Load() != 5 {
+		t.Fatalf("request count = %d, want 5 (service_tier reuses wire)", reqCount.Load())
 	}
 	if maxActive.Load() > maxConcurrency {
 		t.Fatalf("max concurrency = %d, want <= %d", maxActive.Load(), maxConcurrency)
@@ -154,131 +256,447 @@ func TestRunOfficial1PReasoningPassAndUsage(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"responses_wire", "param_strictness", "reasoning_effort", "service_tier", "encrypted_reasoning"} {
+	for _, name := range []string{"responses_wire", "input_strictness", "protocol_strictness", "param_passthrough", "service_tier", "encrypted_reasoning"} {
 		chk := findCheck(t, v.Checks, name)
 		if !chk.Pass || chk.Skipped {
 			t.Errorf("check %q = %+v, want pass=true skipped=false", name, chk)
 		}
 	}
-	if !findCheck(t, v.Checks, "service_tier").Soft {
-		t.Errorf("service_tier should be Soft=true")
+	for _, softName := range []string{"param_passthrough", "service_tier", "encrypted_reasoning"} {
+		if !findCheck(t, v.Checks, softName).Soft {
+			t.Errorf("%s should be Soft=true", softName)
+		}
 	}
-	if !findCheck(t, v.Checks, "encrypted_reasoning").Soft {
-		t.Errorf("encrypted_reasoning should be Soft=true")
+	wire := findCheck(t, v.Checks, "responses_wire")
+	if !strings.Contains(wire.Detail, "items=msg_") || !strings.Contains(wire.Detail, "seq=") {
+		t.Errorf("responses_wire detail missing item/seq telemetry: %q", wire.Detail)
 	}
 
-	// Verify UsageTracker accounted for all 4 HTTP calls without double-counting cached tokens.
+	// Verify UsageTracker accounted for all 5 HTTP calls without double-counting cached tokens.
 	// Check 1: in=20 (cached=5 -> billable 15), out=4
-	// Check 5: in=30 (cached=10 -> billable 20), out=28
-	// Checks 2 & 3: HTTP 400 -> 0 tokens, +2 requests
+	// Check 6: in=30 (cached=10 -> billable 20), out=28
+	// Checks 2, 3, 4: HTTP 400 -> 0 tokens, +3 requests
 	snap := usage.Snapshot()
-	if snap.Requests != 4 || snap.InputTokens != 35 || snap.OutputTokens != 32 || snap.CacheReadTokens != 15 {
-		t.Fatalf("usage snapshot = %+v, want req=4 in=35 out=32 cacheRead=15", snap)
+	if snap.Requests != 5 || snap.InputTokens != 35 || snap.OutputTokens != 32 || snap.CacheReadTokens != 15 {
+		t.Fatalf("usage snapshot = %+v, want req=5 in=35 out=32 cacheRead=15", snap)
 	}
 }
 
-func TestRunOfficial1PIncompleteAndSoftChecksDoNotPenalize(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if _, ok := body["temperature"]; ok {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported parameter: temperature"}}`))
-			return
-		}
-		if reasoning, ok := body["reasoning"].(map[string]any); ok {
-			if reasoning["effort"] == "ultra_invalid_tier" {
-				w.WriteHeader(http.StatusUnprocessableEntity)
-				_, _ = w.Write([]byte(`{"error":{"message":"invalid effort"}}`))
+func TestRunOfficialCodexOAuthPass(t *testing.T) {
+	cases := []struct {
+		name           string
+		sendTurnHeader bool
+		wireInTokens   int
+	}{
+		{name: "codex_with_header_and_5071_in", sendTurnHeader: true, wireInTokens: 5071},
+		{name: "codex_without_header_5071_in", sendTurnHeader: false, wireInTokens: 5071},
+		{name: "codex_stripped_sampling_only", sendTurnHeader: false, wireInTokens: 45},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if tc.sendTurnHeader {
+					w.Header().Set("x-codex-turn-state", "turn_state_token_abc")
+				}
+				if isInvalidInputPartReq(body) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"invalid_value","param":"input","message":"Invalid content type: 'invalid_part_probe'"}}`))
+					return
+				}
+				if isInvalidProtocolEnumReq(body) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"invalid_value","param":"include","message":"Invalid include value"}}`))
+					return
+				}
+				if _, hasTemp := body["temperature"]; hasTemp {
+					// Legitimate Codex OAuth relay strips temperature/top_p and forwards -> HTTP 200!
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte(sseResponseCompleted("resp_codex_strip", "response", "default", tc.wireInTokens, 12, 0, 0, "")))
+					return
+				}
+				if isEncryptedReasoningReq(body) {
+					// Even if encrypted_content absent and reasoning_tokens=0, Soft check must not penalize!
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte(sseResponseCompleted("resp_codex_enc", "response", "default", tc.wireInTokens, 18, 0, 0, "")))
+					return
+				}
+				// Wire check mimicking user screenshot (in=5071, out=40, service_tier=default)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(sseResponseCompleted("resp_02afa16a760737b6016abcd", "response", "default", tc.wireInTokens, 40, 0, 0, "")))
+			}))
+			defer srv.Close()
+
+			c := gateway.Client{BaseURL: srv.URL, Key: "test-key", HTTP: srv.Client()}
+			v := Run(context.Background(), c, "gpt-5.4", 10)
+			if v.Status != "official" {
+				t.Fatalf("Status = %q, want official (summary=%q, checks=%+v)", v.Status, v.Summary, v.Checks)
+			}
+			if v.ChannelMode != "official_codex" {
+				t.Fatalf("ChannelMode = %q, want official_codex", v.ChannelMode)
+			}
+			if v.HardPassed != 3 || v.HardTotal != 3 {
+				t.Fatalf("Hard = %d/%d, want 3/3", v.HardPassed, v.HardTotal)
+			}
+			if v.SoftlandDetected {
+				t.Fatalf("SoftlandDetected = true, want false on Codex OAuth relay")
+			}
+			pp := findCheck(t, v.Checks, "param_passthrough")
+			if !pp.Soft || pp.Pass || pp.Skipped {
+				t.Fatalf("param_passthrough = %+v, want soft=true pass=false skipped=false", pp)
+			}
+			if tc.wireInTokens > 1000 {
+				wire := findCheck(t, v.Checks, "responses_wire")
+				if !strings.Contains(wire.Detail, "Codex 默认指令") {
+					t.Errorf("expected Codex instructions telemetry in wire detail: %q", wire.Detail)
+				}
+			}
+		})
+	}
+}
+
+func TestRunServiceTiersAllSevenOfficial(t *testing.T) {
+	for _, tier := range []string{"auto", "default", "flex", "scale", "priority", "fast", "ultrafast"} {
+		t.Run("valid_"+tier, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) || body["temperature"] != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"rejected"}}`))
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(sseResponseCompleted("resp_tier_01", "response", tier, 16, 4, 0, 0, "")))
+			}))
+			defer srv.Close()
+
+			v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+			if v.Status != "official" || v.ServiceTier != tier {
+				t.Fatalf("Status=%q ServiceTier=%q, want official/%s", v.Status, v.ServiceTier, tier)
+			}
+			st := findCheck(t, v.Checks, "service_tier")
+			if !st.Soft || !st.Pass || st.Skipped {
+				t.Fatalf("service_tier(%s) = %+v, want soft=true pass=true", tier, st)
+			}
+		})
+	}
+
+	t.Run("nonstandard_tier_soft_only", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) || body["temperature"] != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"rejected"}}`))
 				return
 			}
-		}
-		if _, ok := body["include"]; ok {
-			// Org doesn't support encrypted_content -> soft check fails without hurting official verdict
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"encrypted_content not enabled for org"}}`))
-			return
-		}
-		// Official reasoning model hitting max_output_tokens=16 emits response.incomplete & no service_tier
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("event: response.created\n" +
-			`data: {"type":"response.created","response":{"id":"resp_inc_99","object":"response","status":"in_progress"}}` + "\n\n" +
-			"event: response.incomplete\n" +
-			`data: {"type":"response.incomplete","response":{"id":"resp_inc_99","object":"response","status":"incomplete","usage":{"input_tokens":14,"output_tokens":16}}}` + "\n\n"))
-	}))
-	defer srv.Close()
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseResponseCompleted("resp_tier_02", "response", "custom_tier", 16, 4, 0, 0, "")))
+		}))
+		defer srv.Close()
 
-	c := gateway.Client{BaseURL: srv.URL + "/v1", Key: "test-key", HTTP: srv.Client()}
-	v := Run(context.Background(), c, "o3", 10)
-	if v.Status != "official" {
-		t.Fatalf("Status = %q, want official (checks=%+v)", v.Status, v.Checks)
-	}
-	if v.HardPassed != 3 || v.HardTotal != 3 {
-		t.Fatalf("Hard = %d/%d, want 3/3", v.HardPassed, v.HardTotal)
-	}
-	if tier := findCheck(t, v.Checks, "service_tier"); !tier.Soft || tier.Pass {
-		t.Errorf("service_tier = %+v, want soft=true pass=false", tier)
-	}
-	if enc := findCheck(t, v.Checks, "encrypted_reasoning"); !enc.Soft || enc.Pass {
-		t.Errorf("encrypted_reasoning = %+v, want soft=true pass=false", enc)
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+		if v.Status != "official" {
+			t.Fatalf("non-standard soft service_tier must not break official verdict, got %q", v.Status)
+		}
+		if st := findCheck(t, v.Checks, "service_tier"); !st.Soft || st.Pass {
+			t.Fatalf("service_tier = %+v, want soft=true pass=false", st)
+		}
+	})
+}
+
+func TestRunGPT5ChatSnapshotsAndGPT4SkipReasoning(t *testing.T) {
+	for _, model := range []string{
+		"gpt-5-chat-latest",
+		"gpt-5.1-chat-latest",
+		"gpt-5.2-chat-latest",
+		"gpt-5.3-chat-latest",
+		"openai/gpt-5-chat",
+		"gpt-4o",
+		"gpt-4.1",
+		"gpt-4.5-preview",
+	} {
+		t.Run(model, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if isEncryptedReasoningReq(body) {
+					t.Errorf("encrypted_reasoning probe should not be sent for non-reasoning model %s", model)
+				}
+				if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) || body["temperature"] != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"message":"rejected"}}`))
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(sseResponseCompleted("resp_chat_001", "response", "scale", 12, 3, 0, 0, "")))
+			}))
+			defer srv.Close()
+
+			c := gateway.Client{BaseURL: srv.URL, Key: "test-key", HTTP: srv.Client()}
+			v := Run(context.Background(), c, model, 10)
+			if v.Status != "official" {
+				t.Fatalf("Status = %q, want official (checks=%+v)", v.Status, v.Checks)
+			}
+			if v.HardPassed != 3 || v.HardTotal != 3 {
+				t.Fatalf("Hard = %d/%d, want 3/3", v.HardPassed, v.HardTotal)
+			}
+			if hits.Load() != 4 {
+				t.Fatalf("hits = %d, want 4 (wire + input_strictness + protocol_strictness + param_passthrough)", hits.Load())
+			}
+			if enc := findCheck(t, v.Checks, "encrypted_reasoning"); !enc.Skipped || !enc.Soft {
+				t.Errorf("encrypted_reasoning should be skipped+soft for %s: %+v", model, enc)
+			}
+		})
 	}
 }
 
-func TestRunSoftlandParamStrictness200(t *testing.T) {
+func TestRunSSEValidationErrorAcceptedNotSoftland(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if reasoning, ok := body["reasoning"].(map[string]any); ok && reasoning["effort"] == "ultra_invalid_tier" {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"bad effort"}}`))
+		if isInvalidInputPartReq(body) {
+			// Flat OpenAI ResponseErrorEvent on HTTP 200 SSE stream
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: error\n" +
+				`data: {"type":"error","code":"invalid_value","param":"input[0].content[0].type","message":"Invalid content part type","sequence_number":0}` + "\n\n"))
 			return
 		}
-		// Soft-landing relay returns HTTP 200 even for temperature=99, top_p=5!
+		if isInvalidProtocolEnumReq(body) {
+			// response.failed validation error on HTTP 200 SSE stream
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: response.failed\n" +
+				`data: {"type":"response.failed","sequence_number":1,"response":{"id":"resp_err_01","object":"response","status":"failed","error":{"type":"invalid_request_error","code":"invalid_value","param":"text.format.type","message":"Unsupported format type"}}}` + "\n\n"))
+			return
+		}
+		if body["temperature"] != nil {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: error\n" +
+				`data: {"type":"error","code":"unsupported_parameter","param":"temperature","message":"Unsupported parameter"}` + "\n\n"))
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte(sseResponseCompleted("resp_soft_01", "response", "default", 15, 3, 0, 0, "")))
+		_, _ = w.Write([]byte(sseResponseCompleted("resp_sse_val", "response", "default", 14, 5, 0, 0, "")))
 	}))
 	defer srv.Close()
 
-	c := gateway.Client{BaseURL: srv.URL, Key: "test-key", HTTP: srv.Client()}
-	v := Run(context.Background(), c, "gpt-5", 10)
-	if !v.SoftlandDetected {
-		t.Fatalf("SoftlandDetected = false, want true")
+	v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+	if v.SoftlandDetected {
+		t.Fatalf("SSE validation error must NOT trigger SoftlandDetected (checks=%+v)", v.Checks)
 	}
-	if v.Status != "unofficial" {
-		t.Fatalf("Status = %q, want unofficial", v.Status)
+	if v.Status != "official" || v.HardPassed != 3 || v.HardTotal != 3 {
+		t.Fatalf("Status=%q Hard=%d/%d, want official 3/3 (checks=%+v)", v.Status, v.HardPassed, v.HardTotal, v.Checks)
 	}
-	strict := findCheck(t, v.Checks, "param_strictness")
-	if strict.Pass || strict.Skipped || strict.Status != 200 {
-		t.Fatalf("param_strictness = %+v, want pass=false skipped=false status=200", strict)
+	if v.ChannelMode != "official_api" {
+		t.Fatalf("ChannelMode = %q, want official_api", v.ChannelMode)
+	}
+	for _, name := range []string{"input_strictness", "protocol_strictness", "param_passthrough"} {
+		if chk := findCheck(t, v.Checks, name); !chk.Pass || chk.Skipped {
+			t.Errorf("%s = %+v, want pass=true skipped=false", name, chk)
+		}
 	}
 }
 
-func TestRunSoftlandReasoningEffort200(t *testing.T) {
+func TestRunEncryptedContentInOutputItemDoneAndReasoningItemFallback(t *testing.T) {
+	t.Run("output_item_done_only_wins_over_added", func(t *testing.T) {
+		doneBlob := "gAAAAABnAuthoritativeEncryptedPayloadFromOutputItemDone_1234567890"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) || body["temperature"] != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"rejected"}}`))
+				return
+			}
+			if isEncryptedReasoningReq(body) {
+				// Emit incomplete blob on added, authoritative blob ONLY on output_item.done,
+				// and omit encrypted_content from response.completed.response.output.
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(
+					"event: response.created\n" +
+						`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_enc_done","object":"response","status":"in_progress"}}` + "\n\n" +
+						"event: response.output_item.added\n" +
+						`data: {"type":"response.output_item.added","sequence_number":1,"item":{"id":"rs_99","type":"reasoning","encrypted_content":"short"}}` + "\n\n" +
+						"event: response.output_item.done\n" +
+						fmt.Sprintf(`data: {"type":"response.output_item.done","sequence_number":2,"item":{"id":"rs_99","type":"reasoning","encrypted_content":%q}}`, doneBlob) + "\n\n" +
+						"event: response.completed\n" +
+						`data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_enc_done","object":"response","status":"completed","output":[{"id":"msg_99","type":"message","content":[{"type":"output_text","text":"59"}]}],"usage":{"input_tokens":32,"output_tokens":14,"output_tokens_details":{"reasoning_tokens":0}}}}` + "\n\n",
+				))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseResponseCompleted("resp_wire_done", "response", "default", 15, 4, 0, 0, "")))
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-5.4", 10)
+		enc := findCheck(t, v.Checks, "encrypted_reasoning")
+		if !enc.Pass || !enc.Soft || !strings.Contains(enc.Detail, fmt.Sprintf("%d 字符", len(doneBlob))) {
+			t.Fatalf("encrypted_reasoning = %+v, want pass with len %d", enc, len(doneBlob))
+		}
+	})
+
+	t.Run("rs_item_passes_without_encrypted_content_or_tokens", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) || body["temperature"] != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"rejected"}}`))
+				return
+			}
+			if isEncryptedReasoningReq(body) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(
+					"event: response.created\n" +
+						`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_rs_only","object":"response","status":"in_progress"}}` + "\n\n" +
+						"event: response.output_item.done\n" +
+						`data: {"type":"response.output_item.done","sequence_number":1,"item":{"id":"rs_only_01","type":"reasoning"}}` + "\n\n" +
+						"event: response.completed\n" +
+						`data: {"type":"response.completed","sequence_number":2,"response":{"id":"resp_rs_only","object":"response","status":"completed","output":[{"id":"rs_only_01","type":"reasoning"},{"id":"msg_1","type":"message"}],"usage":{"input_tokens":28,"output_tokens":10,"output_tokens_details":{"reasoning_tokens":0}}}}` + "\n\n",
+				))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseResponseCompleted("resp_wire_rs", "response", "default", 15, 4, 0, 0, "")))
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "o3", 10)
+		enc := findCheck(t, v.Checks, "encrypted_reasoning")
+		if !enc.Pass || !enc.Soft || !strings.Contains(enc.Detail, "rs_") {
+			t.Fatalf("encrypted_reasoning = %+v, want pass via rs_ reasoning item", enc)
+		}
+	})
+}
+
+func TestRunSoftlandTwoOfTwoStructural200AndExplicitMarker(t *testing.T) {
+	t.Run("two_of_two_structural_200", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Fake soft-landing relay returns HTTP 200 to EVERYTHING including both invalid structural probes.
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseResponseCompleted("resp_soft_01", "response", "default", 15, 3, 0, 0, "")))
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-5", 10)
+		if !v.SoftlandDetected {
+			t.Fatalf("SoftlandDetected = false, want true when 2/2 structural probes return 200")
+		}
+		if v.Status != "unofficial" {
+			t.Fatalf("Status = %q, want unofficial", v.Status)
+		}
+		if v.HardPassed != 1 || v.HardTotal != 3 {
+			t.Fatalf("Hard = %d/%d, want 1/3", v.HardPassed, v.HardTotal)
+		}
+		if v.ChannelMode != "unknown" {
+			t.Fatalf("ChannelMode = %q, want unknown on softland", v.ChannelMode)
+		}
+		for _, name := range []string{"input_strictness", "protocol_strictness"} {
+			chk := findCheck(t, v.Checks, name)
+			if chk.Pass || chk.Skipped || chk.Status != 200 {
+				t.Fatalf("%s = %+v, want pass=false skipped=false status=200", name, chk)
+			}
+		}
+	})
+
+	t.Run("explicit_badreq_softland_marker_single_probe", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if isInvalidInputPartReq(body) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"id":"badreq-12345","object":"response","_bad_request_softland":true}`))
+				return
+			}
+			if isInvalidProtocolEnumReq(body) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid enum"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseResponseCompleted("resp_wire_01", "response", "default", 15, 3, 0, 0, "")))
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+		if !v.SoftlandDetected || v.Status != "unofficial" {
+			t.Fatalf("explicit softland marker must trigger SoftlandDetected+unofficial, got softland=%v status=%q", v.SoftlandDetected, v.Status)
+		}
+	})
+}
+
+func TestRunPartialOneOfTwoStructural200IsSuspicious(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if _, ok := body["temperature"]; ok {
+		if isInvalidInputPartReq(body) {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"invalid temperature"}}`))
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"bad input part"}}`))
 			return
 		}
-		// Silently ignores invalid reasoning.effort and returns HTTP 200!
+		// Only protocol_strictness returns plain 200 (no explicit badreq marker)
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte(sseResponseCompleted("resp_effort_soft", "response", "flex", 15, 5, 0, 0, "")))
+		_, _ = w.Write([]byte(sseResponseCompleted("resp_partial_01", "response", "default", 15, 4, 0, 0, "")))
 	}))
 	defer srv.Close()
 
-	c := gateway.Client{BaseURL: srv.URL, Key: "test-key", HTTP: srv.Client()}
-	v := Run(context.Background(), c, "gpt-6-pro", 10)
-	if !v.SoftlandDetected {
-		t.Fatalf("SoftlandDetected = false, want true")
+	v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-5.4", 10)
+	if v.SoftlandDetected {
+		t.Fatalf("single structural 200 without explicit marker must NOT trigger SoftlandDetected")
 	}
-	if v.Status != "unofficial" {
-		t.Fatalf("Status = %q, want unofficial", v.Status)
+	if v.Status != "suspicious" {
+		t.Fatalf("Status = %q, want suspicious (checks=%+v)", v.Status, v.Checks)
 	}
-	eff := findCheck(t, v.Checks, "reasoning_effort")
-	if eff.Pass || eff.Skipped || eff.Status != 200 {
-		t.Fatalf("reasoning_effort = %+v, want pass=false skipped=false status=200", eff)
+	if v.HardPassed != 2 || v.HardTotal != 3 {
+		t.Fatalf("Hard = %d/%d, want 2/3", v.HardPassed, v.HardTotal)
+	}
+}
+
+func TestRunOversizedSSELineFailsWireViaScannerErr(t *testing.T) {
+	prevLimit := sseMaxLineBytes
+	sseMaxLineBytes = 512
+	defer func() { sseMaxLineBytes = prevLimit }()
+
+	hugeDelta := strings.Repeat("A", 1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) || body["temperature"] != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"rejected"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			"event: response.created\n" +
+				`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_big_1","object":"response","status":"in_progress"}}` + "\n\n" +
+				"event: response.output_text.delta\n" +
+				fmt.Sprintf(`data: {"type":"response.output_text.delta","sequence_number":1,"delta":%q}`, hugeDelta) + "\n\n" +
+				"event: response.completed\n" +
+				`data: {"type":"response.completed","sequence_number":2,"response":{"id":"resp_big_1","object":"response","status":"completed","usage":{"input_tokens":10,"output_tokens":5}}}` + "\n\n",
+		))
+	}))
+	defer srv.Close()
+
+	v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+	wire := findCheck(t, v.Checks, "responses_wire")
+	if wire.Pass || wire.Skipped {
+		t.Fatalf("responses_wire = %+v, want pass=false skipped=false on oversized SSE line", wire)
+	}
+	if !strings.Contains(wire.Detail, "SSE 流解析错误") {
+		t.Fatalf("responses_wire detail missing scanner error note: %q", wire.Detail)
+	}
+	if v.Status != "suspicious" || v.HardPassed != 2 || v.HardTotal != 3 {
+		t.Fatalf("Status=%q Hard=%d/%d, want suspicious 2/3", v.Status, v.HardPassed, v.HardTotal)
 	}
 }
 
@@ -354,8 +772,8 @@ func TestRunChatModeSkipsWithoutNetwork(t *testing.T) {
 	if v.HardTotal != 0 || hits.Load() != 0 {
 		t.Fatalf("HardTotal=%d hits=%d, want 0/0", v.HardTotal, hits.Load())
 	}
-	if len(v.Checks) != 5 {
-		t.Fatalf("len(Checks) = %d, want 5", len(v.Checks))
+	if len(v.Checks) != 6 {
+		t.Fatalf("len(Checks) = %d, want 6", len(v.Checks))
 	}
 	for _, chk := range v.Checks {
 		if !chk.Skipped {
@@ -410,6 +828,9 @@ func TestRunCodexAndGPT6ReasoningAndMimicHeaders(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			var checkedHeaders atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("Accept"); got != "text/event-stream" {
+					t.Errorf("Accept = %q, want text/event-stream", got)
+				}
 				if got := r.Header.Get("User-Agent"); got != gateway.DefaultCodexUA {
 					t.Errorf("User-Agent = %q, want %q", got, gateway.DefaultCodexUA)
 				}
@@ -428,21 +849,30 @@ func TestRunCodexAndGPT6ReasoningAndMimicHeaders(t *testing.T) {
 				if got := r.Header.Get("session_id"); got != fixedSession {
 					t.Errorf("session_id = %q, want %q", got, fixedSession)
 				}
+				if got := r.Header.Get("session-id"); got != fixedSession {
+					t.Errorf("session-id = %q, want %q", got, fixedSession)
+				}
+				if got := r.Header.Get("thread-id"); got != fixedSession {
+					t.Errorf("thread-id = %q, want %q", got, fixedSession)
+				}
+				if got := r.Header.Get("x-client-request-id"); len(got) != 36 {
+					t.Errorf("x-client-request-id = %q, want 36-char UUID", got)
+				}
 				checkedHeaders.Add(1)
 
 				var body map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&body)
+				if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"message":"invalid structure"}}`))
+					return
+				}
 				if _, ok := body["temperature"]; ok {
 					w.WriteHeader(http.StatusBadRequest)
 					_, _ = w.Write([]byte(`{"error":{"message":"temperature not supported"}}`))
 					return
 				}
-				if reasoning, ok := body["reasoning"].(map[string]any); ok && reasoning["effort"] == "ultra_invalid_tier" {
-					w.WriteHeader(http.StatusBadRequest)
-					_, _ = w.Write([]byte(`{"error":{"message":"invalid reasoning.effort"}}`))
-					return
-				}
-				if _, ok := body["include"]; ok {
+				if isEncryptedReasoningReq(body) {
 					// Pass via reasoning_tokens > 0 even without encrypted_content
 					w.Header().Set("Content-Type", "text/event-stream")
 					_, _ = w.Write([]byte(sseResponseCompleted("resp_codex_enc", "response", "priority", 25, 32, 0, 24, "")))
@@ -470,59 +900,11 @@ func TestRunCodexAndGPT6ReasoningAndMimicHeaders(t *testing.T) {
 			if v.ServiceTier != "priority" {
 				t.Fatalf("ServiceTier = %q, want priority", v.ServiceTier)
 			}
-			if checkedHeaders.Load() != 4 {
-				t.Fatalf("checkedHeaders = %d, want 4", checkedHeaders.Load())
-			}
-			if eff := findCheck(t, v.Checks, "reasoning_effort"); eff.Skipped || !eff.Pass {
-				t.Errorf("reasoning_effort = %+v, want pass=true skipped=false", eff)
+			if checkedHeaders.Load() != 5 {
+				t.Fatalf("checkedHeaders = %d, want 5", checkedHeaders.Load())
 			}
 			if enc := findCheck(t, v.Checks, "encrypted_reasoning"); enc.Skipped || !enc.Pass {
 				t.Errorf("encrypted_reasoning = %+v, want pass=true skipped=false", enc)
-			}
-		})
-	}
-}
-
-func TestRunNonReasoningGPT4ModelsSkipReasoningChecks(t *testing.T) {
-	for _, model := range []string{"gpt-4o", "gpt-4.1", "gpt-4.5-preview"} {
-		t.Run(model, func(t *testing.T) {
-			var hits atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				hits.Add(1)
-				var body map[string]any
-				_ = json.NewDecoder(r.Body).Decode(&body)
-				if _, ok := body["reasoning"]; ok {
-					t.Errorf("reasoning probe should not be sent for non-reasoning model %s", model)
-				}
-				if _, ok := body["temperature"]; ok {
-					w.WriteHeader(http.StatusBadRequest)
-					_, _ = w.Write([]byte(`{"error":{"message":"temperature out of range"}}`))
-					return
-				}
-				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = w.Write([]byte(sseResponseCompleted("resp_4o_001", "response", "scale", 12, 3, 0, 0, "")))
-			}))
-			defer srv.Close()
-
-			c := gateway.Client{BaseURL: srv.URL, Key: "test-key", HTTP: srv.Client()}
-			v := Run(context.Background(), c, model, 10)
-			if v.Status != "official" {
-				t.Fatalf("Status = %q, want official (checks=%+v)", v.Status, v.Checks)
-			}
-			if v.HardPassed != 2 || v.HardTotal != 2 {
-				t.Fatalf("Hard = %d/%d, want 2/2", v.HardPassed, v.HardTotal)
-			}
-			if hits.Load() != 2 {
-				t.Fatalf("hits = %d, want 2 (only Check 1 + Check 2)", hits.Load())
-			}
-			if v.ServiceTier != "scale" {
-				t.Fatalf("ServiceTier = %q, want scale", v.ServiceTier)
-			}
-			if eff := findCheck(t, v.Checks, "reasoning_effort"); !eff.Skipped {
-				t.Errorf("reasoning_effort should be skipped for %s: %+v", model, eff)
-			}
-			if enc := findCheck(t, v.Checks, "encrypted_reasoning"); !enc.Skipped || !enc.Soft {
-				t.Errorf("encrypted_reasoning should be skipped+soft for %s: %+v", model, enc)
 			}
 		})
 	}
@@ -532,9 +914,9 @@ func TestRunSuspiciousWhenWireMalformedButStrictPasses(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if _, ok := body["temperature"]; ok {
+		if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) || body["temperature"] != nil {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"invalid temperature from https://secret-relay.example.com/v1"}}`))
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid payload from https://secret-relay.example.com/v1"}}`))
 			return
 		}
 		// Fake relay returns chat-completion style ID & missing object="response"
@@ -548,16 +930,16 @@ func TestRunSuspiciousWhenWireMalformedButStrictPasses(t *testing.T) {
 	if v.Status != "suspicious" {
 		t.Fatalf("Status = %q, want suspicious (checks=%+v)", v.Status, v.Checks)
 	}
-	if v.HardPassed != 1 || v.HardTotal != 2 {
-		t.Fatalf("Hard = %d/%d, want 1/2", v.HardPassed, v.HardTotal)
+	if v.HardPassed != 2 || v.HardTotal != 3 {
+		t.Fatalf("Hard = %d/%d, want 2/3", v.HardPassed, v.HardTotal)
 	}
 	if wire := findCheck(t, v.Checks, "responses_wire"); wire.Pass || wire.Skipped {
 		t.Fatalf("responses_wire = %+v, want fail", wire)
 	}
 	// Verify upstream host redaction in error details.
-	strict := findCheck(t, v.Checks, "param_strictness")
-	if strings.Contains(strict.Detail, "secret-relay.example.com") {
-		t.Fatalf("upstream host leaked in detail: %q", strict.Detail)
+	inp := findCheck(t, v.Checks, "input_strictness")
+	if strings.Contains(inp.Detail, "secret-relay.example.com") {
+		t.Fatalf("upstream host leaked in detail: %q", inp.Detail)
 	}
 }
 
@@ -565,9 +947,13 @@ func TestRunUnofficialWhenAllHardFailWithoutSoftland(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if _, ok := body["temperature"]; ok {
+		if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) {
 			w.WriteHeader(http.StatusUnsupportedMediaType)
 			_, _ = w.Write([]byte(`bad media`))
+			return
+		}
+		if body["temperature"] != nil {
+			w.WriteHeader(http.StatusUnsupportedMediaType)
 			return
 		}
 		// Non-SSE plain JSON returned despite stream:true
@@ -581,24 +967,20 @@ func TestRunUnofficialWhenAllHardFailWithoutSoftland(t *testing.T) {
 	if v.Status != "unofficial" {
 		t.Fatalf("Status = %q, want unofficial (checks=%+v)", v.Status, v.Checks)
 	}
-	if v.HardPassed != 0 || v.HardTotal != 2 {
-		t.Fatalf("Hard = %d/%d, want 0/2", v.HardPassed, v.HardTotal)
+	if v.HardPassed != 0 || v.HardTotal != 3 {
+		t.Fatalf("Hard = %d/%d, want 0/3", v.HardPassed, v.HardTotal)
 	}
 }
 
 func TestRunEncryptedReasoningSkippedWhenWireFails(t *testing.T) {
-	var sawInclude atomic.Bool
+	var sawEnc atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if _, ok := body["include"]; ok {
-			sawInclude.Store(true)
+		if isEncryptedReasoningReq(body) {
+			sawEnc.Store(true)
 		}
-		if _, ok := body["temperature"]; ok {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if reasoning, ok := body["reasoning"].(map[string]any); ok && reasoning["effort"] == "ultra_invalid_tier" {
+		if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) || body["temperature"] != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -609,7 +991,7 @@ func TestRunEncryptedReasoningSkippedWhenWireFails(t *testing.T) {
 
 	c := gateway.Client{BaseURL: srv.URL, Key: "test-key", HTTP: srv.Client()}
 	v := Run(context.Background(), c, "gpt-5.4", 10)
-	if sawInclude.Load() {
+	if sawEnc.Load() {
 		t.Fatalf("encrypted_reasoning probe should not run when responses_wire failed")
 	}
 	if enc := findCheck(t, v.Checks, "encrypted_reasoning"); !enc.Skipped || !enc.Soft {
@@ -650,9 +1032,16 @@ func TestIsReasoningModel(t *testing.T) {
 		{"o3", true},
 		{"o3-mini", true},
 		{"o4-mini", true},
+		{"codex", true},
 		{"codex-mini-latest", true},
 		{"openai/gpt-5.4", true},
 		{"Pro/openai/o3-mini", true},
+		{"gpt-5-chat", false},
+		{"gpt-5-chat-latest", false},
+		{"gpt-5.1-chat-latest", false},
+		{"gpt-5.2-chat-latest", false},
+		{"gpt-5.3-chat-latest", false},
+		{"openai/gpt-5.2-chat-latest", false},
 		{"gpt-4o", false},
 		{"gpt-4o-mini", false},
 		{"gpt-4.1", false},

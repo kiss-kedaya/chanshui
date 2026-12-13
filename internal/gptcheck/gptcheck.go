@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -28,9 +29,11 @@ type Check struct {
 
 type Verdict struct {
 	Model            string  `json:"model"`
-	Status           string  `json:"status"` // "official", "suspicious", "unofficial", "unknown"
+	Status           string  `json:"status"`                 // "official", "suspicious", "unofficial", "unknown"
+	ChannelMode      string  `json:"channel_mode,omitempty"` // "official_api", "official_codex", "unknown"
 	ServiceTier      string  `json:"service_tier,omitempty"`
 	SoftlandDetected bool    `json:"softland_detected,omitempty"`
+	LegacyTotalScore *int    `json:"legacy_total_score,omitempty"`
 	HardPassed       int     `json:"hard_passed"`
 	HardTotal        int     `json:"hard_total"`
 	Checks           []Check `json:"checks"`
@@ -42,32 +45,75 @@ const (
 	maxConcurrency       = 3
 	maxResponseBodyBytes = 4 << 20
 	maxSSEScanLineBytes  = 4 << 20
+
+	codexInjectedInputThreshold = 1000
+	encryptedReasoningPrompt    = "Compute (37*37 - 19*23) mod 97 and reply with only the final integer."
 )
 
+// sseMaxLineBytes is a package-level var so tests can exercise bufio.ErrTooLong
+// without allocating multi-megabyte fixtures.
+var sseMaxLineBytes = maxSSEScanLineBytes
+
+// Official OpenAI /v1/responses ServiceTierResponses enum (openai-openapi).
 var validServiceTiers = map[string]bool{
-	"default":  true,
-	"priority": true,
-	"flex":     true,
-	"scale":    true,
-	"auto":     true,
+	"auto":      true,
+	"default":   true,
+	"flex":      true,
+	"scale":     true,
+	"priority":  true,
+	"fast":      true,
+	"ultrafast": true,
 }
 
+type paramPassthroughState int
+
+const (
+	paramUnknown paramPassthroughState = iota
+	paramRejected
+	paramStripped
+)
+
 type responsesResult struct {
-	Status              int
-	ContentType         string
-	Body                []byte
-	Err                 string
-	IsSSE               bool
-	HasCreated          bool
-	HasCompleted        bool
-	HasIncomplete       bool
-	HasFailed           bool
+	Status      int
+	ContentType string
+	Body        []byte
+	Err         string
+	ErrType     string
+	ErrCode     string
+	ErrParam    string
+	SSEErr      string
+
+	// Soft HTTP response header telemetry (never hard gates; relays whitelist headers).
+	HeaderRequestID     string
+	HeaderProcessingMs  string
+	HeaderOpenAIVersion string
+	HeaderOpenAIModel   string
+	HeaderReasoningInc  string
+	HeaderCodexTurn     string
+
+	IsSSE              bool
+	HasCreated         bool
+	HasInProgress      bool
+	HasOutputItemAdded bool
+	HasOutputItemDone  bool
+	HasOutputTextDelta bool
+	HasCompleted       bool
+	HasIncomplete      bool
+	HasFailed          bool
+	SeqSeen            int
+	SeqMonotonic       bool
+	lastSeq            int
+	hasLastSeq         bool
+
 	StreamErrType       string
 	StreamErrCode       string
+	StreamErrParam      string
 	StreamErrMsg        string
 	RespID              string
 	RespObject          string
 	ServiceTier         string
+	ItemIDPrefixes      map[string]bool
+	HasReasoningItem    bool
 	HasInputTokens      bool
 	HasOutputTokens     bool
 	InputTokens         int
@@ -78,17 +124,19 @@ type responsesResult struct {
 	EncryptedContentLen int
 }
 
-// Run executes the 5-probe GPT / OpenAI Responses official protocol fidelity suite:
-//  1. responses_wire      (Hard): streaming POST /v1/responses SSE lifecycle, resp_ ID, object=response, usage
-//  2. param_strictness    (Hard): invalid temperature=99 / top_p=5 must return 400/422, catches 200 soft-landing
-//  3. reasoning_effort    (Hard): reasoning-capable models must reject invalid reasoning.effort with 400/422
-//  4. service_tier        (Soft): reuses Check 1 response (0 extra requests) to verify service_tier echo
-//  5. encrypted_reasoning (Soft): reasoning-capable models (when Check 1 passes) check reasoning.encrypted_content
+// Run executes the 6-probe GPT / OpenAI Responses official protocol fidelity suite:
+//  1. responses_wire      (Hard): streaming POST /v1/responses SSE lifecycle, resp_ ID, object=response, usage, no scanner error
+//  2. input_strictness    (Hard): malformed input content part type must be rejected (400/422 or SSE error), survives 1P & Codex OAuth
+//  3. protocol_strictness (Hard): invalid text.format.type + include enum must be rejected (400/422 or SSE error), survives 1P & Codex OAuth
+//  4. param_passthrough   (Soft): temperature=99 / top_p=5 classifies 1P direct (400) vs Codex OAuth / sanitized gateway (200), zero penalty
+//  5. service_tier        (Soft): reuses Check 1 response (0 extra requests) to verify all 7 official service_tier values
+//  6. encrypted_reasoning (Soft): reasoning-capable models (when Check 1 passes) run a multi-step puzzle with effort=medium for encrypted_content / rs_ / reasoning_tokens
 func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int) Verdict {
 	trimmedModel := strings.TrimSpace(model)
 	v := Verdict{
-		Model:  trimmedModel,
-		Status: "unknown",
+		Model:       trimmedModel,
+		Status:      "unknown",
+		ChannelMode: "unknown",
 	}
 
 	if trimmedModel == "" || strings.TrimSpace(c.BaseURL) == "" {
@@ -100,8 +148,9 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 	if strings.EqualFold(strings.TrimSpace(c.Mode), "chat") {
 		v.Checks = []Check{
 			{Name: "responses_wire", Title: "Responses 原生协议", Skipped: true, Detail: "当前检测模式为 chat，跳过 /v1/responses 核验"},
-			{Name: "param_strictness", Title: "参数边界校验", Skipped: true, Detail: "当前检测模式为 chat，跳过 /v1/responses 核验"},
-			{Name: "reasoning_effort", Title: "推理参数支持", Skipped: true, Detail: "当前检测模式为 chat，跳过 /v1/responses 核验"},
+			{Name: "input_strictness", Title: "输入结构校验", Skipped: true, Detail: "当前检测模式为 chat，跳过 /v1/responses 核验"},
+			{Name: "protocol_strictness", Title: "协议枚举校验", Skipped: true, Detail: "当前检测模式为 chat，跳过 /v1/responses 核验"},
+			{Name: "param_passthrough", Title: "采样参数透传", Soft: true, Skipped: true, Detail: "当前检测模式为 chat，跳过采样参数透传检查"},
 			{Name: "service_tier", Title: "服务档位回显", Soft: true, Skipped: true, Detail: "当前检测模式为 chat，跳过 service_tier 回显检查"},
 			{Name: "encrypted_reasoning", Title: "加密推理块支持", Soft: true, Skipped: true, Detail: "当前检测模式为 chat，跳过加密推理块检查"},
 		}
@@ -112,63 +161,69 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 	reasoningCapable := isReasoningModel(trimmedModel)
 
 	// Phase 1: run Check 1 first so pure-chat 404/405 relays short-circuit cleanly
-	// and Checks 4 & 5 know whether /v1/responses is available.
+	// and Checks 5 & 6 know whether /v1/responses is available.
 	wireRes, wireErr := postResponses(ctx, c, map[string]any{
-		"model":             trimmedModel,
-		"input":             "Reply OK",
-		"max_output_tokens": 16,
-		"stream":            true,
+		"model":        trimmedModel,
+		"instructions": "Reply with OK only.",
+		"input":        messageInput("Reply OK"),
+		"store":        false,
+		"stream":       true,
 	}, probeTimeout(timeoutSeconds, 35))
 
 	wireCheck, responsesUnsupported := evalResponsesWire(wireRes, wireErr, c.Mode)
 	tierCheck, serviceTier := evalServiceTier(wireRes, wireErr, responsesUnsupported)
 
 	var (
-		strictCheck    Check
-		strictSoftland bool
-		effortCheck    Check
-		effortSoftland bool
-		encCheck       Check
+		inputCheck    Check
+		inputSoft200  bool
+		inputExplicit bool
+
+		protoCheck    Check
+		protoSoft200  bool
+		protoExplicit bool
+
+		paramCheck Check
+		paramState paramPassthroughState
+
+		encCheck Check
 	)
 
 	if responsesUnsupported {
 		skipMsg := "上游未开放 /v1/responses 端点，跳过依赖项"
-		strictCheck = Check{Name: "param_strictness", Title: "参数边界校验", Skipped: true, Status: wireRes.Status, Detail: skipMsg}
+		inputCheck = Check{Name: "input_strictness", Title: "输入结构校验", Skipped: true, Status: wireRes.Status, Detail: skipMsg}
+		protoCheck = Check{Name: "protocol_strictness", Title: "协议枚举校验", Skipped: true, Status: wireRes.Status, Detail: skipMsg}
+		paramCheck = Check{Name: "param_passthrough", Title: "采样参数透传", Soft: true, Skipped: true, Status: wireRes.Status, Detail: skipMsg}
 		if reasoningCapable {
-			effortCheck = Check{Name: "reasoning_effort", Title: "推理参数支持", Skipped: true, Status: wireRes.Status, Detail: skipMsg}
 			encCheck = Check{Name: "encrypted_reasoning", Title: "加密推理块支持", Soft: true, Skipped: true, Status: wireRes.Status, Detail: skipMsg}
 		} else {
-			effortCheck = Check{Name: "reasoning_effort", Title: "推理参数支持", Skipped: true, Detail: fmt.Sprintf("非推理模型（%s），跳过 reasoning.effort 校验", trimmedModel)}
 			encCheck = Check{Name: "encrypted_reasoning", Title: "加密推理块支持", Soft: true, Skipped: true, Detail: fmt.Sprintf("非推理模型（%s），跳过加密推理块检查", trimmedModel)}
 		}
 	} else {
 		sem := make(chan struct{}, maxConcurrency)
 		var wg sync.WaitGroup
 
-		// Check 2: param_strictness (Hard)
+		// Check 2: input_strictness (Hard)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			strictCheck, strictSoftland = runParamStrictness(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 25))
+			inputCheck, inputSoft200, inputExplicit = runInputStrictness(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 25))
 		}()
 
-		// Check 3: reasoning_effort (Hard, reasoning-capable models only)
-		if reasoningCapable {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				effortCheck, effortSoftland = runReasoningEffort(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 25))
-			}()
-		} else {
-			effortCheck = Check{
-				Name:    "reasoning_effort",
-				Title:   "推理参数支持",
-				Skipped: true,
-				Detail:  fmt.Sprintf("非推理模型（%s），跳过 reasoning.effort 校验", trimmedModel),
-			}
-		}
+		// Check 3: protocol_strictness (Hard)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			protoCheck, protoSoft200, protoExplicit = runProtocolStrictness(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 25))
+		}()
 
-		// Check 5: encrypted_reasoning (Soft, reasoning-capable models when Check 1 passed)
+		// Check 4: param_passthrough (Soft mode classifier — never penalizes or sets softland)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			paramCheck, paramState = runParamPassthrough(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 25))
+		}()
+
+		// Check 6: encrypted_reasoning (Soft, reasoning-capable models when Check 1 passed)
 		if !reasoningCapable {
 			encCheck = Check{
 				Name:    "encrypted_reasoning",
@@ -198,14 +253,15 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 
 	checks := []Check{
 		wireCheck,
-		strictCheck,
-		effortCheck,
+		inputCheck,
+		protoCheck,
+		paramCheck,
 		tierCheck,
 		encCheck,
 	}
 
 	v.ServiceTier = serviceTier
-	v.SoftlandDetected = strictSoftland || effortSoftland
+	v.SoftlandDetected = (inputSoft200 && protoSoft200) || inputExplicit || protoExplicit
 	v.Checks = checks
 
 	for _, chk := range checks {
@@ -218,10 +274,24 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 		}
 	}
 
+	// Classify channel mode whenever responses_wire passed without soft-landing.
+	if !v.SoftlandDetected && wireCheck.Pass && v.HardPassed > 0 {
+		switch {
+		case wireRes.HeaderCodexTurn != "" || wireRes.InputTokens > codexInjectedInputThreshold || paramState == paramStripped:
+			v.ChannelMode = "official_codex"
+		case paramState == paramRejected && wireRes.InputTokens <= codexInjectedInputThreshold:
+			v.ChannelMode = "official_api"
+		default:
+			v.ChannelMode = "unknown"
+		}
+	} else {
+		v.ChannelMode = "unknown"
+	}
+
 	switch {
 	case v.SoftlandDetected:
 		v.Status = "unofficial"
-		v.Summary = fmt.Sprintf("检测到非法参数返回 HTTP 200 软着陆/静默忽略，核心协议校验通过 %d/%d，判定为非官方渠道。", v.HardPassed, v.HardTotal)
+		v.Summary = fmt.Sprintf("检测到非法结构请求返回 HTTP 200 软着陆/静默放行，核心协议校验通过 %d/%d，判定为非官方渠道。", v.HardPassed, v.HardTotal)
 	case v.HardTotal == 0:
 		v.Status = "unknown"
 		if responsesUnsupported {
@@ -231,10 +301,17 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 		}
 	case v.HardPassed == v.HardTotal:
 		v.Status = "official"
+		modeTag := ""
+		switch v.ChannelMode {
+		case "official_codex":
+			modeTag = "（Codex OAuth / 官方网关适配）"
+		case "official_api":
+			modeTag = "（OpenAI 1P API 直连）"
+		}
 		if v.ServiceTier != "" {
-			v.Summary = fmt.Sprintf("核心协议校验 %d/%d 全部通过（service_tier=%s），符合 OpenAI Responses 官方协议特征。", v.HardPassed, v.HardTotal, v.ServiceTier)
+			v.Summary = fmt.Sprintf("核心协议校验 %d/%d 全部通过%s（service_tier=%s），符合 OpenAI Responses 官方协议特征。", v.HardPassed, v.HardTotal, modeTag, v.ServiceTier)
 		} else {
-			v.Summary = fmt.Sprintf("核心协议校验 %d/%d 全部通过，符合 OpenAI Responses 官方协议特征。", v.HardPassed, v.HardTotal)
+			v.Summary = fmt.Sprintf("核心协议校验 %d/%d 全部通过%s，符合 OpenAI Responses 官方协议特征。", v.HardPassed, v.HardTotal, modeTag)
 		}
 	case v.HardPassed == 0:
 		v.Status = "unofficial"
@@ -251,10 +328,25 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 	return v
 }
 
+func messageInput(text string) []map[string]any {
+	return []map[string]any{
+		{
+			"type":    "message",
+			"role":    "user",
+			"content": text,
+		},
+	}
+}
+
 func isReasoningModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if i := strings.LastIndexByte(m, '/'); i >= 0 {
 		m = m[i+1:]
+	}
+	// Exclude non-reasoning chat snapshots (e.g. gpt-5-chat-latest, gpt-5.1-chat-latest,
+	// gpt-5.2-chat-latest, gpt-5.3-chat-latest, or any *-chat suffix).
+	if strings.HasSuffix(m, "-chat") || strings.Contains(m, "-chat-") {
+		return false
 	}
 	if m == "codex" {
 		return true
@@ -301,24 +393,27 @@ func evalResponsesWire(res responsesResult, err error, mode string) (Check, bool
 	}
 	if res.Status != http.StatusOK {
 		chk.Pass = false
-		chk.Detail = fmt.Sprintf("HTTP %d 拒绝 /v1/responses 请求：%s", res.Status, clipRedact(res.Err, 120))
+		chk.Detail = fmt.Sprintf("HTTP %d 拒绝 /v1/responses 请求：%s", res.Status, clipRedact(formatHTTPErrDetail(res), 120))
 		return chk, false
 	}
 
 	if res.HasFailed && !res.HasCompleted && !res.HasIncomplete {
 		if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
 			chk.Skipped = true
-			chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），标不定", clipRedact(firstNonEmpty(res.StreamErrMsg, res.StreamErrCode, res.StreamErrType), 90))
+			chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），标不定", clipRedact(formatStreamErrDetail(res), 90))
 			return chk, false
 		}
 		chk.Pass = false
-		chk.Detail = fmt.Sprintf("SSE 返回失败事件（%s）", clipRedact(firstNonEmpty(res.StreamErrMsg, res.StreamErrCode, res.StreamErrType, "response.failed"), 120))
+		chk.Detail = fmt.Sprintf("SSE 返回失败事件（%s）", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "response.failed"), 120))
 		return chk, false
 	}
 
 	var missing []string
 	if !res.IsSSE {
 		missing = append(missing, "非 SSE 流式响应")
+	}
+	if res.SSEErr != "" {
+		missing = append(missing, fmt.Sprintf("SSE 流解析错误（%s）", clipRedact(res.SSEErr, 80)))
 	}
 	if !res.HasCreated {
 		missing = append(missing, "缺少 response.created 事件")
@@ -355,7 +450,29 @@ func evalResponsesWire(res responsesResult, err error, mode string) (Check, bool
 	if !res.HasCompleted && res.HasIncomplete {
 		termEvent = "response.incomplete"
 	}
-	chk.Detail = fmt.Sprintf("SSE 协议完整（%s，id=%s，in=%d，out=%d）", termEvent, clip(res.RespID, 24), res.InputTokens, res.OutputTokens)
+	parts := []string{
+		termEvent,
+		fmt.Sprintf("id=%s", clip(res.RespID, 24)),
+		fmt.Sprintf("in=%d", res.InputTokens),
+		fmt.Sprintf("out=%d", res.OutputTokens),
+	}
+	if prefixes := formatItemPrefixes(res.ItemIDPrefixes); prefixes != "" {
+		parts = append(parts, "items="+prefixes)
+	}
+	if res.SeqSeen > 0 {
+		if res.SeqMonotonic {
+			parts = append(parts, fmt.Sprintf("seq=%d", res.SeqSeen))
+		} else {
+			parts = append(parts, "seq非单调")
+		}
+	}
+	if res.InputTokens > codexInjectedInputThreshold {
+		parts = append(parts, "含 Codex 默认指令")
+	}
+	if res.HeaderCodexTurn != "" {
+		parts = append(parts, "x-codex-turn-state")
+	}
+	chk.Detail = fmt.Sprintf("SSE 协议完整（%s）", strings.Join(parts, "，"))
 	return chk, false
 }
 
@@ -392,99 +509,173 @@ func evalServiceTier(res responsesResult, err error, responsesUnsupported bool) 
 	return chk, tier
 }
 
-func runParamStrictness(ctx context.Context, c gateway.Client, sem chan struct{}, model string, timeout int) (Check, bool) {
+// runInputStrictness verifies structural rejection of an invalid input content
+// part type. Both api.openai.com/v1/responses and chatgpt.com/backend-api/codex
+// (including sub2api Codex OAuth transforms) forward unknown part types and
+// strictly reject them with HTTP 400/422 or an SSE validation error event.
+func runInputStrictness(ctx context.Context, c gateway.Client, sem chan struct{}, model string, timeout int) (Check, bool, bool) {
 	chk := Check{
-		Name:  "param_strictness",
-		Title: "参数边界校验",
+		Name:  "input_strictness",
+		Title: "输入结构校验",
 	}
 	res, err := postResponsesBounded(ctx, c, sem, map[string]any{
-		"model":             model,
-		"input":             "hi",
-		"temperature":       99,
-		"top_p":             5,
-		"max_output_tokens": 16,
-		"stream":            true,
+		"model":        model,
+		"instructions": "Reply with OK only.",
+		"input": []map[string]any{{
+			"type": "message",
+			"role": "user",
+			"content": []map[string]any{{
+				"type": "invalid_part_probe",
+				"text": "hi",
+			}},
+		}},
+		"store":  false,
+		"stream": true,
 	}, timeout)
-	chk.Status = res.Status
-	if err != nil {
-		chk.Skipped = true
-		chk.Detail = fmt.Sprintf("请求超时或网络波动（%s），标不定", clipRedact(err.Error(), 90))
-		return chk, false
-	}
-	if shouldSkipStrictProbe(res.Status, res.Body, res.Err) {
-		chk.Skipped = true
-		chk.Detail = fmt.Sprintf("HTTP %d，上游不可用、鉴权受限或不支持端点，标不定", res.Status)
-		return chk, false
-	}
-	if res.Status == http.StatusBadRequest || res.Status == http.StatusUnprocessableEntity {
-		chk.Pass = true
-		if res.Err != "" {
-			chk.Detail = fmt.Sprintf("HTTP %d 严格拒绝越界参数（%s）", res.Status, clipRedact(res.Err, 100))
-		} else {
-			chk.Detail = fmt.Sprintf("HTTP %d 严格拒绝越界参数（temperature=99, top_p=5）", res.Status)
-		}
-		return chk, false
-	}
-	if res.Status == http.StatusOK {
-		if res.HasFailed && !res.HasCompleted && !res.HasIncomplete && isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
-			chk.Skipped = true
-			chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），标不定", clipRedact(firstNonEmpty(res.StreamErrMsg, res.StreamErrCode), 90))
-			return chk, false
-		}
-		chk.Pass = false
-		chk.Detail = "越界参数（temperature=99, top_p=5）返回 HTTP 200 静默放行，疑似软着陆伪装"
-		return chk, true
-	}
-	chk.Pass = false
-	chk.Detail = fmt.Sprintf("越界参数返回异常状态 HTTP %d：%s", res.Status, clipRedact(res.Err, 100))
-	return chk, false
+	return evalStructuralRejection(chk, res, err, "非法 input content part (type=invalid_part_probe)")
 }
 
-func runReasoningEffort(ctx context.Context, c gateway.Client, sem chan struct{}, model string, timeout int) (Check, bool) {
+// runProtocolStrictness verifies structural rejection of invalid Responses
+// protocol enum values (text.format.type + include) that survive both 1P API
+// Key and Codex OAuth relay transforms untouched.
+func runProtocolStrictness(ctx context.Context, c gateway.Client, sem chan struct{}, model string, timeout int) (Check, bool, bool) {
 	chk := Check{
-		Name:  "reasoning_effort",
-		Title: "推理参数支持",
+		Name:  "protocol_strictness",
+		Title: "协议枚举校验",
 	}
 	res, err := postResponsesBounded(ctx, c, sem, map[string]any{
-		"model":             model,
-		"input":             "hi",
-		"reasoning":         map[string]any{"effort": "ultra_invalid_tier"},
-		"max_output_tokens": 16,
-		"stream":            true,
+		"model":        model,
+		"instructions": "Reply with OK only.",
+		"input":        messageInput("hi"),
+		"text": map[string]any{
+			"format": map[string]any{
+				"type": "invalid_format_probe",
+			},
+		},
+		"include": []string{"invalid_include_probe"},
+		"store":   false,
+		"stream":  true,
 	}, timeout)
+	return evalStructuralRejection(chk, res, err, "非法协议枚举 (text.format.type / include)")
+}
+
+func evalStructuralRejection(chk Check, res responsesResult, err error, probeLabel string) (Check, bool, bool) {
 	chk.Status = res.Status
 	if err != nil {
 		chk.Skipped = true
 		chk.Detail = fmt.Sprintf("请求超时或网络波动（%s），标不定", clipRedact(err.Error(), 90))
-		return chk, false
+		return chk, false, false
 	}
 	if shouldSkipStrictProbe(res.Status, res.Body, res.Err) {
 		chk.Skipped = true
 		chk.Detail = fmt.Sprintf("HTTP %d，上游不可用、鉴权受限或不支持端点，标不定", res.Status)
-		return chk, false
+		return chk, false, false
 	}
 	if res.Status == http.StatusBadRequest || res.Status == http.StatusUnprocessableEntity {
 		chk.Pass = true
-		if res.Err != "" {
-			chk.Detail = fmt.Sprintf("HTTP %d 严格拒绝非法 reasoning.effort（%s）", res.Status, clipRedact(res.Err, 100))
+		detail := formatHTTPErrDetail(res)
+		if detail != "" {
+			chk.Detail = fmt.Sprintf("HTTP %d 严格拒绝%s（%s）", res.Status, probeLabel, clipRedact(detail, 100))
 		} else {
-			chk.Detail = fmt.Sprintf("HTTP %d 严格拒绝非法 reasoning.effort=ultra_invalid_tier", res.Status)
+			chk.Detail = fmt.Sprintf("HTTP %d 严格拒绝%s", res.Status, probeLabel)
 		}
-		return chk, false
+		return chk, false, false
 	}
 	if res.Status == http.StatusOK {
-		if res.HasFailed && !res.HasCompleted && !res.HasIncomplete && isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
-			chk.Skipped = true
-			chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），标不定", clipRedact(firstNonEmpty(res.StreamErrMsg, res.StreamErrCode), 90))
-			return chk, false
+		if res.HasFailed && !res.HasCompleted && !res.HasIncomplete {
+			if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
+				chk.Skipped = true
+				chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），标不定", clipRedact(formatStreamErrDetail(res), 90))
+				return chk, false, false
+			}
+			// Non-transient SSE error/response.failed is a valid upstream rejection, not soft-landing.
+			chk.Pass = true
+			chk.Detail = fmt.Sprintf("SSE 流式错误事件严格拒绝%s（%s）", probeLabel, clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 100))
+			return chk, false, false
 		}
+		if res.SSEErr != "" && !res.HasCompleted && !res.HasIncomplete {
+			chk.Skipped = true
+			chk.Detail = fmt.Sprintf("SSE 流解析中断（%s），标不定", clipRedact(res.SSEErr, 90))
+			return chk, false, false
+		}
+		explicit := hasExplicitSoftlandMarker(res.Body)
 		chk.Pass = false
-		chk.Detail = "非法 reasoning.effort=ultra_invalid_tier 返回 HTTP 200，疑似静默忽略或剥离推理参数"
-		return chk, true
+		if explicit {
+			chk.Detail = fmt.Sprintf("%s返回 HTTP 200 软着陆伪装标记（badreq）", probeLabel)
+		} else {
+			chk.Detail = fmt.Sprintf("%s返回 HTTP 200 静默放行，未校验协议结构", probeLabel)
+		}
+		return chk, true, explicit
 	}
 	chk.Pass = false
-	chk.Detail = fmt.Sprintf("非法 reasoning.effort 返回异常状态 HTTP %d：%s", res.Status, clipRedact(res.Err, 100))
-	return chk, false
+	chk.Detail = fmt.Sprintf("%s返回异常状态 HTTP %d：%s", probeLabel, res.Status, clipRedact(formatHTTPErrDetail(res), 100))
+	return chk, false, false
+}
+
+// runParamPassthrough probes out-of-range sampling parameters (temperature=99,
+// top_p=5) purely as a Soft mode classifier:
+//   - HTTP 400/422 (or SSE validation rejection): 1P API direct passthrough
+//   - HTTP 200: Codex OAuth / reasoning gateway legitimately stripped sampling params
+//
+// This check is always Soft=true and NEVER triggers SoftlandDetected or score loss.
+func runParamPassthrough(ctx context.Context, c gateway.Client, sem chan struct{}, model string, timeout int) (Check, paramPassthroughState) {
+	chk := Check{
+		Name:  "param_passthrough",
+		Title: "采样参数透传",
+		Soft:  true,
+	}
+	res, err := postResponsesBounded(ctx, c, sem, map[string]any{
+		"model":        model,
+		"instructions": "Reply with OK only.",
+		"input":        messageInput("hi"),
+		"temperature":  99,
+		"top_p":        5,
+		"store":        false,
+		"stream":       true,
+	}, timeout)
+	chk.Status = res.Status
+	if err != nil {
+		chk.Skipped = true
+		chk.Detail = fmt.Sprintf("请求超时或网络波动（%s），跳过采样参数透传检查", clipRedact(err.Error(), 90))
+		return chk, paramUnknown
+	}
+	if shouldSkipStrictProbe(res.Status, res.Body, res.Err) {
+		chk.Skipped = true
+		chk.Detail = fmt.Sprintf("HTTP %d，上游不可用或受限，跳过采样参数透传检查", res.Status)
+		return chk, paramUnknown
+	}
+	if res.Status == http.StatusBadRequest || res.Status == http.StatusUnprocessableEntity {
+		chk.Pass = true
+		if detail := formatHTTPErrDetail(res); detail != "" {
+			chk.Detail = fmt.Sprintf("HTTP %d 原样透传并拒收越界采样参数（1P API 直连特征：%s）", res.Status, clipRedact(detail, 90))
+		} else {
+			chk.Detail = fmt.Sprintf("HTTP %d 原样透传并拒收越界采样参数（1P API 直连特征）", res.Status)
+		}
+		return chk, paramRejected
+	}
+	if res.Status == http.StatusOK {
+		if res.HasFailed && !res.HasCompleted && !res.HasIncomplete {
+			if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
+				chk.Skipped = true
+				chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过采样参数透传检查", clipRedact(formatStreamErrDetail(res), 90))
+				return chk, paramUnknown
+			}
+			chk.Pass = true
+			chk.Detail = fmt.Sprintf("SSE 错误事件拒收越界采样参数（1P API 直连特征：%s）", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 90))
+			return chk, paramRejected
+		}
+		if res.SSEErr != "" && !res.HasCompleted && !res.HasIncomplete {
+			chk.Skipped = true
+			chk.Detail = fmt.Sprintf("SSE 流解析中断（%s），跳过采样参数透传检查", clipRedact(res.SSEErr, 90))
+			return chk, paramUnknown
+		}
+		chk.Pass = false
+		chk.Detail = "越界采样参数（temperature=99, top_p=5）已被网关剥离并返回 HTTP 200（常见于 Codex OAuth / 推理模型适配，参考项不扣分）"
+		return chk, paramStripped
+	}
+	chk.Skipped = true
+	chk.Detail = fmt.Sprintf("采样参数探针返回异常状态 HTTP %d，跳过", res.Status)
+	return chk, paramUnknown
 }
 
 func runEncryptedReasoning(ctx context.Context, c gateway.Client, sem chan struct{}, model string, timeout int) Check {
@@ -494,13 +685,13 @@ func runEncryptedReasoning(ctx context.Context, c gateway.Client, sem chan struc
 		Soft:  true,
 	}
 	res, err := postResponsesBounded(ctx, c, sem, map[string]any{
-		"model":             model,
-		"input":             "What is 19*23?",
-		"store":             false,
-		"include":           []string{"reasoning.encrypted_content"},
-		"reasoning":         map[string]any{"effort": "low"},
-		"max_output_tokens": 64,
-		"stream":            true,
+		"model":        model,
+		"instructions": "Solve carefully and reply with only the final integer.",
+		"input":        messageInput(encryptedReasoningPrompt),
+		"store":        false,
+		"include":      []string{"reasoning.encrypted_content"},
+		"reasoning":    map[string]any{"effort": "medium"},
+		"stream":       true,
 	}, timeout)
 	chk.Status = res.Status
 	if err != nil {
@@ -515,7 +706,7 @@ func runEncryptedReasoning(ctx context.Context, c gateway.Client, sem chan struc
 	}
 	if res.Status == http.StatusBadRequest || res.Status == http.StatusUnprocessableEntity {
 		chk.Pass = false
-		chk.Detail = fmt.Sprintf("HTTP %d 未启用 reasoning.encrypted_content 透传（佐证项）：%s", res.Status, clipRedact(res.Err, 100))
+		chk.Detail = fmt.Sprintf("HTTP %d 未启用 reasoning.encrypted_content 透传（佐证项）：%s", res.Status, clipRedact(formatHTTPErrDetail(res), 100))
 		return chk
 	}
 	if res.Status != http.StatusOK {
@@ -525,7 +716,12 @@ func runEncryptedReasoning(ctx context.Context, c gateway.Client, sem chan struc
 	}
 	if res.HasFailed && !res.HasCompleted && !res.HasIncomplete && isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
 		chk.Skipped = true
-		chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过加密推理块检查", clipRedact(firstNonEmpty(res.StreamErrMsg, res.StreamErrCode), 90))
+		chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过加密推理块检查", clipRedact(formatStreamErrDetail(res), 90))
+		return chk
+	}
+	if res.SSEErr != "" && !res.HasEncryptedContent && !res.HasReasoningItem && res.ReasoningTokens == 0 {
+		chk.Skipped = true
+		chk.Detail = fmt.Sprintf("SSE 流解析中断（%s），跳过加密推理块检查", clipRedact(res.SSEErr, 90))
 		return chk
 	}
 	if res.HasEncryptedContent {
@@ -542,8 +738,13 @@ func runEncryptedReasoning(ctx context.Context, c gateway.Client, sem chan struc
 		chk.Detail = fmt.Sprintf("未回显 encrypted_content，但上报 reasoning_tokens=%d（服务端已执行推理）", res.ReasoningTokens)
 		return chk
 	}
+	if res.HasReasoningItem || res.ItemIDPrefixes["rs_"] {
+		chk.Pass = true
+		chk.Detail = "返回原生 reasoning 推理块（rs_，未回显 encrypted_content）"
+		return chk
+	}
 	chk.Pass = false
-	chk.Detail = "未返回 reasoning.encrypted_content 且 reasoning_tokens=0（佐证项，不影响主判定）"
+	chk.Detail = "未返回 reasoning.encrypted_content、reasoning 块且 reasoning_tokens=0（佐证项，不影响主判定）"
 	return chk
 }
 
@@ -577,6 +778,9 @@ func postResponses(ctx context.Context, c gateway.Client, body map[string]any, t
 		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if stream, _ := body["stream"].(bool); stream {
+		req.Header.Set("Accept", "text/event-stream")
+	}
 	applyRequestHeaders(req, c)
 
 	client := c.HTTP
@@ -589,9 +793,14 @@ func postResponses(ctx context.Context, c gateway.Client, body map[string]any, t
 	}
 	defer resp.Body.Close()
 
-	payload, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+	payload, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 	out.Status = resp.StatusCode
 	out.ContentType = resp.Header.Get("Content-Type")
+	captureResponseHeaders(resp.Header, &out)
+	if len(payload) > maxResponseBodyBytes {
+		payload = payload[:maxResponseBodyBytes]
+		out.SSEErr = "response stream exceeded 4MiB limit"
+	}
 	out.Body = payload
 
 	defer func() {
@@ -610,17 +819,36 @@ func postResponses(ctx context.Context, c gateway.Client, body map[string]any, t
 	}
 
 	if out.Status != http.StatusOK {
-		out.Err = extractErrorMessage(payload, out.Status)
+		extractErrorInfo(payload, out.Status, &out)
 		return out, nil
 	}
 
 	if looksLikeSSE(out.ContentType, payload) {
 		out.IsSSE = true
-		parseResponsesSSE(payload, &out)
+		if sseErr := parseResponsesSSE(payload, &out); sseErr != nil && out.SSEErr == "" {
+			out.SSEErr = sseErr.Error()
+		}
 	} else {
 		parseResponsesJSON(payload, &out)
 	}
 	return out, nil
+}
+
+func captureResponseHeaders(h http.Header, out *responsesResult) {
+	if h == nil {
+		return
+	}
+	out.HeaderRequestID = firstNonEmpty(
+		h.Get("x-request-id"),
+		h.Get("x-oai-request-id"),
+		h.Get("x-openai-request-id"),
+		h.Get("request-id"),
+	)
+	out.HeaderProcessingMs = strings.TrimSpace(h.Get("openai-processing-ms"))
+	out.HeaderOpenAIVersion = strings.TrimSpace(h.Get("openai-version"))
+	out.HeaderOpenAIModel = strings.TrimSpace(h.Get("openai-model"))
+	out.HeaderReasoningInc = strings.TrimSpace(h.Get("x-reasoning-included"))
+	out.HeaderCodexTurn = strings.TrimSpace(h.Get("x-codex-turn-state"))
 }
 
 func applyRequestHeaders(req *http.Request, c gateway.Client) {
@@ -633,12 +861,16 @@ func applyRequestHeaders(req *http.Request, c gateway.Client) {
 		return
 	}
 	sid := codexSessionUUID(c)
+	reqID := newUUIDv4("req:" + c.BaseURL + ":" + sid)
 	req.Header.Set("User-Agent", gateway.DefaultCodexUA)
 	req.Header.Set("originator", gateway.DefaultCodexOriginator)
 	req.Header.Set("version", gateway.DefaultCodexCLIVersion)
 	req.Header.Set("OpenAI-Beta", "responses=experimental")
 	req.Header.Set("X-Codex-Window-ID", sid)
 	req.Header.Set("session_id", sid)
+	req.Header.Set("session-id", sid)
+	req.Header.Set("thread-id", sid)
+	req.Header.Set("x-client-request-id", reqID)
 }
 
 func codexSessionUUID(c gateway.Client) string {
@@ -649,6 +881,17 @@ func codexSessionUUID(c gateway.Client) string {
 	sum := sha256.Sum256([]byte("sess:" + c.BaseURL))
 	var u [16]byte
 	copy(u[:], sum[:16])
+	u[6] = (u[6] & 0x0f) | 0x40
+	u[8] = (u[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+}
+
+func newUUIDv4(fallbackSeed string) string {
+	var u [16]byte
+	if _, err := rand.Read(u[:]); err != nil {
+		sum := sha256.Sum256([]byte(fallbackSeed))
+		copy(u[:], sum[:16])
+	}
 	u[6] = (u[6] & 0x0f) | 0x40
 	u[8] = (u[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
@@ -676,16 +919,26 @@ func looksLikeSSE(contentType string, payload []byte) bool {
 	return bytes.HasPrefix(trimmed, []byte("event:")) || bytes.HasPrefix(trimmed, []byte("data:"))
 }
 
+type wireOutputItem struct {
+	ID               string `json:"id"`
+	Type             string `json:"type"`
+	EncryptedContent string `json:"encrypted_content"`
+}
+
+type wireErrorObj struct {
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+	Param   string `json:"param"`
+	Message string `json:"message"`
+}
+
 type wireResponseObj struct {
-	ID          string `json:"id"`
-	Object      string `json:"object"`
-	Status      string `json:"status"`
-	ServiceTier string `json:"service_tier"`
-	Output      []struct {
-		Type             string `json:"type"`
-		EncryptedContent string `json:"encrypted_content"`
-	} `json:"output"`
-	Usage *struct {
+	ID          string           `json:"id"`
+	Object      string           `json:"object"`
+	Status      string           `json:"status"`
+	ServiceTier string           `json:"service_tier"`
+	Output      []wireOutputItem `json:"output"`
+	Usage       *struct {
 		InputTokens        *int `json:"input_tokens"`
 		OutputTokens       *int `json:"output_tokens"`
 		InputTokensDetails *struct {
@@ -695,31 +948,33 @@ type wireResponseObj struct {
 			ReasoningTokens int `json:"reasoning_tokens"`
 		} `json:"output_tokens_details"`
 	} `json:"usage"`
-	Error *struct {
-		Type    string `json:"type"`
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	} `json:"error"`
+	Error *wireErrorObj `json:"error"`
 }
 
 type wireSSEEvent struct {
-	Type     string           `json:"type"`
-	Response *wireResponseObj `json:"response"`
-	Item     *struct {
-		Type             string `json:"type"`
-		EncryptedContent string `json:"encrypted_content"`
-	} `json:"item"`
-	Error *struct {
-		Type    string `json:"type"`
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	} `json:"error"`
+	Type           string           `json:"type"`
+	SequenceNumber *int             `json:"sequence_number"`
+	Response       *wireResponseObj `json:"response"`
+	Item           *wireOutputItem  `json:"item"`
+	Error          *wireErrorObj    `json:"error"`
+	// Flat ResponseErrorEvent fields emitted on `event: error` in OpenAI Responses SSE.
+	Code    string `json:"code"`
+	Param   string `json:"param"`
+	Message string `json:"message"`
 }
 
-func parseResponsesSSE(payload []byte, out *responsesResult) {
+func parseResponsesSSE(payload []byte, out *responsesResult) error {
 	payload = bytes.TrimPrefix(payload, []byte{0xef, 0xbb, 0xbf})
 	scanner := bufio.NewScanner(bytes.NewReader(payload))
-	scanner.Buffer(make([]byte, 0, 64*1024), maxSSEScanLineBytes)
+	maxLine := sseMaxLineBytes
+	if maxLine <= 0 {
+		maxLine = maxSSEScanLineBytes
+	}
+	initBuf := 64 * 1024
+	if initBuf > maxLine {
+		initBuf = maxLine
+	}
+	scanner.Buffer(make([]byte, 0, initBuf), maxLine)
 
 	var eventName string
 	var dataLines []string
@@ -772,7 +1027,12 @@ func parseResponsesSSE(payload []byte, out *responsesResult) {
 			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(trimmed, "data:")))
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		flush()
+		return err
+	}
 	flush()
+	return nil
 }
 
 func applySSEJSON(raw []byte, eventName string, out *responsesResult) bool {
@@ -784,9 +1044,31 @@ func applySSEJSON(raw []byte, eventName string, out *responsesResult) bool {
 	if evType == "" {
 		evType = strings.TrimSpace(eventName)
 	}
+	if ev.SequenceNumber != nil {
+		seq := *ev.SequenceNumber
+		if !out.hasLastSeq {
+			out.hasLastSeq = true
+			out.lastSeq = seq
+			out.SeqMonotonic = seq >= 0
+		} else {
+			if seq < out.lastSeq {
+				out.SeqMonotonic = false
+			}
+			out.lastSeq = seq
+		}
+		out.SeqSeen++
+	}
 	switch evType {
 	case "response.created":
 		out.HasCreated = true
+	case "response.in_progress":
+		out.HasInProgress = true
+	case "response.output_item.added":
+		out.HasOutputItemAdded = true
+	case "response.output_item.done":
+		out.HasOutputItemDone = true
+	case "response.output_text.delta":
+		out.HasOutputTextDelta = true
 	case "response.completed":
 		out.HasCompleted = true
 	case "response.incomplete":
@@ -794,25 +1076,24 @@ func applySSEJSON(raw []byte, eventName string, out *responsesResult) bool {
 	case "response.failed", "error":
 		out.HasFailed = true
 	}
-	if ev.Error != nil {
-		out.HasFailed = true
-		if ev.Error.Type != "" {
-			out.StreamErrType = ev.Error.Type
+	if evType == "error" {
+		if ev.Code != "" {
+			out.StreamErrCode = ev.Code
 		}
-		if ev.Error.Code != "" {
-			out.StreamErrCode = ev.Error.Code
+		if ev.Param != "" {
+			out.StreamErrParam = ev.Param
 		}
-		if ev.Error.Message != "" {
-			out.StreamErrMsg = ev.Error.Message
+		if ev.Message != "" {
+			out.StreamErrMsg = ev.Message
 		}
 	}
-	if ev.Item != nil && ev.Item.Type == "reasoning" {
-		if enc := strings.TrimSpace(ev.Item.EncryptedContent); enc != "" {
-			out.HasEncryptedContent = true
-			if len(enc) > out.EncryptedContentLen {
-				out.EncryptedContentLen = len(enc)
-			}
-		}
+	if ev.Error != nil {
+		out.HasFailed = true
+		applyStreamError(ev.Error, out)
+	}
+	if ev.Item != nil {
+		authoritativeEnc := evType == "response.output_item.done"
+		recordOutputItem(*ev.Item, authoritativeEnc, out)
 	}
 	if ev.Response != nil {
 		applyResponseObject(ev.Response, out)
@@ -839,25 +1120,10 @@ func applyResponseObject(resp *wireResponseObj, out *responsesResult) {
 		out.ServiceTier = resp.ServiceTier
 	}
 	if resp.Error != nil {
-		if resp.Error.Type != "" {
-			out.StreamErrType = resp.Error.Type
-		}
-		if resp.Error.Code != "" {
-			out.StreamErrCode = resp.Error.Code
-		}
-		if resp.Error.Message != "" {
-			out.StreamErrMsg = resp.Error.Message
-		}
+		applyStreamError(resp.Error, out)
 	}
 	for _, item := range resp.Output {
-		if item.Type == "reasoning" {
-			if enc := strings.TrimSpace(item.EncryptedContent); enc != "" {
-				out.HasEncryptedContent = true
-				if len(enc) > out.EncryptedContentLen {
-					out.EncryptedContentLen = len(enc)
-				}
-			}
-		}
+		recordOutputItem(item, true, out)
 	}
 	if resp.Usage != nil {
 		if resp.Usage.InputTokens != nil {
@@ -877,30 +1143,147 @@ func applyResponseObject(resp *wireResponseObj, out *responsesResult) {
 	}
 }
 
-func extractErrorMessage(payload []byte, status int) string {
+func applyStreamError(e *wireErrorObj, out *responsesResult) {
+	if e == nil {
+		return
+	}
+	if e.Type != "" {
+		out.StreamErrType = e.Type
+	}
+	if e.Code != "" {
+		out.StreamErrCode = e.Code
+	}
+	if e.Param != "" {
+		out.StreamErrParam = e.Param
+	}
+	if e.Message != "" {
+		out.StreamErrMsg = e.Message
+	}
+}
+
+func recordOutputItem(item wireOutputItem, authoritativeEnc bool, out *responsesResult) {
+	id := strings.TrimSpace(item.ID)
+	for _, prefix := range []string{"rs_", "msg_", "fc_"} {
+		if strings.HasPrefix(id, prefix) {
+			if out.ItemIDPrefixes == nil {
+				out.ItemIDPrefixes = make(map[string]bool)
+			}
+			out.ItemIDPrefixes[prefix] = true
+			break
+		}
+	}
+	if item.Type == "reasoning" {
+		out.HasReasoningItem = true
+		if enc := strings.TrimSpace(item.EncryptedContent); enc != "" {
+			out.HasEncryptedContent = true
+			if authoritativeEnc || len(enc) > out.EncryptedContentLen {
+				out.EncryptedContentLen = len(enc)
+			}
+		}
+	}
+}
+
+func formatItemPrefixes(m map[string]bool) string {
+	if len(m) == 0 {
+		return ""
+	}
+	var out []string
+	for _, p := range []string{"rs_", "msg_", "fc_"} {
+		if m[p] {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, "/")
+}
+
+func extractErrorInfo(payload []byte, status int, out *responsesResult) {
 	var parsed struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		Message string `json:"message"`
-		Detail  string `json:"detail"`
+		Error   *wireErrorObj `json:"error"`
+		Type    string        `json:"type"`
+		Code    string        `json:"code"`
+		Param   string        `json:"param"`
+		Message string        `json:"message"`
+		Detail  string        `json:"detail"`
 	}
 	if json.Unmarshal(payload, &parsed) == nil {
-		if msg := strings.TrimSpace(parsed.Error.Message); msg != "" {
-			return msg
+		if parsed.Error != nil {
+			out.ErrType = strings.TrimSpace(parsed.Error.Type)
+			out.ErrCode = strings.TrimSpace(parsed.Error.Code)
+			out.ErrParam = strings.TrimSpace(parsed.Error.Param)
+			if msg := strings.TrimSpace(parsed.Error.Message); msg != "" {
+				out.Err = msg
+				return
+			}
+		}
+		if out.ErrType == "" {
+			out.ErrType = strings.TrimSpace(parsed.Type)
+		}
+		if out.ErrCode == "" {
+			out.ErrCode = strings.TrimSpace(parsed.Code)
+		}
+		if out.ErrParam == "" {
+			out.ErrParam = strings.TrimSpace(parsed.Param)
 		}
 		if msg := strings.TrimSpace(parsed.Message); msg != "" {
-			return msg
+			out.Err = msg
+			return
 		}
 		if msg := strings.TrimSpace(parsed.Detail); msg != "" {
-			return msg
+			out.Err = msg
+			return
 		}
 	}
 	raw := strings.TrimSpace(string(payload))
 	if raw != "" && !strings.HasPrefix(strings.ToLower(raw), "<!doctype") && !strings.HasPrefix(strings.ToLower(raw), "<html") {
-		return clip(raw, 200)
+		out.Err = clip(raw, 200)
+		return
 	}
-	return fmt.Sprintf("HTTP %d", status)
+	out.Err = fmt.Sprintf("HTTP %d", status)
+}
+
+func formatHTTPErrDetail(res responsesResult) string {
+	var meta []string
+	if res.ErrCode != "" {
+		meta = append(meta, res.ErrCode)
+	} else if res.ErrType != "" {
+		meta = append(meta, res.ErrType)
+	}
+	if res.ErrParam != "" {
+		meta = append(meta, "param="+res.ErrParam)
+	}
+	msg := strings.TrimSpace(res.Err)
+	if len(meta) == 0 {
+		return msg
+	}
+	if msg == "" {
+		return strings.Join(meta, ", ")
+	}
+	return fmt.Sprintf("%s: %s", strings.Join(meta, ", "), msg)
+}
+
+func formatStreamErrDetail(res responsesResult) string {
+	var meta []string
+	if res.StreamErrCode != "" {
+		meta = append(meta, res.StreamErrCode)
+	} else if res.StreamErrType != "" {
+		meta = append(meta, res.StreamErrType)
+	}
+	if res.StreamErrParam != "" {
+		meta = append(meta, "param="+res.StreamErrParam)
+	}
+	msg := strings.TrimSpace(res.StreamErrMsg)
+	if len(meta) == 0 {
+		return msg
+	}
+	if msg == "" {
+		return strings.Join(meta, ", ")
+	}
+	return fmt.Sprintf("%s: %s", strings.Join(meta, ", "), msg)
+}
+
+func hasExplicitSoftlandMarker(body []byte) bool {
+	s := string(body)
+	return strings.Contains(s, "_bad_request_softland") || strings.Contains(s, `"badreq-`)
 }
 
 func probeTimeout(timeoutSeconds, capSeconds int) int {

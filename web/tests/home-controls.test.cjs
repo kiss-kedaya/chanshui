@@ -178,13 +178,18 @@ test("DetectPage renders 3 calibrated presets, collapsible custom options, hones
   assert.match(html, /约 \$1\.0–\$3\.5/);
   assert.match(html, /提交即分享 · 报告保留 30 天/);
 
-  // Key-storage honesty + Zero-Trust Local-Run Callout
+  // Key-storage honesty + Zero-Trust Local-Run Callout (relocated outside connection-card)
   assert.match(html, /id="remember-key"[^>]*type="checkbox"/);
   assert.doesNotMatch(html, /id="remember-key"[^>]*checked=""/);
   assert.match(html, /在本机浏览器加密记住密钥（AES-GCM）/);
   assert.match(html, /不放心填入付费 Key/);
   assert.match(html, /docker run --rm -p 8770:8770 ghcr\.io\/kiss-kedaya\/chanshui:latest/);
   assert.match(html, /https:\/\/github\.com\/kiss-kedaya\/chanshui\/releases\/latest/);
+  const cardMatch = html.match(/<section class="hero-card connection-card"[\s\S]*?<\/section>/);
+  assert.ok(cardMatch, "DetectPage should render .connection-card");
+  assert.doesNotMatch(cardMatch[0], /local-run-callout/, "local-run-callout must live outside primary .connection-card");
+  assert.match(cardMatch[0], /class="utility-strip"/);
+  assert.match(cardMatch[0], /class="local-run-jump"[^>]*href="#local-run"/);
 
   // Collapsible custom options retain all 5 fine-grained toggles cleanly
   assert.match(html, /<details class="custom-options">/);
@@ -261,6 +266,11 @@ test("home.css establishes non-trapping stacking clearance, wrapped ModelPicker 
   assert.match(css, /\.error-mark,\s*\.error-mark \.error-ring\s*\{\s*animation:\s*none;/);
   assert.match(css, /\.select-popover\[data-placement="top"\]/);
   assert.match(css, /@supports \(corner-shape: squircle\)\s*\{\s*\.opt-chip\s*\{\s*corner-shape:\s*round;/);
+  // Single-line key-storage bar overrides .field label/input and strips underline clutter
+  assert.match(css, /\.key-storage-row\s*\{[\s\S]*?display:\s*flex;[\s\S]*?align-items:\s*center;[\s\S]*?justify-content:\s*space-between;[\s\S]*?flex-wrap:\s*nowrap;/);
+  assert.match(css, /\.field label\.key-remember-toggle\s*\{[\s\S]*?display:\s*inline-flex;/);
+  assert.match(css, /\.key-remember-toggle input\[type="checkbox"\][\s\S]*?width:\s*15px;[\s\S]*?height:\s*15px;/);
+  assert.match(css, /\.key-storage-row \.key-forget\s*\{[\s\S]*?text-decoration:\s*none;/);
   // Mobile first-fold rescue & desktop duplicate-counter cleanup
   assert.match(css, /@media \(min-width: 761px\)\s*\{[\s\S]*?\.hero-stats\s*\{\s*display:\s*none;/);
   assert.match(css, /@media \(max-width: 760px\)\s*\{[\s\S]*?\.opening\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-direction:\s*column;[\s\S]*?\.opening > \.connection-card\s*\{[\s\S]*?order:\s*-1;/);
@@ -344,7 +354,19 @@ test("DetectPage translates presets, key honesty copy, and local-run callout acr
     }).default;
 
     const html = renderToStaticMarkup(React.createElement(DetectPage));
-    assert.doesNotMatch(html, /极速验真|完整体检|深度取证|高级自定义选项|不放心填入付费/, `Leaked Simplified Chinese on / in locale ${lang}`);
+    assert.doesNotMatch(html, /极速验真|完整体检|深度取证|高级自定义选项|不放心填入付费|本地零信任运行/, `Leaked Simplified Chinese on / in locale ${lang}`);
     assert.match(html, /docker run --rm -p 8770:8770 ghcr\.io\/kiss-kedaya\/chanshui:latest/);
+  }
+});
+
+test("FALLBACK_RELEASES localize cleanly to English without CJK leakage for non-zh locales", () => {
+  const { FALLBACK_RELEASES, localizeReleaseItems } = appRequire("@/lib/releases");
+  assert.ok(FALLBACK_RELEASES.length >= 10);
+  for (const rel of FALLBACK_RELEASES) {
+    const enItems = localizeReleaseItems(rel, "en");
+    assert.ok(Array.isArray(enItems) && enItems.length > 0, `Missing EN summary for ${rel.tag}`);
+    for (const line of enItems) {
+      assert.doesNotMatch(line, /[\u4e00-\u9fff]/, `Untranslated CJK in ${rel.tag} EN changelog: ${line}`);
+    }
   }
 });

@@ -684,3 +684,80 @@ test("ReportShare renders Certificate PNG export controls, alias pill, provenanc
   assert.match(html, /Export JSON/);
   assert.match(html, /<svg[^>]*aria-label="QR Code"/);
 });
+
+test("ResultCards renders GPTOfficialCard with channel_mode badge, new structural checks, and soft legacy checks without red fail badges", () => {
+  const ResultCardsZh = loadWithMockedI18n("../components/ResultCards.tsx", "zh").default;
+  const ResultCardsEn = loadWithMockedI18n("../components/ResultCards.tsx", "en").default;
+
+  const codexVerdict = {
+    protocol: "openai",
+    gpt_official: {
+      model: "gpt-5.4",
+      status: "official",
+      channel_mode: "official_codex",
+      service_tier: "default",
+      softland_detected: false,
+      hard_passed: 3,
+      hard_total: 3,
+      summary: "核心协议校验 3/3 全部通过（Codex OAuth / 官方网关适配）（service_tier=default），符合 OpenAI Responses 官方协议特征。",
+      checks: [
+        { name: "responses_wire", title: "Responses 原生协议", pass: true, detail: "SSE 协议完整（response.completed，id=resp_abc，in=5071，out=40，items=msg_，seq=4，含 Codex 默认指令，x-codex-turn-state）" },
+        { name: "input_strictness", title: "输入结构校验", pass: true, detail: "HTTP 400 严格拒绝非法 input content part (type=invalid_part_probe)（invalid_request_error）" },
+        { name: "protocol_strictness", title: "协议枚举校验", pass: true, detail: "HTTP 400 严格拒绝非法协议枚举 (text.format.type / include)（invalid_value）" },
+        { name: "param_passthrough", title: "采样参数透传", pass: false, soft: true, detail: "越界采样参数（temperature=99, top_p=5）已被网关剥离并返回 HTTP 200（常见于 Codex OAuth / 推理模型适配，参考项不扣分）" },
+        { name: "service_tier", title: "服务档位回显", pass: true, soft: true, detail: "service_tier=default" },
+        { name: "encrypted_reasoning", title: "加密推理块支持", pass: true, soft: true, detail: "返回原生 reasoning 推理块（rs_，未回显 encrypted_content）" },
+      ],
+    },
+  };
+
+  const zhHtml = renderToStaticMarkup(
+    React.createElement(ResultCardsZh, { verdict: codexVerdict, model: "gpt-5.4", loading: false }),
+  );
+  assert.match(zhHtml, /通道模式[\s\S]*?Codex OAuth \/ 官方网关/);
+  assert.match(zhHtml, /服务档位[\s\S]*?default/);
+  assert.match(zhHtml, /输入结构校验<\/i><b class="ok">通过<\/b>/);
+  assert.match(zhHtml, /协议枚举校验<\/i><b class="ok">通过<\/b>/);
+  assert.match(zhHtml, /采样参数透传<\/i><b class="skip">参考<\/b>/);
+  assert.doesNotMatch(zhHtml, /<b class="no">未通过<\/b>/);
+
+  const enHtml = renderToStaticMarkup(
+    React.createElement(ResultCardsEn, { verdict: codexVerdict, model: "gpt-5.4", loading: false }),
+  );
+  assert.match(enHtml, /Channel mode[\s\S]*?Codex OAuth \/ Official Gateway/);
+  assert.match(enHtml, /Input schema strictness<\/i><b class="ok">/);
+  assert.match(enHtml, /Protocol enum strictness<\/i><b class="ok">/);
+  assert.match(enHtml, /Sampling passthrough<\/i><b class="skip">/);
+  assert.doesNotMatch(enHtml, /[\u4e00-\u9fff]/, "English GPTOfficialCard must not leak Chinese characters");
+
+  // Reconciled legacy v0.1.110 report: param_strictness & reasoning_effort marked soft:true never show red "no"
+  const reconciledLegacy = {
+    protocol: "openai",
+    gpt_official: {
+      model: "gpt-5.4",
+      status: "official",
+      channel_mode: "official_codex",
+      service_tier: "default",
+      softland_detected: false,
+      hard_passed: 1,
+      hard_total: 1,
+      legacy_total_score: 90,
+      summary: "核心协议校验 1/1 全部通过（Codex OAuth / 官方网关适配）（service_tier=default），符合 OpenAI Responses 官方协议特征。",
+      checks: [
+        { name: "responses_wire", title: "Responses 原生协议", pass: true, detail: "SSE 协议完整（response.completed，id=resp_old，in=5071，out=40）" },
+        { name: "param_strictness", title: "参数边界校验", pass: false, soft: true, detail: "越界采样参数（temperature=99, top_p=5）已被网关剥离并返回 HTTP 200（常见于 Codex OAuth / 推理模型适配，已按新口径转为参考项不扣分）" },
+        { name: "reasoning_effort", title: "推理参数支持", pass: false, soft: true, detail: "非法 reasoning.effort 经网关归一化并返回 HTTP 200（常见于 Codex OAuth / 跨模型网关适配，已按新口径转为参考项不扣分）" },
+      ],
+    },
+  };
+  const legacyZh = renderToStaticMarkup(
+    React.createElement(ResultCardsZh, { verdict: reconciledLegacy, model: "gpt-5.4", loading: false }),
+  );
+  assert.match(legacyZh, /参数边界校验<\/i><b class="skip">参考<\/b>/);
+  assert.match(legacyZh, /推理参数支持<\/i><b class="skip">参考<\/b>/);
+  assert.doesNotMatch(legacyZh, /<b class="no">未通过<\/b>/);
+  const legacyEn = renderToStaticMarkup(
+    React.createElement(ResultCardsEn, { verdict: reconciledLegacy, model: "gpt-5.4", loading: false }),
+  );
+  assert.doesNotMatch(legacyEn, /[\u4e00-\u9fff]/, "English reconciled legacy GPTOfficialCard must not leak Chinese");
+});
