@@ -408,6 +408,7 @@ func Collect(ctx context.Context, c gateway.Client, model string, timeout int) (
 			Model:          model,
 			Prompt:         prompt,
 			MaxTokens:      512,
+			Stream:         protocol == "responses",
 			TimeoutSeconds: timeout,
 			Validate:       validateSample,
 			System:         []gateway.SystemBlock{{Text: systemText}},

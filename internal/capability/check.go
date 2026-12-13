@@ -43,7 +43,7 @@ func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Re
 	expectedSum := a + b
 	r := Result{Status: "unknown", Protocol: c.ProtocolFor(model)}
 	schema := map[string]any{"type": "object", "properties": map[string]any{"nonce": map[string]string{"type": "string"}, "sum": map[string]string{"type": "integer"}}, "required": []string{"nonce", "sum"}, "additionalProperties": false}
-	q := gateway.CallRequest{Model: model, Prompt: fmt.Sprintf("Call %s exactly once with nonce %s and sum equal to %d+%d. Do not print the arguments as prose. After the tool result arrives, reply only with the exact confirmation token from its result.", toolName, nonce, a, b), Tools: []gateway.ToolDefinition{{Name: toolName, Description: "Return diagnostic values without side effects.", Parameters: schema}}, ForceTool: toolName, MaxTokens: 512, TimeoutSeconds: timeout}
+	q := gateway.CallRequest{Model: model, Prompt: fmt.Sprintf("Call %s exactly once with nonce %s and sum equal to %d+%d. Do not print the arguments as prose. After the tool result arrives, reply only with the exact confirmation token from its result.", toolName, nonce, a, b), Tools: []gateway.ToolDefinition{{Name: toolName, Description: "Return diagnostic values without side effects.", Parameters: schema}}, ForceTool: toolName, MaxTokens: 512, Stream: r.Protocol == "responses", TimeoutSeconds: timeout}
 	m, e := c.CallMessages(ctx, q)
 	r.Attempts = m.Attempts
 	if e != nil {
@@ -79,6 +79,7 @@ func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Re
 	token := fmt.Sprintf("%s-%s", confirmPrefixes[int(confirmation[0])%len(confirmPrefixes)], hex.EncodeToString(confirmation[1:]))
 	c.PinProtocol(m.Protocol)
 	q.ForceTool = ""
+	q.Stream = m.Protocol == "responses"
 	q.ToolReply = &gateway.ToolReply{Call: m.ToolCalls[0], Output: token}
 	follow, err := c.CallMessages(ctx, q)
 	r.Attempts += follow.Attempts
@@ -112,7 +113,7 @@ func Web(ctx context.Context, c gateway.Client, model string, timeout int) (Resu
 		r.Reason = "Chat Completions没有统一的服务端联网工具协议；不根据模型自述判断联网。"
 		return r, nil
 	}
-	q := gateway.CallRequest{Model: model, Prompt: fmt.Sprintf("Use web search once to find the current latest release on github.com/golang/go/releases as of %s. Include the release tag and cite the source. Do not answer from memory.", time.Now().UTC().Format("2006-01-02")), WebSearch: true, MaxTokens: 1024, TimeoutSeconds: timeout}
+	q := gateway.CallRequest{Model: model, Prompt: fmt.Sprintf("Use web search once to find the current latest release on github.com/golang/go/releases as of %s. Include the release tag and cite the source. Do not answer from memory.", time.Now().UTC().Format("2006-01-02")), WebSearch: true, MaxTokens: 1024, Stream: r.Protocol == "responses", TimeoutSeconds: timeout}
 	m, e := c.CallMessages(ctx, q)
 	r.Attempts = m.Attempts
 	if e != nil {

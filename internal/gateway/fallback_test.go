@@ -533,3 +533,127 @@ func TestAutoPromptCacheKey400WithToolsStaysOnResponses(t *testing.T) {
 		t.Fatalf("sawChoice=%v, want [true true]", sawChoice)
 	}
 }
+
+func TestResponsesStreamRecoveryAndChatToolsReset(t *testing.T) {
+	t.Run("chinese_stream_only_message", func(t *testing.T) {
+		var responses, chat int
+		var sawStreams []bool
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if r.URL.Path != "/v1/responses" {
+				chat++
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			responses++
+			streamed, _ := body["stream"].(bool)
+			sawStreams = append(sawStreams, streamed)
+			if !streamed {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"本站只支持流式请求，请在客户端开启流式输出（\"stream\": true）"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":8,\"output_tokens\":2}}}\n\n"))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", Prompt: "hi", MaxTokens: 32})
+		if err != nil || m.Err != "" || m.Protocol != "responses" || m.Answer != "ok" || responses != 2 || chat != 0 {
+			t.Fatalf("m=%+v err=%v responses=%d chat=%d sawStreams=%v", m, err, responses, chat, sawStreams)
+		}
+		if len(sawStreams) != 2 || sawStreams[0] || !sawStreams[1] {
+			t.Fatalf("sawStreams=%v want [false true]", sawStreams)
+		}
+	})
+
+	t.Run("redacted_400_web_search_stays_on_responses", func(t *testing.T) {
+		var responses, chat int
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if r.URL.Path != "/v1/responses" {
+				chat++
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			responses++
+			if streamed, _ := body["stream"].(bool); !streamed {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"请求被拒绝"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"query\":\"golang\"}},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"done\",\"annotations\":[{\"type\":\"url_citation\",\"url\":\"https://go.dev\"}]}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n"))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", Prompt: "search", WebSearch: true, MaxTokens: 64})
+		if err != nil || m.Err != "" || m.Protocol != "responses" || !m.WebSearchCompleted || responses != 2 || chat != 0 {
+			t.Fatalf("m=%+v err=%v responses=%d chat=%d", m, err, responses, chat)
+		}
+	})
+
+	t.Run("responses_tools_stream_fallback_resets_chat_stream_false", func(t *testing.T) {
+		var responses, chat int
+		var chatStreamed bool
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			switch r.URL.Path {
+			case "/v1/responses":
+				responses++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"tools are not supported on responses"}}`))
+			case "/v1/chat/completions":
+				chat++
+				chatStreamed, _ = body["stream"].(bool)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []any{map[string]any{
+						"message":       map[string]any{"tool_calls": []any{map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": "audit_echo", "arguments": `{"nonce":"n","sum":42}`}}}},
+						"finish_reason": "tool_calls",
+					}},
+				})
+			default:
+				t.Fatalf("unexpected path %s", r.URL.Path)
+			}
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{
+			Model:     "gpt-6.3-astra",
+			Stream:    true,
+			Tools:     []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+			ForceTool: "audit_echo",
+		})
+		if err != nil || m.Err != "" || m.Protocol != "chat" || len(m.ToolCalls) != 1 || chat != 1 || chatStreamed || responses != 2 {
+			t.Fatalf("m=%+v err=%v responses=%d chat=%d chatStreamed=%v", m, err, responses, chat, chatStreamed)
+		}
+	})
+
+	t.Run("responses_refusal_block_and_stream_failed_detail", func(t *testing.T) {
+		var m Metrics
+		body := "data: {\"type\":\"response.refusal.delta\",\"delta\":\"Sorry, I cannot assist.\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"Sorry, I cannot assist.\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n"
+		if err := parseCompatibleStream(bytes.NewBufferString(body), "responses", &m); err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if m.StopReason != "refusal" || !strings.Contains(m.Answer, "Sorry, I cannot assist.") {
+			t.Fatalf("refusal metrics = %+v", m)
+		}
+
+		var failed Metrics
+		failedSSE := "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"invalid_prompt\",\"message\":\"violates usage policy\"}}}\n\n"
+		err := parseCompatibleStream(bytes.NewBufferString(failedSSE), "responses", &failed)
+		if err == nil || !strings.Contains(err.Error(), "invalid_prompt") {
+			t.Fatalf("expected invalid_prompt detail, got err=%v", err)
+		}
+	})
+}

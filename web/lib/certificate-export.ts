@@ -1188,6 +1188,18 @@ export function extractCertificateSections(input: CertificateInput): Certificate
         detail: clipText(k.error, 72),
         scoreLabel,
       });
+    } else if (k.status === "refused") {
+      items.push({
+        key: "knowledge",
+        title: tr("知识截止日期"),
+        status: "skip",
+        headline: tr("知识问答被拒（不计分）"),
+        detail: clipText(
+          tr("模型或通道策略拒绝了知识截止问答（常见于编程专用或严格风控模型，属正常行为，不计分）。"),
+          76,
+        ),
+        scoreLabel,
+      });
     } else {
       const cutoff = k.label || k.cutoff || tr("未判定");
       const status: CertificateSectionItem["status"] = k.web_suspect

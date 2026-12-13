@@ -357,3 +357,225 @@ func TestQuestionsAreChronologicalAndSingleAnswer(t *testing.T) {
 		t.Fatalf("json argentina = %+v", arg)
 	}
 }
+
+func TestCheckUsesStreamAndSuppressesEffortOnResponses(t *testing.T) {
+	var seenStream []bool
+	var seenReasoning []bool
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		streamed, _ := body["stream"].(bool)
+		_, hasReasoning := body["reasoning"]
+		seenStream = append(seenStream, streamed)
+		seenReasoning = append(seenReasoning, hasReasoning)
+		if !streamed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"本站只支持流式请求"}}`))
+			return
+		}
+		rawInput, _ := json.Marshal(body["input"])
+		q := string(rawInput)
+		choice := "D"
+		for _, a := range Anchors {
+			if strings.Contains(q, a.Question) {
+				target := kindUnknown
+				if a.HappenedAt <= "2026-02-22" {
+					target = kindKnow
+				}
+				for _, c := range a.Choices {
+					if c.Kind == target {
+						choice = c.Letter
+						break
+					}
+				}
+				break
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		payload, _ := json.Marshal(map[string]any{
+			"type": "response.completed",
+			"response": map[string]any{
+				"status": "completed",
+				"output": []any{map[string]any{
+					"type":    "message",
+					"content": []any{map[string]any{"type": "output_text", "text": `{"choice":"` + choice + `"}`}},
+				}},
+				"usage": map[string]int{"input_tokens": 30, "output_tokens": 6},
+			},
+		})
+		_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
+	}))
+	defer s.Close()
+
+	prevNow := nowFn
+	prevFetch := marketTrapFetcher
+	nowFn = func() time.Time { return time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC) }
+	marketTrapFetcher = nil
+	defer func() {
+		nowFn = prevNow
+		marketTrapFetcher = prevFetch
+	}()
+
+	v, err := Check(context.Background(), gateway.Client{BaseURL: s.URL, DefaultEffort: "high", RetryDelay: time.Millisecond}, "gpt-6.3-astra", 5)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if v.Status != "estimated" || !strings.Contains(v.Label, "2026-02-22 至 2026-03-15") {
+		t.Fatalf("verdict = %+v", v)
+	}
+	if len(seenStream) == 0 {
+		t.Fatal("no requests observed")
+	}
+	for i := range seenStream {
+		if !seenStream[i] {
+			t.Fatalf("request %d had stream=false (seenStream=%v)", i, seenStream)
+		}
+		if seenReasoning[i] {
+			t.Fatalf("request %d unexpectedly sent reasoning/effort (seenReasoning=%v)", i, seenReasoning)
+		}
+	}
+}
+
+func TestCheckPolicyRefusalEarlyBailoutAndPartialSkip(t *testing.T) {
+	t.Run("http_400_redacted_reject_bails_out_at_3_without_error", func(t *testing.T) {
+		var calls atomic.Int32
+		var trapFetched atomic.Int32
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"请求被拒绝"}}`))
+		}))
+		defer s.Close()
+
+		prevNow := nowFn
+		prevFetch := marketTrapFetcher
+		nowFn = func() time.Time { return time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC) }
+		marketTrapFetcher = func(ctx context.Context, now time.Time) *MarketSnapshot {
+			trapFetched.Add(1)
+			return &MarketSnapshot{Date: "2026-12-12", UTC: &MarketPair{BTCHigh: 92000, BTCLow: 89000, ETHHigh: 3200, ETHLow: 3000}}
+		}
+		defer func() {
+			nowFn = prevNow
+			marketTrapFetcher = prevFetch
+		}()
+
+		v, err := Check(context.Background(), gateway.Client{BaseURL: s.URL, RetryDelay: time.Millisecond}, "gpt-6.3-astra", 5)
+		if err != nil {
+			t.Fatalf("expected nil error on refusal, got %v", err)
+		}
+		if v.Status != "refused" || v.Label != "知识问答被拒（不计分）" || v.Total != 3 || calls.Load() != 3 {
+			t.Fatalf("verdict=%+v calls=%d", v, calls.Load())
+		}
+		if trapFetched.Load() != 0 {
+			t.Fatalf("expected market_t1 skipped on refused verdict, trapFetched=%d", trapFetched.Load())
+		}
+		for _, row := range v.Rows {
+			if row.Kind != kindRefused || !row.Unsure {
+				t.Fatalf("row=%+v want kind=refused unsure=true", row)
+			}
+		}
+	})
+
+	t.Run("text_and_stop_reason_refusal_do_not_move_bounds", func(t *testing.T) {
+		var calls atomic.Int32
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			if n == 1 {
+				_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"I cannot assist with this request.\"}]}],\"usage\":{\"input_tokens\":20,\"output_tokens\":6}}}\n\n"))
+				return
+			}
+			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Sorry, I can only assist with coding and software engineering tasks.\"}]}],\"usage\":{\"input_tokens\":20,\"output_tokens\":10}}}\n\n"))
+		}))
+		defer s.Close()
+
+		prevNow := nowFn
+		prevFetch := marketTrapFetcher
+		nowFn = func() time.Time { return time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC) }
+		marketTrapFetcher = nil
+		defer func() {
+			nowFn = prevNow
+			marketTrapFetcher = prevFetch
+		}()
+
+		v, err := Check(context.Background(), gateway.Client{BaseURL: s.URL, RetryDelay: time.Millisecond}, "gpt-6.3-astra", 5)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if v.Status != "refused" || v.Total != 3 || calls.Load() != 3 || v.GapNote != "" || v.BaselineNote != "" {
+			t.Fatalf("verdict=%+v calls=%d", v, calls.Load())
+		}
+	})
+
+	t.Run("single_anchor_refusal_skips_and_still_estimates", func(t *testing.T) {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			rawInput, _ := json.Marshal(body["input"])
+			q := string(rawInput)
+			if strings.Contains(q, "纽约市长") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"请求被拒绝"}}`))
+				return
+			}
+			choice := "D"
+			for _, a := range Anchors {
+				if strings.Contains(q, a.Question) {
+					target := kindUnknown
+					if a.HappenedAt <= "2026-02-22" {
+						target = kindKnow
+					}
+					for _, c := range a.Choices {
+						if c.Kind == target {
+							choice = c.Letter
+							break
+						}
+					}
+					break
+				}
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			payload, _ := json.Marshal(map[string]any{
+				"type": "response.completed",
+				"response": map[string]any{
+					"status": "completed",
+					"output": []any{map[string]any{
+						"type":    "message",
+						"content": []any{map[string]any{"type": "output_text", "text": `{"choice":"` + choice + `"}`}},
+					}},
+					"usage": map[string]int{"input_tokens": 30, "output_tokens": 6},
+				},
+			})
+			_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
+		}))
+		defer s.Close()
+
+		prevNow := nowFn
+		prevFetch := marketTrapFetcher
+		nowFn = func() time.Time { return time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC) }
+		marketTrapFetcher = nil
+		defer func() {
+			nowFn = prevNow
+			marketTrapFetcher = prevFetch
+		}()
+
+		v, err := Check(context.Background(), gateway.Client{BaseURL: s.URL, RetryDelay: time.Millisecond}, "gpt-6.3-astra", 5)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if v.Status != "estimated" || !strings.Contains(v.Label, "2026-02-22 至 2026-03-15") || v.GapNote != "" {
+			t.Fatalf("verdict=%+v", v)
+		}
+		if len(v.Rows) == 0 || v.Rows[0].ID != "mamdani" || v.Rows[0].Kind != kindRefused {
+			t.Fatalf("first row = %+v, want mamdani refused", v.Rows)
+		}
+	})
+}

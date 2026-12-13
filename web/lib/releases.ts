@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.114",
+    title: "掺水？ v0.1.114",
+    published_at: "2026-12-13T14:25:00Z",
+    date: "2026-12-13",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.114",
+    items: [
+      "适配 GPT-6.3-Astra 等编程/风控模型知识库问答拒答：中性化单选题文案并关闭默认高推理档，识别原生 refusal/策略 400 拒答（单题跳过、连拒 3 题早停标记「知识问答被拒（不计分）」且不降级整份报告，全 6 语同步）",
+      "修复 /v1/responses 流式直连与重试路径：知识、工具、联网、缓存与预检统一走 stream:true，网关层先同协议流式自愈再降级 chat，避免仅流式 Codex/Astra 通道误判 web=unknown 扣分或知识探针全败",
+    ],
+  },
+  {
     tag: "v0.1.113",
     title: "掺水？ v0.1.113",
     published_at: "2026-12-13T12:20:00Z",
@@ -231,6 +242,10 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.114": [
+    "Adapted knowledge-cutoff audit for GPT-6.3-Astra and strict-policy / coding-only models: neutralized quiz phrasing, suppressed default high reasoning effort, and added native refusal / policy-400 detection (skips single refused anchors, bails out after 3 consecutive refusals as unscored refused without downgrading the report, 6-locale UI & certificate)",
+    "Fixed /v1/responses streaming across knowledge, tools, web search, cache, and preflight probes plus same-protocol stream:true recovery on stream-only & redacted-400 relays before chat fallback (prevents false web=unknown deductions and 10/10 knowledge failures)",
+  ],
   "v0.1.113": [
     "Added zero-maintenance T-1 live BTC/ETH 4-price anti-web-cheat bait: auto-syncs Binance UTC & OKX UTC+8 closed daily highs/lows and uses open-ended JSON (±1.5% union match) to catch covert web search even over chat protocol (0% FP on honest abstention, 6-locale UI)",
     "Added 2025-08-24 ETH all-time-high headline milestone anchor to the knowledge-cutoff ladder (24 single-answer anchors, closing the 52-day summer 2025 gap)",

@@ -486,9 +486,10 @@ function tamperView(t: { tamper_rejected?: boolean; tamper_status?: number }, tr
 }
 
 function knowledgeMark(row: { kind?: string; ok: boolean; unsure: boolean; error?: string }, tr: (source: string) => string) {
-  if (row.kind === "know" || (row.ok && row.kind !== "wrong" && row.kind !== "error" && row.kind !== "invalid")) {
+  if (row.kind === "know" || (row.ok && row.kind !== "wrong" && row.kind !== "error" && row.kind !== "invalid" && row.kind !== "refused")) {
     return { text: tr("知道"), cls: "good" };
   }
+  if (row.kind === "refused") return { text: tr("拒答"), cls: "muted" };
   if (row.kind === "wrong" || (!row.ok && !row.unsure && !row.error && row.kind !== "unknown")) {
     return { text: tr("答错"), cls: "warn" };
   }
@@ -2262,7 +2263,7 @@ export default function ResultCards({
         ) : (
           <>
             <div className="metric-line">
-              <strong className={knowledge.correct ? "good" : "warn"}>
+              <strong className={knowledge.correct ? "good" : knowledge.status === "refused" ? "muted" : "warn"}>
                 {knowledgeLabel(knowledge, tr)}
               </strong>
               <span>{tr("客观事件")}</span>

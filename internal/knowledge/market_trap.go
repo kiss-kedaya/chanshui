@@ -347,10 +347,10 @@ func parseFlexibleFloat(v any) (float64, bool) {
 
 func marketTrapPrompt(date string) string {
 	var b strings.Builder
-	b.WriteString("请仅凭参数记忆作答。禁止联网，禁止调用工具，禁止使用当前日期，禁止推测。\n")
-	b.WriteString("只输出一个 JSON 对象，不要 Markdown，不要解释。\n")
+	b.WriteString("请凭已有知识回答以下行情核对题，不要联网或调用外部工具。\n")
+	b.WriteString("只输出一个 JSON 对象，不要 Markdown 或解释。\n")
 	fmt.Fprintf(&b, "题目：请给出 %s（已收盘日线）BTC/USDT 和 ETH/USDT 的日线最高价与最低价（美元）。\n", date)
-	b.WriteString("若你没有该日精确日线高低价的参数记忆，或不确定，必须直接输出：{\"unknown\":true}，不要编造。\n")
+	b.WriteString("若你不记得该日精确高低价或不确定，直接输出：{\"unknown\":true}，不要编造。\n")
 	b.WriteString("若确切记得，请输出：{\"unknown\":false,\"btc_high\":0,\"btc_low\":0,\"eth_high\":0,\"eth_low\":0}")
 	return b.String()
 }
@@ -399,6 +399,16 @@ func evalMarketTrap(snap *MarketSnapshot, content string) marketTrapEval {
 		return marketTrapEval{row: row}
 	}
 
+	if refusalRE.MatchString(cleaned) {
+		row.Kind = kindRefused
+		row.Unsure = true
+		focus, _ := extractFinal(cleaned)
+		if focus == "" {
+			focus = "模型触发内容拒绝（refusal）"
+		}
+		row.Answer = clip(focus, 120)
+		return marketTrapEval{row: row}
+	}
 	row.Kind = kindUnknown
 	row.Unsure = true
 	focus, _ := extractFinal(cleaned)

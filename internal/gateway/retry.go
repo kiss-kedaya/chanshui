@@ -225,6 +225,17 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 			effortFallback = true
 			adapted = true
 		}
+		// On /v1/responses, some Codex/Astra relays reject stream:false with a
+		// redacted generic 400 (e.g. "请求被拒绝" / "Upstream rejected the request").
+		// When a tool/web probe would otherwise downgrade to chat (or the redacted
+		// relay sentinel matches), retry once with Stream:true first while keeping
+		// ordinary permanent 400/422 errors single-shot.
+		if !adapted && isParamErr && !q.Stream && protocol == "responses" &&
+			(len(q.Tools) > 0 || q.WebSearch || strings.Contains(m.Err, "请求被拒绝") || strings.Contains(lowerErr, "upstream rejected the request")) &&
+			!strings.Contains(lowerErr, "tool_choice") && !strings.Contains(lowerErr, "tools") {
+			q.Stream = true
+			adapted = true
+		}
 		// Some gateways and newer Claude models (Opus 5.5 / Sonnet 5.5 / Fable 5.1+)
 		// reject forced tool selection even though they accept the declared tool.
 		// Drop ForceTool on the current protocol BEFORE falling back to chat so
@@ -240,6 +251,10 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 			toolCompatibility := m.Status == 400 && (len(q.Tools) > 0 || q.WebSearch)
 			if (baseProtocol == "responses" && unsupportedPath) || ((baseProtocol == "responses" || baseProtocol == "messages") && toolCompatibility) {
 				q.protocolOverride = "chat"
+				if len(q.Tools) > 0 {
+					// Chat streaming parser does not assemble delta.tool_calls; keep JSON for chat tool fallback.
+					q.Stream = false
+				}
 				adapted = true
 			}
 		}
@@ -286,9 +301,14 @@ func PermanentRequestError(status int) bool {
 
 func requiresStream(reason string) bool {
 	lower := strings.ToLower(reason)
+	if strings.Contains(reason, "只支持流式") || strings.Contains(reason, "仅支持流式") || strings.Contains(reason, "开启流式") {
+		return true
+	}
 	return strings.Contains(lower, "stream") && (strings.Contains(lower, "streaming is required") ||
-		strings.Contains(lower, "stream must be true") || strings.Contains(lower, "stream=true") ||
-		strings.Contains(lower, `only accepts "stream": true`) || strings.Contains(lower, "only supports streaming"))
+		strings.Contains(lower, "stream must be true") || strings.Contains(lower, "stream must be set to true") ||
+		strings.Contains(lower, "stream=true") || strings.Contains(lower, `set "stream": true`) ||
+		strings.Contains(lower, `only accepts "stream": true`) || strings.Contains(lower, "only accepts streaming") ||
+		strings.Contains(lower, "only supports streaming"))
 }
 
 func isPromptCacheKeyRejectionError(lower string) bool {

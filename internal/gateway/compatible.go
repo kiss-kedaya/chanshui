@@ -351,20 +351,28 @@ func extractReasoningText(reasoningContent string, reasoning json.RawMessage) st
 func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 	extractToolEvidence(raw, protocol, m)
 	var d struct {
-		Error         json.RawMessage
-		Status        string
+		Error             json.RawMessage
+		Status            string
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
 		Usage         map[string]json.RawMessage
 		UsageMetadata *struct {
 			ThoughtsTokenCount *int `json:"thoughtsTokenCount"`
 		} `json:"usageMetadata"`
 		Output []struct {
 			Type    string
-			Content []struct{ Type, Text string }
+			Content []struct {
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Refusal string `json:"refusal"`
+			}
 			Summary []struct{ Type, Text string }
 		}
 		Choices []struct {
 			Message struct {
 				Content          string          `json:"content"`
+				Refusal          string          `json:"refusal"`
 				ReasoningContent string          `json:"reasoning_content"`
 				Reasoning        json.RawMessage `json:"reasoning"`
 			} `json:"message"`
@@ -388,6 +396,8 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 		if d.Output == nil {
 			return fmt.Errorf("missing response output")
 		}
+		sawRefusal := false
+		var refusalText string
 		for _, o := range d.Output {
 			if o.Type == "reasoning" {
 				m.HasReasoningBlock = true
@@ -399,25 +409,46 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 				switch b.Type {
 				case "output_text":
 					m.Answer += b.Text
+				case "refusal":
+					sawRefusal = true
+					if b.Refusal != "" {
+						refusalText += b.Refusal
+					} else if b.Text != "" {
+						refusalText += b.Text
+					}
 				case "reasoning_text", "summary_text":
 					m.HasReasoningBlock = true
 					m.ThinkingText += b.Text
 				}
 			}
 		}
+		if m.Answer == "" && refusalText != "" {
+			m.Answer = refusalText
+		}
 		m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
 		if m.ThinkLen > 0 {
 			m.HasReasoningBlock = true
 		}
 		m.StopReason = "end_turn"
-		if d.Status == "incomplete" {
-			m.StopReason = "max_tokens"
+		if sawRefusal {
+			m.StopReason = "refusal"
+		} else if d.Status == "incomplete" {
+			if d.IncompleteDetails != nil && d.IncompleteDetails.Reason == "content_filter" {
+				m.StopReason = "refusal"
+			} else {
+				m.StopReason = "max_tokens"
+			}
 		}
 	} else {
 		if len(d.Choices) == 0 {
 			return fmt.Errorf("missing choices")
 		}
 		m.Answer = d.Choices[0].Message.Content
+		sawRefusal := false
+		if m.Answer == "" && d.Choices[0].Message.Refusal != "" {
+			m.Answer = d.Choices[0].Message.Refusal
+			sawRefusal = true
+		}
 		if hasReasoningValue(d.Choices[0].Message.ReasoningContent, d.Choices[0].Message.Reasoning) {
 			m.HasReasoningBlock = true
 		}
@@ -428,6 +459,8 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 		m.StopReason = d.Choices[0].FinishReason
 		if m.StopReason == "length" {
 			m.StopReason = "max_tokens"
+		} else if sawRefusal || m.StopReason == "content_filter" {
+			m.StopReason = "refusal"
 		}
 	}
 	return nil
@@ -436,6 +469,7 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 	scanner := bufio.NewScanner(io.LimitReader(body, 8<<20))
 	scanner.Buffer(make([]byte, 65536), 4<<20)
 	var lines []string
+	var sawStreamRefusal bool
 	flush := func() error {
 		if len(lines) == 0 {
 			return nil
@@ -458,6 +492,7 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 			Choices []struct {
 				Delta struct {
 					Content          string          `json:"content"`
+					Refusal          string          `json:"refusal"`
 					ReasoningContent string          `json:"reasoning_content"`
 					Reasoning        json.RawMessage `json:"reasoning"`
 				} `json:"delta"`
@@ -467,7 +502,10 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 		if err := json.Unmarshal([]byte(raw), &d); err != nil {
 			return fmt.Errorf("invalid SSE JSON")
 		}
-		if d.Type == "error" || d.Type == "response.failed" || len(d.Error) > 0 {
+		if d.Type == "error" || d.Type == "response.failed" || (len(d.Error) > 0 && string(d.Error) != "null") {
+			if detail := extractStreamErrorDetail(d.Error, d.Response); detail != "" {
+				return fmt.Errorf("upstream stream error: %s", detail)
+			}
 			return fmt.Errorf("upstream stream error")
 		}
 		if d.UsageMetadata != nil && d.UsageMetadata.ThoughtsTokenCount != nil {
@@ -479,6 +517,9 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 		if protocol == "responses" {
 			switch d.Type {
 			case "response.output_text.delta":
+				m.Answer += d.Delta
+			case "response.refusal.delta":
+				sawStreamRefusal = true
 				m.Answer += d.Delta
 			case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 				m.HasReasoningBlock = true
@@ -492,6 +533,9 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 				if err := parseCompatibleJSON(d.Response, protocol, m); err != nil {
 					return err
 				}
+				if sawStreamRefusal && m.StopReason != "refusal" {
+					m.StopReason = "refusal"
+				}
 				if m.ThinkingText == "" && prevThinking != "" {
 					m.ThinkingText = prevThinking
 					m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
@@ -502,6 +546,10 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 		} else {
 			for _, c := range d.Choices {
 				m.Answer += c.Delta.Content
+				if c.Delta.Refusal != "" {
+					sawStreamRefusal = true
+					m.Answer += c.Delta.Refusal
+				}
 				if hasReasoningValue(c.Delta.ReasoningContent, c.Delta.Reasoning) {
 					m.HasReasoningBlock = true
 				}
@@ -513,6 +561,8 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 					m.StopReason = *c.FinishReason
 					if m.StopReason == "length" {
 						m.StopReason = "max_tokens"
+					} else if sawStreamRefusal || m.StopReason == "content_filter" {
+						m.StopReason = "refusal"
 					}
 				}
 			}
@@ -571,6 +621,52 @@ func userWireContent(q CallRequest, protocol string) any {
 		parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": dataURL(img)}})
 	}
 	return parts
+}
+
+func extractStreamErrorDetail(errRaw, respRaw json.RawMessage) string {
+	parseErr := func(raw json.RawMessage) string {
+		if len(raw) == 0 || string(raw) == "null" {
+			return ""
+		}
+		var s string
+		if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+		var obj struct {
+			Code    string `json:"code"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(raw, &obj) == nil {
+			parts := make([]string, 0, 2)
+			if obj.Code != "" {
+				parts = append(parts, obj.Code)
+			} else if obj.Type != "" {
+				parts = append(parts, obj.Type)
+			}
+			if obj.Message != "" {
+				parts = append(parts, obj.Message)
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, ": ")
+			}
+		}
+		return ""
+	}
+	if s := parseErr(errRaw); s != "" {
+		return s
+	}
+	if len(respRaw) > 0 && string(respRaw) != "null" {
+		var env struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(respRaw, &env) == nil {
+			if s := parseErr(env.Error); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
 }
 
 func dataURL(img Image) string {

@@ -63,6 +63,14 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.114", Title: "掺水？ v0.1.114", PublishedAt: "2026-12-13T14:25:00Z", Date: "2026-12-13",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.114",
+		Items: []string{
+			"适配 GPT-6.3-Astra 等编程/风控模型知识库问答拒答：中性化单选题文案并关闭默认高推理档，识别原生 refusal/策略 400 拒答（单题跳过、连拒 3 题早停标记「知识问答被拒（不计分）」且不降级整份报告，全 6 语同步）",
+			"修复 /v1/responses 流式直连与重试路径：知识、工具、联网、缓存与预检统一走 stream:true，网关层先同协议流式自愈再降级 chat，避免仅流式 Codex/Astra 通道误判 web=unknown 扣分或知识探针全败",
+		},
+	},
+	{
 		Tag: "v0.1.113", Title: "掺水？ v0.1.113", PublishedAt: "2026-12-13T12:20:00Z", Date: "2026-12-13",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.113",
 		Items: []string{

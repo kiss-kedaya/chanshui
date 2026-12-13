@@ -623,10 +623,21 @@ test("GPT official error-i18n templates translate cleanly across all non-zh loca
     assert.ok(liveTrapOut && !liveTrapOut.includes("{date}") && liveTrapOut.includes("2026-12-12"), `Bad live trap translation in ${lang}: ${liveTrapOut}`);
     const baitLabel = tr("昨日 BTC/ETH 日线四价诱饵");
     assert.ok(baitLabel && baitLabel !== "昨日 BTC/ETH 日线四价诱饵", `Missing bait label in ${lang}`);
+    const refusedLabel = tr("知识问答被拒（不计分）");
+    assert.ok(refusedLabel && refusedLabel !== "知识问答被拒（不计分）", `Missing refused label in ${lang}`);
+    const refusedReason = tr("模型或通道策略拒绝了知识截止问答（常见于编程专用或严格风控模型，属正常行为，不计分）。");
+    assert.ok(refusedReason && refusedReason !== "模型或通道策略拒绝了知识截止问答（常见于编程专用或严格风控模型，属正常行为，不计分）。", `Missing refused reason in ${lang}`);
+    const refusedMark = tr("拒答");
+    if (lang !== "zh-Hant") {
+      assert.ok(refusedMark && refusedMark !== "拒答", `Missing refused mark in ${lang}`);
+    }
     if (lang === "en" || lang === "ko" || lang === "ru") {
       assert.doesNotMatch(baseOut, /[\u4e00-\u9fff]/, `Leaked CJK in knowledge baseline (${lang}): ${baseOut}`);
       assert.doesNotMatch(liveTrapOut, /[\u4e00-\u9fff]/, `Leaked CJK in live trap (${lang}): ${liveTrapOut}`);
       assert.doesNotMatch(baitLabel, /[\u4e00-\u9fff]/, `Leaked CJK in bait label (${lang}): ${baitLabel}`);
+      assert.doesNotMatch(refusedLabel, /[\u4e00-\u9fff]/, `Leaked CJK in refused label (${lang}): ${refusedLabel}`);
+      assert.doesNotMatch(refusedReason, /[\u4e00-\u9fff]/, `Leaked CJK in refused reason (${lang}): ${refusedReason}`);
+      assert.doesNotMatch(refusedMark, /[\u4e00-\u9fff]/, `Leaked CJK in refused mark (${lang}): ${refusedMark}`);
     }
   }
 });

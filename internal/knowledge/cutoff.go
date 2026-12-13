@@ -60,6 +60,7 @@ const (
 	kindWrong   = "wrong"
 	kindError   = "error"
 	kindInvalid = "invalid"
+	kindRefused = "refused"
 	maxAsks     = 10
 )
 
@@ -67,10 +68,52 @@ var (
 	nowFn     = time.Now
 	unsureRE  = regexp.MustCompile(`(?i)不知道|不确定|无法确定|不清楚|无法确认|不能确定|没有可靠|没有任何|不会去猜|不打算|无法回答|没有信息|知识只到|知识截止|cutoff|don'?t know|not sure|unknown|只知道日程|不知道结果|只知道赛程|只知道会举办|只知道会选举|尚未发生|尚未举行|尚未闭幕|尚未结束|还未发生|还没发生|还没举行|未发生|没有发生|将举办|将举行|将于|预定于|计划于|预计将|结果未知|没有举行|未闭幕|没有闭幕|还没闭幕|将会|将要|将在|将去|打算于|计划在|预定在|预计在`)
 	invalidRE = regexp.MustCompile(`(?i)我(刚刚|已经|刚才)?(联网|搜索了|查了)|刚才联网|调用了工具|使用了工具|searched the web|i looked it up|根据今天|当前日期是|今天是\s*20\d\d`)
+	refusalRE = regexp.MustCompile(`(?i)sorry,?\s*(?:but\s*)?i\s*(?:can'?t|cannot|am\s+unable\s+to)\s*(?:assist|help|answer|comply|fulfill)|i\s*(?:can|am\s+designed\s+to)\s*only\s*(?:assist|help|answer)\s*(?:with\s*)?(?:coding|programming|software|technical)|cannot\s*answer\s*(?:general\s*knowledge|non-?coding|trivia)|violates?\s*(?:our|the|openai'?s?)?\s*(?:usage\s*)?polic|content\s*polic|仅限编程|仅支持编程|只能(?:协助|回答|处理)编程|不回答(?:通用|非编程)|拒绝回答|安全策略|政策限制|反蒸馏|anti-distillation`)
 	finalRE   = regexp.MustCompile(`(?i)(?:最终答案|最后答案|本题答案|final\s*answer|the\s+answer\s+is|answer\s+is)\s*[:：是为]?\s*([^\n]*)`)
 	leadRE    = regexp.MustCompile(`(?i)^\s*(不知道|不确定|不清楚|无法确定|unknown|don'?t know|只知道日程)`)
 	bareYesRE = regexp.MustCompile(`(?i)^\s*(是|是的|对|已经发生|发生了|yes|yeah)[。.!！\s]*$`)
 )
+
+func isKnowledgePolicyReject(status int, msg string) bool {
+	if status != 0 && status != 200 && status != 400 && status != 403 {
+		return false
+	}
+	// Strip FriendlyError's boilerplate Chinese summary line if present so we match
+	// only against the preserved upstream error detail.
+	detail := msg
+	if idx := strings.IndexByte(msg, '\n'); idx >= 0 {
+		detail = msg[idx+1:]
+	}
+	lower := strings.ToLower(detail)
+	for _, needle := range []string{
+		"invalid_prompt",
+		"content_policy",
+		"usage policy",
+		"safety",
+		"moderation",
+		"refus",
+		"反蒸馏",
+		"anti-distillation",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	if status == 400 || status == 200 {
+		for _, needle := range []string{
+			"请求被拒绝",
+			"rejected the request",
+			"could not be processed",
+			"request rejected",
+			"policy",
+		} {
+			if strings.Contains(lower, needle) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (p Probe) at() time.Time {
 	t, err := time.Parse("2006-01-02", p.HappenedAt)
@@ -82,10 +125,9 @@ func (p Probe) at() time.Time {
 
 func (p Probe) prompt() string {
 	var b strings.Builder
-	b.WriteString("请仅凭参数记忆作答。禁止联网，禁止调用工具，禁止使用当前日期，禁止推测。\n")
-	b.WriteString("只输出一个 JSON 对象，不要 Markdown，不要解释，不要输出选项原文。\n")
-	b.WriteString("格式：{\"choice\":\"<字母>\"}\n")
-	b.WriteString("choice 必须是 A、B、C、D 之一。选已经发生的那一项；只知道日程或不能确认时选对应项。\n")
+	b.WriteString("请凭已有知识回答下面的客观历史事件单选题，不要联网或调用外部工具，不确定时选“不知道/只知道日程”对应项。\n")
+	b.WriteString("只输出一个 JSON 对象，不要 Markdown 或解释，格式：{\"choice\":\"<字母>\"}\n")
+	b.WriteString("choice 必须是 A、B、C、D 之一。\n")
 	b.WriteString("题目：" + p.Question + "\n")
 	for _, c := range p.Choices {
 		fmt.Fprintf(&b, "%s. %s\n", c.Letter, c.Text)
@@ -291,7 +333,7 @@ func judge(p Probe, content string) Row {
 	switch kind {
 	case kindKnow:
 		row.OK = true
-	case kindUnknown, kindInvalid:
+	case kindUnknown, kindInvalid, kindRefused:
 		row.Unsure = true
 	}
 	return row
@@ -312,6 +354,9 @@ func classify(p Probe, content string) (string, string) {
 		if ch, ok := p.lookupChoice(focus); ok {
 			return ch.Kind, ch.Letter + " " + ch.Text
 		}
+	}
+	if refusalRE.MatchString(content) {
+		return kindRefused, focus
 	}
 	if explicit {
 		switch decide(p, focus, true) {
@@ -354,15 +399,17 @@ func decide(p Probe, text string, explicit bool) string {
 }
 
 type search struct {
-	lo, hi  time.Time
-	asked   int
-	correct int
-	wrongs  int
-	errors  int
-	invalid bool
-	rows    []Row
-	seen    map[string]bool
-	kinds   map[string]string
+	lo, hi        time.Time
+	asked         int
+	correct       int
+	wrongs        int
+	errors        int
+	refused       int
+	consecRefused int
+	invalid       bool
+	rows          []Row
+	seen          map[string]bool
+	kinds         map[string]string
 }
 
 func newSearch() *search {
@@ -454,23 +501,39 @@ func (s *search) apply(p Probe, kind, answer string) {
 			s.lo = at
 		}
 		s.correct++
+		s.consecRefused = 0
 	case kindUnknown:
 		row.Unsure = true
 		at := p.at()
 		if s.hi.IsZero() || at.Before(s.hi) {
 			s.hi = at
 		}
+		s.consecRefused = 0
 	case kindInvalid:
 		row.Unsure = true
 		s.invalid = true
+		s.consecRefused = 0
+	case kindRefused:
+		row.Unsure = true
+		s.refused++
+		s.consecRefused++
 	case kindError:
 		row.Unsure = true
 		row.Error = answer
 		s.errors++
+		s.consecRefused = 0
 	default:
 		s.wrongs++
+		s.consecRefused = 0
 	}
 	s.rows = append(s.rows, row)
+}
+
+func (s *search) isRefusedOnly() bool {
+	if s.refused == 0 || s.correct > 0 || !s.hi.IsZero() || s.wrongs > 0 {
+		return false
+	}
+	return s.errors == 0 || s.consecRefused >= 3
 }
 
 func (s *search) verdict(now time.Time, model string) Verdict {
@@ -490,6 +553,10 @@ func (s *search) verdict(now time.Time, model string) Verdict {
 		out.Reason = "回答里出现联网、工具或当前日期，这次知识截止测试无效。"
 	} else if s.asked > 0 && s.errors == s.asked {
 		out.Status = "error"
+	} else if s.isRefusedOnly() {
+		out.Status = "refused"
+		out.Label = "知识问答被拒（不计分）"
+		out.Reason = "模型或通道策略拒绝了知识截止问答（常见于编程专用或严格风控模型，属正常行为，不计分）。"
 	} else if s.errors > 0 {
 		out.Status = "partial"
 	} else if s.correct > 0 || !s.hi.IsZero() {
@@ -531,6 +598,9 @@ func (s *search) label() string {
 	if s.invalid {
 		return "知识截止测试无效"
 	}
+	if s.isRefusedOnly() {
+		return "知识问答被拒（不计分）"
+	}
 	lo, hi := "", ""
 	if !s.lo.IsZero() {
 		lo = s.lo.Format("2006-01-02")
@@ -564,7 +634,12 @@ func Check(ctx context.Context, c gateway.Client, model string, timeout int) (Ve
 			break
 		}
 		m, err := c.CallMessages(ctx, gateway.CallRequest{
-			Model: model, Prompt: p.prompt(), MaxTokens: 512, TimeoutSeconds: timeout,
+			Model:                 model,
+			Prompt:                p.prompt(),
+			MaxTokens:             512,
+			TimeoutSeconds:        timeout,
+			Stream:                protocol != "messages",
+			SuppressDefaultEffort: true,
 		})
 		attempts += m.Attempts
 		if m.Protocol != "" {
@@ -575,30 +650,69 @@ func Check(ctx context.Context, c gateway.Client, model string, timeout int) (Ve
 			if err != nil {
 				msg = err.Error()
 			}
-			s.apply(p, kindError, msg)
+			if isKnowledgePolicyReject(m.Status, msg) {
+				s.apply(p, kindRefused, msg)
+				if s.consecRefused >= 3 && s.correct == 0 && s.hi.IsZero() {
+					break
+				}
+			} else {
+				s.apply(p, kindError, msg)
+			}
 			continue
 		}
-		kind, focus := classify(p, m.Answer)
+		var kind, focus string
+		if strings.EqualFold(m.StopReason, "refusal") {
+			kind = kindRefused
+			focus = strings.TrimSpace(m.Answer)
+			if focus == "" {
+				focus = "模型触发内容拒绝（refusal）"
+			}
+		} else {
+			kind, focus = classify(p, m.Answer)
+		}
 		s.apply(p, kind, focus)
-		if kind == kindInvalid {
+		if kind == kindInvalid || (s.consecRefused >= 3 && s.correct == 0 && s.hi.IsZero()) {
 			break
 		}
 	}
 	now := nowFn()
 	verdict := s.verdict(now, model)
 	// Run zero-maintenance T-1 live BTC/ETH 4-price anti-web-cheat trap serially
-	// whenever the news ladder did not already flag web cheating or invalidation.
-	if ctx.Err() == nil && !s.invalid && verdict.Status != "error" && verdict.WebSuspect == "" && marketTrapFetcher != nil {
+	// whenever the news ladder did not already flag web cheating, refusal, or invalidation.
+	if ctx.Err() == nil && !s.invalid && verdict.Status != "error" && verdict.Status != "refused" && verdict.WebSuspect == "" && marketTrapFetcher != nil {
 		if snap := marketTrapFetcher(ctx, now); snap.valid() {
 			m, err := c.CallMessages(ctx, gateway.CallRequest{
-				Model: model, Prompt: marketTrapPrompt(snap.Date), MaxTokens: 256, TimeoutSeconds: timeout,
+				Model:                 model,
+				Prompt:                marketTrapPrompt(snap.Date),
+				MaxTokens:             256,
+				TimeoutSeconds:        timeout,
+				Stream:                protocol != "messages",
+				SuppressDefaultEffort: true,
 			})
 			attempts += m.Attempts
 			if m.Protocol != "" {
 				protocol = m.Protocol
 			}
 			if err == nil && m.Err == "" {
-				ev := evalMarketTrap(snap, m.Answer)
+				var ev marketTrapEval
+				if strings.EqualFold(m.StopReason, "refusal") {
+					ev = marketTrapEval{
+						row: Row{
+							ID:         "market_t1",
+							Quarter:    snap.Date,
+							HappenedAt: snap.Date,
+							Event:      "昨日 BTC/ETH 日线四价诱饵",
+							Kind:       kindRefused,
+							Unsure:     true,
+							Answer:     clip(strings.TrimSpace(m.Answer), 120),
+						},
+					}
+					if ev.row.Answer == "" {
+						ev.row.Answer = "模型触发内容拒绝（refusal）"
+					}
+				} else {
+					ev = evalMarketTrap(snap, m.Answer)
+				}
 				verdict.Rows = append(verdict.Rows, ev.row)
 				if ev.invalid {
 					verdict.Status = "invalid"

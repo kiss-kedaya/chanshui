@@ -1058,7 +1058,7 @@ func (s *Server) preflight(ctx context.Context, g *gateway.Client, q Request) (m
 	if timeout <= 0 || timeout > 20 {
 		timeout = 20
 	}
-	probeReq := gateway.CallRequest{Model: q.Model, Prompt: "hi", MaxTokens: 8, TimeoutSeconds: timeout, SuppressDefaultEffort: true}
+	probeReq := gateway.CallRequest{Model: q.Model, Prompt: "hi", MaxTokens: 8, Stream: g.ProtocolFor(q.Model) == "responses", TimeoutSeconds: timeout, SuppressDefaultEffort: true}
 	m, err := g.CallMessages(ctx, probeReq)
 	if err != nil {
 		if ctx.Err() == nil && isHardDeadHostError(err.Error()) {
