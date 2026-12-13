@@ -161,7 +161,14 @@ function trKnowledgeGap(text: string, tr: Translator): string {
 function trKnowledgeSuspect(text: string, tr: Translator): string {
   const m = text.match(/^答对了 (\d+) 天前的事件（(.+)），疑似联网$/);
   if (m) return tr("答对了 {days} 天前的事件（{event}），疑似联网", { days: m[1], event: m[2] });
+  const live = text.match(/^命中昨日（([0-9-]+)）BTC\/ETH 实时日线四价（误差 ≤1\.5%），疑似偷偷联网$/);
+  if (live) return tr("命中昨日（{date}）BTC/ETH 实时日线四价（误差 ≤1.5%），疑似偷偷联网", { date: live[1] });
   return tr(text);
+}
+
+function trKnowledgeEvent(event: string, tr: Translator): string {
+  if (event === "昨日 BTC/ETH 日线四价诱饵") return tr("昨日 BTC/ETH 日线四价诱饵");
+  return event;
 }
 
 function trKnowledgeBaseline(text: string, tr: Translator): string {
@@ -172,6 +179,9 @@ function trKnowledgeBaseline(text: string, tr: Translator): string {
 
 function trKnowledgeReason(reason: string, tr: Translator): string {
   if (!reason) return "";
+  const isSuspect = (s: string) =>
+    /^答对了 (\d+) 天前的事件（(.+)），疑似联网$/.test(s) ||
+    /^命中昨日（([0-9-]+)）BTC\/ETH 实时日线四价（误差 ≤1\.5%），疑似偷偷联网$/.test(s);
   const segs = reason
     .split(/(?<=。)\s*/)
     .map((s) => s.trim())
@@ -179,7 +189,7 @@ function trKnowledgeReason(reason: string, tr: Translator): string {
   if (segs.length <= 1) {
     const clean = reason.replace(/。$/, "");
     if (/^有 (\d+) 题结果对不上，未用它们移动边界$/.test(clean)) return trKnowledgeGap(clean, tr);
-    if (/^答对了 (\d+) 天前的事件（(.+)），疑似联网$/.test(clean)) return trKnowledgeSuspect(clean, tr);
+    if (isSuspect(clean)) return trKnowledgeSuspect(clean, tr);
     if (/^实测知识上界早于该型号常见基线（预期 ≥ ([0-9-]+)），疑似降代或套壳旧模型$/.test(clean))
       return trKnowledgeBaseline(clean, tr);
     return tr(reason);
@@ -189,7 +199,7 @@ function trKnowledgeReason(reason: string, tr: Translator): string {
   const mapped = segs.map((seg) => {
     const clean = seg.replace(/。$/, "");
     if (/^有 (\d+) 题结果对不上，未用它们移动边界$/.test(clean)) return endSentence(trKnowledgeGap(clean, tr));
-    if (/^答对了 (\d+) 天前的事件（(.+)），疑似联网$/.test(clean)) return endSentence(trKnowledgeSuspect(clean, tr));
+    if (isSuspect(clean)) return endSentence(trKnowledgeSuspect(clean, tr));
     if (/^实测知识上界早于该型号常见基线（预期 ≥ ([0-9-]+)），疑似降代或套壳旧模型$/.test(clean))
       return endSentence(trKnowledgeBaseline(clean, tr));
     return tr(seg);
@@ -2267,7 +2277,7 @@ export default function ResultCards({
                   <li key={row.id}>
                     <b className={knowledgeMark(row, tr).cls}>{knowledgeMark(row, tr).text}</b>
                     <span>{row.happened_at || row.quarter}</span>
-                    <span>{row.event}</span>
+                    <span>{trKnowledgeEvent(row.event, tr)}</span>
                   </li>
                 ))}
               </ul>

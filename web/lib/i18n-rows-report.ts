@@ -7607,4 +7607,20 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "실측 지식 상한이 이 모델의 일반 기준보다 이릅니다(예상 ≥ {date}). 구형 모델 대체 가능성이 있습니다",
     "Измеренная граница знаний раньше типичного базового уровня модели (ожидалось ≥ {date}); возможна подмена старой моделью",
   ],
+  [
+    "命中昨日（{date}）BTC/ETH 实时日线四价（误差 ≤1.5%），疑似偷偷联网",
+    "Matched yesterday's ({date}) live BTC/ETH daily high & low within ±1.5%; suspected covert web search",
+    "命中昨日（{date}）BTC/ETH 即時日線四價（誤差 ≤1.5%），疑似偷偷聯網",
+    "昨日（{date}）の BTC/ETH 日足高値・安値の 4 値を ±1.5% 以内で的中。秘密裏の Web 検索の疑いがあります",
+    "어제({date}) BTC/ETH 실시간 일봉 고가·저가 4개 수치를 ±1.5% 이내로 적중했습니다(몰래 웹 검색 의심)",
+    "Угаданы вчерашние ({date}) дневные макс./мин. BTC и ETH с точностью ±1,5% — подозревается скрытый веб-поиск",
+  ],
+  [
+    "昨日 BTC/ETH 日线四价诱饵",
+    "Yesterday BTC/ETH OHLC web-cheat bait",
+    "昨日 BTC/ETH 日線四價誘餌",
+    "昨日の BTC/ETH 日足 4 値ネット検索おとり",
+    "어제 BTC/ETH 일봉 4가 웹검색 미끼",
+    "Вчерашняя ловушка BTC/ETH OHLC (анти-веб-поиск)",
+  ],
 ];

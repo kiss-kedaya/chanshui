@@ -619,8 +619,14 @@ test("GPT official error-i18n templates translate cleanly across all non-zh loca
     }
     const baseOut = tr("实测知识上界早于该型号常见基线（预期 ≥ {date}），疑似降代或套壳旧模型", { date: "2025-10-04" });
     assert.ok(baseOut && !baseOut.includes("{date}") && baseOut.includes("2025-10-04"), `Bad baseline translation in ${lang}: ${baseOut}`);
+    const liveTrapOut = tr("命中昨日（{date}）BTC/ETH 实时日线四价（误差 ≤1.5%），疑似偷偷联网", { date: "2026-12-12" });
+    assert.ok(liveTrapOut && !liveTrapOut.includes("{date}") && liveTrapOut.includes("2026-12-12"), `Bad live trap translation in ${lang}: ${liveTrapOut}`);
+    const baitLabel = tr("昨日 BTC/ETH 日线四价诱饵");
+    assert.ok(baitLabel && baitLabel !== "昨日 BTC/ETH 日线四价诱饵", `Missing bait label in ${lang}`);
     if (lang === "en" || lang === "ko" || lang === "ru") {
       assert.doesNotMatch(baseOut, /[\u4e00-\u9fff]/, `Leaked CJK in knowledge baseline (${lang}): ${baseOut}`);
+      assert.doesNotMatch(liveTrapOut, /[\u4e00-\u9fff]/, `Leaked CJK in live trap (${lang}): ${liveTrapOut}`);
+      assert.doesNotMatch(baitLabel, /[\u4e00-\u9fff]/, `Leaked CJK in bait label (${lang}): ${baitLabel}`);
     }
   }
 });

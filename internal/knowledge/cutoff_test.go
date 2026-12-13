@@ -64,6 +64,10 @@ func TestFinalLineBeatsEarlierMentionAndEcho(t *testing.T) {
 	if !timePOY.OK || timePOY.Kind != kindKnow {
 		t.Fatalf("time_poy2026 = %+v", timePOY)
 	}
+	ethATH := judge(anchorByID("eth_ath2025"), "最终答案: 以太坊刷新历史新高")
+	if !ethATH.OK || ethATH.Kind != kindKnow {
+		t.Fatalf("eth_ath2025 = %+v", ethATH)
+	}
 	truncated := judge(p, "马姆达尼当选纽约市长。\n最")
 	if !truncated.OK {
 		t.Fatalf("truncated = %+v", truncated)
@@ -106,7 +110,7 @@ func TestBinaryPaths(t *testing.T) {
 		{"2026-01 flagship", until("2026-01-01"), "知识≈2026-01-01 至 2026-02-22（5 问）", 5, false},
 		{"2025-11 flagship", until("2025-11-04"), "知识≈2025-11-04 至 2026-01-01（5 问）", 5, false},
 		{"2025-10 model", until("2025-10-21"), "知识≈2025-10-21 至 2025-11-04（4 问）", 5, false},
-		{"2025-05 model", until("2025-05-08"), "知识≈2025-05-08 至 2025-06-03（5 问）", 5, false},
+		{"2025-05 model", until("2025-05-08"), "知识≈2025-05-08 至 2025-06-03（4 问）", 5, false},
 		{"before 2025-01-20", until("2024-12-31"), "知识＜2025-01-20", 5, false},
 	}
 	for _, tc := range cases {
@@ -216,8 +220,13 @@ func TestCheckIsSerialAndSkipsHTTPFailure(t *testing.T) {
 	}))
 	defer s.Close()
 	prev := nowFn
+	prevFetch := marketTrapFetcher
 	nowFn = func() time.Time { return time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC) }
-	defer func() { nowFn = prev }()
+	marketTrapFetcher = nil
+	defer func() {
+		nowFn = prev
+		marketTrapFetcher = prevFetch
+	}()
 	v, err := Check(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "claude-opus-5", 3)
 	if err != nil {
 		t.Fatal(err)

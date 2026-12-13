@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.113",
+    title: "掺水？ v0.1.113",
+    published_at: "2026-12-13T12:20:00Z",
+    date: "2026-12-13",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.113",
+    items: [
+      "新增零维护「昨日 BTC/ETH 实时日线四价防联网诱饵」：每日自动同步 Binance UTC + OKX UTC+8 昨日收盘四价，开放式 JSON ±1.5% 精准捕获暗中联网（含 chat 协议，离线拒答 0% 误报，全 6 语展示）",
+      "知识截止时间梯补充 2025-08-24 以太坊刷新历史新高头版锚点（24 个单答案锚点，收窄 2025 年夏 52 天空档）",
+    ],
+  },
+  {
     tag: "v0.1.112",
     title: "掺水？ v0.1.112",
     published_at: "2026-12-13T11:55:00Z",
@@ -220,6 +231,10 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.113": [
+    "Added zero-maintenance T-1 live BTC/ETH 4-price anti-web-cheat bait: auto-syncs Binance UTC & OKX UTC+8 closed daily highs/lows and uses open-ended JSON (±1.5% union match) to catch covert web search even over chat protocol (0% FP on honest abstention, 6-locale UI)",
+    "Added 2025-08-24 ETH all-time-high headline milestone anchor to the knowledge-cutoff ladder (24 single-answer anchors, closing the 52-day summer 2025 gap)",
+  ],
   "v0.1.112": [
     "Knowledge cutoff upgraded to 22 verified 2025-2026 single-answer anchors with generic binary search: fills the Feb-Dec 2026 blindspot, revives the 45-day live-web bait, and adds non-scoring baseline downgrade hints across all 6 locales",
     "Fixed Claude tool_range_hijack 92% skip rate on forced tool_choice HTTP 400 (auto-retries with tool_choice=auto), and stripped [relay] bracket tags and -thinking suffixes for numeric fingerprint matching",

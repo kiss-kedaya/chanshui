@@ -63,6 +63,14 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.113", Title: "掺水？ v0.1.113", PublishedAt: "2026-12-13T12:20:00Z", Date: "2026-12-13",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.113",
+		Items: []string{
+			"新增零维护「昨日 BTC/ETH 实时日线四价防联网诱饵」：每日自动同步 Binance UTC + OKX UTC+8 昨日收盘四价，开放式 JSON ±1.5% 精准捕获暗中联网（含 chat 协议，离线拒答 0% 误报，全 6 语展示）",
+			"知识截止时间梯补充 2025-08-24 以太坊刷新历史新高头版锚点（24 个单答案锚点，收窄 2025 年夏 52 天空档）",
+		},
+	},
+	{
 		Tag: "v0.1.112", Title: "掺水？ v0.1.112", PublishedAt: "2026-12-13T11:55:00Z", Date: "2026-12-13",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.112",
 		Items: []string{

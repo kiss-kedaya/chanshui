@@ -584,7 +584,33 @@ func Check(ctx context.Context, c gateway.Client, model string, timeout int) (Ve
 			break
 		}
 	}
-	verdict := s.verdict(nowFn(), model)
+	now := nowFn()
+	verdict := s.verdict(now, model)
+	// Run zero-maintenance T-1 live BTC/ETH 4-price anti-web-cheat trap serially
+	// whenever the news ladder did not already flag web cheating or invalidation.
+	if ctx.Err() == nil && !s.invalid && verdict.Status != "error" && verdict.WebSuspect == "" && marketTrapFetcher != nil {
+		if snap := marketTrapFetcher(ctx, now); snap.valid() {
+			m, err := c.CallMessages(ctx, gateway.CallRequest{
+				Model: model, Prompt: marketTrapPrompt(snap.Date), MaxTokens: 256, TimeoutSeconds: timeout,
+			})
+			attempts += m.Attempts
+			if m.Protocol != "" {
+				protocol = m.Protocol
+			}
+			if err == nil && m.Err == "" {
+				ev := evalMarketTrap(snap, m.Answer)
+				verdict.Rows = append(verdict.Rows, ev.row)
+				if ev.invalid {
+					verdict.Status = "invalid"
+					verdict.Label = "知识截止测试无效"
+					verdict.Reason = "回答里出现联网、工具或当前日期，这次知识截止测试无效。"
+				} else if ev.webSuspect != "" {
+					verdict.WebSuspect = ev.webSuspect
+					verdict.Reason += ev.webSuspect + "。"
+				}
+			}
+		}
+	}
 	verdict.Attempts = attempts
 	verdict.Protocol = protocol
 	if verdict.Status == "error" {
