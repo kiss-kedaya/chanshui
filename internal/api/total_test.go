@@ -138,22 +138,22 @@ func TestBuildTotalDatedDeepseekNumericAlias(t *testing.T) {
 	v := Verdict{Fingerprint: map[string]any{
 		"basis":        "numeric",
 		"family":       "deepseek",
-		"top_model":    "deepseek-v4.1-flash-1017",
+		"top_model":    "deepseek-v4.1-flash-1214",
 		"used_outputs": 3,
 	}}
 	if part := fingerprintPart(buildTotal(v, "deepseek-flash")); part.Points != 10 {
 		t.Fatalf("current numeric alias scored %+v", part)
 	}
-	v.Fingerprint.(map[string]any)["top_model"] = "deepseek-v4.1-flash-0910"
+	v.Fingerprint.(map[string]any)["top_model"] = "deepseek-v4.1-flash-1017"
 	if part := fingerprintPart(buildTotal(v, "deepseek-flash")); part.Points != 10 {
 		t.Fatalf("old numeric alias scored %+v", part)
 	}
-	v.Fingerprint.(map[string]any)["top_model"] = "deepseek-v4.1-flash-0910"
+	v.Fingerprint.(map[string]any)["top_model"] = "deepseek-v4.1-flash-1017"
 	v.Fingerprint.(map[string]any)["top_prob"] = 1.0
-	if part := fingerprintPart(buildTotal(v, "deepseek-v4.1-flash-1017")); part.Points != 0 {
+	if part := fingerprintPart(buildTotal(v, "deepseek-v4.1-flash-1214")); part.Points != 0 {
 		t.Fatalf("confirmed date substitution scored %+v", part)
 	}
-	v.Fingerprint.(map[string]any)["top_model"] = "deepseek-v4.1-flash-1017"
+	v.Fingerprint.(map[string]any)["top_model"] = "deepseek-v4.1-flash-1214"
 	if part := fingerprintPart(buildTotal(v, "deepseek-v4.1-flash")); part.Points != 10 {
 		t.Fatalf("non-dated alias scored %+v", part)
 	}

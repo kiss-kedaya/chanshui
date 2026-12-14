@@ -6,6 +6,16 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.115",
+    title: "掺水？ v0.1.115",
+    published_at: "2026-12-14T12:00:00Z",
+    date: "2026-12-14",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.115",
+    items: [
+      "新增 DeepSeek-V4.1-Flash-1214 官方 60 样本数字指纹基线（5/5 留出 + 跨 OpenAI/Anthropic 10/10 三元组全中，同步更新 deepseek-flash 映射与原厂 system_fingerprint 快照，保留 1017/0910 独立区分旧版通道）",
+    ],
+  },
+  {
     tag: "v0.1.114",
     title: "掺水？ v0.1.114",
     published_at: "2026-12-13T14:25:00Z",
@@ -242,6 +252,9 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.115": [
+    "Added 60-sample official DeepSeek-V4.1-Flash-1214 numeric fingerprint baseline (5/5 holdout + 10/10 cross-protocol OpenAI/Anthropic triples matched), updated deepseek-flash alias & official system_fingerprint snapshot while retaining 1017/0910 baselines to spot stale relays",
+  ],
   "v0.1.114": [
     "Adapted knowledge-cutoff audit for GPT-6.3-Astra and strict-policy / coding-only models: neutralized quiz phrasing, suppressed default high reasoning effort, and added native refusal / policy-400 detection (skips single refused anchors, bails out after 3 consecutive refusals as unscored refused without downgrading the report, 6-locale UI & certificate)",
     "Fixed /v1/responses streaming across knowledge, tools, web search, cache, and preflight probes plus same-protocol stream:true recovery on stream-only & redacted-400 relays before chat fallback (prevents false web=unknown deductions and 10/10 knowledge failures)",

@@ -63,6 +63,13 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.115", Title: "掺水？ v0.1.115", PublishedAt: "2026-12-14T12:00:00Z", Date: "2026-12-14",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.115",
+		Items: []string{
+			"新增 DeepSeek-V4.1-Flash-1214 官方 60 样本数字指纹基线（5/5 留出 + 跨 OpenAI/Anthropic 10/10 三元组全中，同步更新 deepseek-flash 映射与原厂 system_fingerprint 快照，保留 1017/0910 独立区分旧版通道）",
+		},
+	},
+	{
 		Tag: "v0.1.114", Title: "掺水？ v0.1.114", PublishedAt: "2026-12-13T14:25:00Z", Date: "2026-12-13",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.114",
 		Items: []string{

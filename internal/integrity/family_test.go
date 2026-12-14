@@ -131,8 +131,11 @@ func TestExpandedModelAndFingerprintFamilies(t *testing.T) {
 
 func TestFingerprintState(t *testing.T) {
 	for _, tc := range []struct{ requested, family, top, want string }{
-		{"deepseek-v4.1-flash-1017", "deepseek", "deepseek-flash", FingerprintMatch},
-		{"deepseek-flash", "deepseek", "deepseek-v4.1-flash-1017", FingerprintMatch},
+		{"deepseek-v4.1-flash-1214", "deepseek", "deepseek-flash", FingerprintMatch},
+		{"deepseek-flash", "deepseek", "deepseek-v4.1-flash-1214", FingerprintMatch},
+		{"deepseek-v4.1-flash-1017", "deepseek", "deepseek-flash", FingerprintSuspicious},
+		{"deepseek-flash", "deepseek", "deepseek-v4.1-flash-1017", FingerprintSuspicious},
+		{"deepseek-v4.1-flash", "deepseek", "deepseek-v4.1-flash-1214", FingerprintMatch},
 		{"deepseek-v4.1-flash", "deepseek", "deepseek-v4.1-flash-0910", FingerprintMatch},
 		{"deepseek-v4.1-flash-0910", "deepseek", "deepseek-flash", FingerprintSuspicious},
 		{"deepseek-flash", "deepseek", "deepseek-v4.1-flash-0910", FingerprintSuspicious},

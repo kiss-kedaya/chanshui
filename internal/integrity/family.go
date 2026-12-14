@@ -125,7 +125,7 @@ func stripRoutingVariantSuffix(model string) string {
 func CanonModel(model string) string {
 	model = stripRoutingVariantSuffix(unqualifiedModel(model))
 	if strings.EqualFold(strings.TrimSpace(model), "deepseek-flash") {
-		model = "deepseek-v4.1-flash-1017"
+		model = "deepseek-v4.1-flash-1214"
 	}
 	var b strings.Builder
 	for _, r := range strings.ToLower(strings.TrimSpace(model)) {

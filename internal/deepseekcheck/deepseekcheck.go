@@ -66,7 +66,7 @@ var (
 	requestIDRe  = regexp.MustCompile(`request_id:\s*[0-9a-fA-F-]{16,}`)
 )
 
-// Known live official api.deepseek.com system_fingerprint snapshots (2026-12-03).
+// Known live official api.deepseek.com system_fingerprint snapshots (updated 2026-12-14).
 // A 32-hex value that differs from the snapshot is flagged as a soft reference
 // deviation rather than a hard failure so future official rollouts never cause
 // false negatives on genuine keys.
@@ -78,8 +78,10 @@ func expectedFingerprint(model string) string {
 	switch {
 	case m == "deepseek-v4-pro" || strings.HasPrefix(m, "deepseek-v4-pro-"):
 		return "d400d062347a13495558bb956f2a0a0c"
-	case m == "deepseek-flash" || m == "deepseek-v4.1-flash" || strings.HasPrefix(m, "deepseek-v4.1-flash-"):
+	case m == "deepseek-v4.1-flash-1017":
 		return "bc19ba97cbe016479903222bb1578db6"
+	case m == "deepseek-flash" || m == "deepseek-v4.1-flash" || strings.HasPrefix(m, "deepseek-v4.1-flash-"):
+		return "73542ed2c8053d571c85d712aa4ac397"
 	default:
 		return ""
 	}

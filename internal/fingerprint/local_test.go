@@ -56,3 +56,25 @@ func TestNumericModelRelayPrefixesAndVariants(t *testing.T) {
 		}
 	}
 }
+
+func TestDeepSeekV41Flash1214BaselineLoaded(t *testing.T) {
+	b, err := LoadBank()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"deepseek-flash", "deepseek-v4.1-flash-1214", "deepseek-v4-1-flash-1214", "[relay]deepseek-v4.1-flash-1214"} {
+		m := b.NumericModel(query)
+		if m == nil || m.ID != "deepseek-v4.1-flash-1214" {
+			t.Fatalf("NumericModel(%q) = %+v, want deepseek-v4.1-flash-1214", query, m)
+		}
+		if m.ReferenceSamples < 60 {
+			t.Fatalf("ReferenceSamples = %d, want >= 60", m.ReferenceSamples)
+		}
+	}
+	for _, legacy := range []string{"deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-0910"} {
+		m := b.NumericModel(legacy)
+		if m == nil || m.ID != legacy {
+			t.Fatalf("legacy baseline %q lost: %+v", legacy, m)
+		}
+	}
+}

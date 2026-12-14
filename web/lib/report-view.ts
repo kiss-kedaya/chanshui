@@ -131,7 +131,7 @@ export function fingerprintFamily(family: string): string {
 }
 export function canonModel(model: string): string {
   let clean = stripRoutingVariantSuffix(unqualifiedModel(model));
-  if (clean === "deepseek-flash") clean = "deepseek-v4.1-flash-1017";
+  if (clean === "deepseek-flash") clean = "deepseek-v4.1-flash-1214";
   return clean.replace(/[^a-z0-9]+/g, "");
 }
 
