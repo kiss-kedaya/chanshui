@@ -208,3 +208,41 @@ func TestNumericAliasUsesFamilyBaselineAndKeepsSamplingOnMismatch(t *testing.T) 
 		t.Fatalf("matched model should early-stop at 3: used=%v calls=%d prob=%v", matchedOut["used_outputs"], calls.Load(), matchedOut["top_prob"])
 	}
 }
+
+func TestNumericDeepSeekOmitsReasoningEffort(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	answer := bankSample(t, s, "deepseek-v4-flash", 315)
+	var sawReasoningEffort atomic.Bool
+	var sawMaxTokens atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if _, ok := body["reasoning_effort"]; ok {
+			sawReasoningEffort.Store(true)
+		}
+		if mt, ok := body["max_tokens"].(float64); ok {
+			sawMaxTokens.Store(int64(mt))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"message":       map[string]string{"content": answer},
+				"finish_reason": "stop",
+			}},
+		})
+	}))
+	defer up.Close()
+	result, err := s.numeric(context.Background(), gateway.Client{BaseURL: up.URL, DefaultEffort: "high"}, Request{Model: "deepseek-flash", Timeout: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sawReasoningEffort.Load() {
+		t.Fatal("numeric DeepSeek probe must omit reasoning_effort to match upstream baselines and prevent runaway loops")
+	}
+	if sawMaxTokens.Load() != 16384 {
+		t.Fatalf("max_tokens = %d, want 16384", sawMaxTokens.Load())
+	}
+	out := result.(map[string]any)
+	if out["basis"] != "numeric" {
+		t.Fatalf("basis = %v, want numeric", out["basis"])
+	}
+}

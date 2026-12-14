@@ -260,10 +260,11 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 				if ref := bank.NumericModel(q.Model); (ref != nil && ref.ReferenceSamples > 0) || integrity.ModelFamily(q.Model) == "deepseek" {
 					maxTokens = 16384
 				}
+				// Keep DeepSeek numeric probes aligned with upstream lm-detector &
+				// local baselines (default thinking ON within max_tokens=16384).
+				// Forcing reasoning_effort="none" triggers runaway 5,400-number
+				// loops and short undershoots on DeepSeek-V4.1-Flash.
 				numReq := gateway.CallRequest{Model: q.Model, Prompt: ch.Prompt, MaxTokens: maxTokens, Stream: g.ProtocolFor(q.Model) != "messages", TimeoutSeconds: q.Timeout, SuppressDefaultEffort: true}
-				if integrity.ModelFamily(q.Model) == "deepseek" {
-					numReq.Effort = "none"
-				}
 				m, e := g.CallMessages(ctx, numReq)
 				errText := m.Err
 				if e != nil {

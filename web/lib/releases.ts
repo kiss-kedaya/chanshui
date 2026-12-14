@@ -6,6 +6,16 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.116",
+    title: "掺水？ v0.1.116",
+    published_at: "2026-12-14T12:15:00Z",
+    date: "2026-12-14",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.116",
+    items: [
+      "修复 DeepSeek 数字指纹强设 reasoning_effort=\"none\" 导致的 5,400 数字失控循环与置信度骤降：对齐 lm-detector 与本地基线（默认不传 reasoning_effort），耗时由 315s 降至 20–45s 且 1214/1017 置信度恢复 90%+",
+    ],
+  },
+  {
     tag: "v0.1.115",
     title: "掺水？ v0.1.115",
     published_at: "2026-12-14T12:00:00Z",
@@ -252,6 +262,9 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.116": [
+    "Fixed DeepSeek numeric fingerprint forcing reasoning_effort=\"none\" which triggered 5,400-number runaway loops and dropped attribution confidence to ~50%: aligns probes with upstream lm-detector & local baselines, cutting audit latency from 315s to 20-45s and restoring 90%+ confidence on 1214 & 1017",
+  ],
   "v0.1.115": [
     "Added 60-sample official DeepSeek-V4.1-Flash-1214 numeric fingerprint baseline (5/5 holdout + 10/10 cross-protocol OpenAI/Anthropic triples matched), updated deepseek-flash alias & official system_fingerprint snapshot while retaining 1017/0910 baselines to spot stale relays",
   ],

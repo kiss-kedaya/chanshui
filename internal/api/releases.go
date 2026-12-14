@@ -63,6 +63,13 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.116", Title: "掺水？ v0.1.116", PublishedAt: "2026-12-14T12:15:00Z", Date: "2026-12-14",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.116",
+		Items: []string{
+			"修复 DeepSeek 数字指纹强设 reasoning_effort=\"none\" 导致的 5,400 数字失控循环与置信度骤降：对齐 lm-detector 与本地基线（默认不传 reasoning_effort），耗时由 315s 降至 20–45s 且 1214/1017 置信度恢复 90%+",
+		},
+	},
+	{
 		Tag: "v0.1.115", Title: "掺水？ v0.1.115", PublishedAt: "2026-12-14T12:00:00Z", Date: "2026-12-14",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.115",
 		Items: []string{
