@@ -30,7 +30,11 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 		messages = append(messages, map[string]any{"role": "system", "content": system.String()})
 	}
 	for _, message := range q.History {
-		messages = append(messages, map[string]any{"role": message.Role, "content": message.Content})
+		var content any = message.Content
+		if len(message.Images) > 0 {
+			content = wireContentWithImages(message.Content, message.Images, protocol)
+		}
+		messages = append(messages, map[string]any{"role": message.Role, "content": content})
 	}
 	messages = append(messages, map[string]any{"role": "user", "content": userWireContent(q, protocol)})
 	body := map[string]any{"model": q.Model, "stream": q.Stream}
@@ -600,8 +604,11 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 // userWireContent renders the prompt plus any inline images in the shape the
 // selected OpenAI-compatible protocol expects.
 func userWireContent(q CallRequest, protocol string) any {
-	text := userPlain(q)
-	if len(q.Images) == 0 {
+	return wireContentWithImages(userPlain(q), q.Images, protocol)
+}
+
+func wireContentWithImages(text string, images []Image, protocol string) any {
+	if len(images) == 0 {
 		return text
 	}
 	parts := []any{}
@@ -609,7 +616,7 @@ func userWireContent(q CallRequest, protocol string) any {
 		if strings.TrimSpace(text) != "" {
 			parts = append(parts, map[string]any{"type": "input_text", "text": text})
 		}
-		for _, img := range q.Images {
+		for _, img := range images {
 			parts = append(parts, map[string]any{"type": "input_image", "image_url": dataURL(img)})
 		}
 		return parts
@@ -617,7 +624,7 @@ func userWireContent(q CallRequest, protocol string) any {
 	if strings.TrimSpace(text) != "" {
 		parts = append(parts, map[string]any{"type": "text", "text": text})
 	}
-	for _, img := range q.Images {
+	for _, img := range images {
 		parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": dataURL(img)}})
 	}
 	return parts

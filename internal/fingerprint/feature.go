@@ -4,6 +4,7 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
 	"unicode"
 )
 
@@ -45,6 +46,29 @@ func ParseNumbers(text string) []int {
 	}
 	return best
 }
+
+// HasAnchor reports whether a dynamic anti-replay anchor token appears in text
+// (case-insensitive).
+func HasAnchor(text, anchor string) bool {
+	anchor = strings.TrimSpace(anchor)
+	if anchor == "" {
+		return false
+	}
+	return strings.Contains(strings.ToUpper(text), strings.ToUpper(anchor))
+}
+
+// StripAnchor replaces a dynamic anti-replay anchor token (case-insensitive)
+// with a comma separator so ParseNumbers extracts the unbroken integer stream
+// without splitting on the anchor's letters.
+func StripAnchor(text, anchor string) string {
+	anchor = strings.TrimSpace(anchor)
+	if anchor == "" {
+		return text
+	}
+	re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(anchor))
+	return re.ReplaceAllString(text, ", ")
+}
+
 func CountNumbers(nums []int) []int {
 	c := make([]int, 355)
 	for _, v := range nums {

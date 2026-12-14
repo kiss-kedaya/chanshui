@@ -67,6 +67,7 @@
 }
 .connection-card .connection-grid {
   gap: 12px;
+  align-items: end;
 }
 .model-protocol-grid {
   display: grid;
@@ -86,6 +87,7 @@
   margin-bottom: 6px;
 }
 .field .label-row {
+  min-height: 25px;
   margin-bottom: 6px;
   gap: 5px;
 }
@@ -765,6 +767,7 @@ html[data-mode="dark"] .preset-card.is-selected {
 .advanced-inline .advanced-grid {
   padding: 0;
   gap: 12px;
+  align-items: end;
 }
 
 .bank-strip {

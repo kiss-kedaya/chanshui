@@ -623,6 +623,108 @@ export function translateError(text: string, tr: Translator): string {
     });
   }
 
+  const fpPoolFull = trimmed.match(/^(.+) 与历史报告 ([a-f0-9]+)（(.+)）前缀 100% 吻合（连续 (\d+) 个整数，含 (\d+) 个不同值），命中跨报告静态回放池。$/);
+  if (fpPoolFull) {
+    return tr("{sample} 与历史报告 {id}（{model}）前缀 100% 吻合（连续 {run} 个整数，含 {distinct} 个不同值），命中跨报告静态回放池。", {
+      sample: fpPoolFull[1],
+      id: fpPoolFull[2],
+      model: fpPoolFull[3],
+      run: fpPoolFull[4],
+      distinct: fpPoolFull[5],
+    });
+  }
+
+  const fpPoolRun = trimmed.match(/^(.+) 与历史报告 ([a-f0-9]+)（(.+)）存在连续 (\d+) 个完全相同整数（含 (\d+) 个不同值），命中跨报告静态回放池。$/);
+  if (fpPoolRun) {
+    return tr("{sample} 与历史报告 {id}（{model}）存在连续 {run} 个完全相同整数（含 {distinct} 个不同值），命中跨报告静态回放池。", {
+      sample: fpPoolRun[1],
+      id: fpPoolRun[2],
+      model: fpPoolRun[3],
+      run: fpPoolRun[4],
+      distinct: fpPoolRun[5],
+    });
+  }
+
+  const fpTrapIgnored = trimmed.match(/^(\d+) 次带动态锚点规则的 1\.\.355 挑战均返回 ≥150 个整数但完全忽略动态标记（(.+)），确认为静态题库回放或请求劫持。$/);
+  if (fpTrapIgnored) {
+    const items = fpTrapIgnored[2]
+      .split("、")
+      .map((item) => {
+        const m1 = item.match(/^([^(]+)\(锚点([A-Z0-9]+)\/(\d+)个数\)$/);
+        if (m1) return tr("{id}(锚点 {anchor}/{count} 个数)", { id: m1[1], anchor: m1[2], count: m1[3] });
+        const m2 = item.match(/^([^(]+)\((\d+)个数\/缺([A-Z0-9]+)\)$/);
+        if (m2) return tr("{id}(锚点 {anchor}/{count} 个数)", { id: m2[1], anchor: m2[3], count: m2[2] });
+        return item;
+      })
+      .join(", ");
+    return tr("{n} 次带动态锚点规则的 1..355 挑战均返回 ≥150 个整数但完全忽略动态标记（{items}），确认为静态题库回放或请求劫持。", {
+      n: fpTrapIgnored[1],
+      items,
+    });
+  }
+
+  const fpTrapMismatch = trimmed.match(/^常规 1\.\.355 采样匹配声称型号，但 (\d+) 次带动态锚点规则的 1\.\.355 挑战归因指向 (.+)（置信度 ([0-9.]+)%），疑似常规指纹被回放或定向路由。$/);
+  if (fpTrapMismatch) {
+    return tr("常规 1..355 采样匹配声称型号，但 {n} 次带动态锚点规则的 1..355 挑战归因指向 {model}（置信度 {pct}%），疑似常规指纹被回放或定向路由。", {
+      n: fpTrapMismatch[1],
+      model: fpTrapMismatch[2],
+      pct: fpTrapMismatch[3],
+    });
+  }
+
+  const pelStaticReplay = trimmed.match(/^鹈鹕画图在异常耗时\/零 Token 条件下（(\d+) 字节\/(\d+)ms）忽略动态 K 线总和或命中克隆模板，确认为本地预置静态回放。$/);
+  if (pelStaticReplay) {
+    return tr("鹈鹕画图在异常耗时/零 Token 条件下（{bytes} 字节/{ms}ms）忽略动态 K 线总和或命中克隆模板，确认为本地预置静态回放。", {
+      bytes: pelStaticReplay[1],
+      ms: pelStaticReplay[2],
+    });
+  }
+
+  const pelMissingKline = trimmed.match(/^画面未检出上轮 K 线收盘价总和（预期 ([^）]+)），疑似针对「鹈鹕骑车」触发预置回放或无状态 JEV 路由。$/);
+  if (pelMissingKline) {
+    return tr("画面未检出上轮 K 线收盘价总和（预期 {expected}），疑似针对「鹈鹕骑车」触发预置回放或无状态 JEV 路由。", {
+      expected: pelMissingKline[1],
+    });
+  }
+
+  const pelMissingDyn = trimmed.match(/^画面未检出本次动态编号（([^）]+)），疑似预置静态鹈鹕模板回放。$/);
+  if (pelMissingDyn) {
+    return tr("画面未检出本次动态编号（{expected}），疑似预置静态鹈鹕模板回放。", {
+      expected: pelMissingDyn[1],
+    });
+  }
+
+  const pelCrossTurn = trimmed.match(/^上轮 K 线识图答出 ([^，]+)，本轮画图却写入正确总和 ([^，]+)，存在跨轮切换更强模型的迹象。$/);
+  if (pelCrossTurn) {
+    return tr("上轮 K 线识图答出 {prev}，本轮画图却写入正确总和 {truth}，存在跨轮切换更强模型的迹象。", {
+      prev: pelCrossTurn[1],
+      truth: pelCrossTurn[2],
+    });
+  }
+
+  const pelClone = trimmed.match(/^与历史报告 ([a-f0-9]+) 的 SVG 结构骨架相似度达 ([0-9.]+)%，疑似静态模板或缓存复用。$/);
+  if (pelClone) {
+    return tr("与历史报告 {id} 的 SVG 结构骨架相似度达 {sim}%，疑似静态模板或缓存复用。", {
+      id: pelClone[1],
+      sim: pelClone[2],
+    });
+  }
+
+  const pelInstant = trimmed.match(/^(\d+) 字节动画 HTML 在 (\d+)ms 内返回，明显低于大模型正常流式生成耗时。$/);
+  if (pelInstant) {
+    return tr("{bytes} 字节动画 HTML 在 {ms}ms 内返回，明显低于大模型正常流式生成耗时。", {
+      bytes: pelInstant[1],
+      ms: pelInstant[2],
+    });
+  }
+
+  const siteBlacklistRule = trimmed.match(/^目标域名命中已确认针对本站作假规则（(.+)），未发起上游请求，直接按 0 分处置。$/);
+  if (siteBlacklistRule) {
+    return tr("目标域名命中已确认针对本站作假规则（{host}），未发起上游请求，直接按 0 分处置。", {
+      host: siteBlacklistRule[1],
+    });
+  }
+
   const tamperOther = trimmed.match(/^原始签名可续轮，篡改签名返回 HTTP (\d+)（未按规范 400 拒签）。$/);
   if (tamperOther) {
     return tr("原始签名可续轮，篡改签名返回 HTTP {status}（未按规范 400 拒签）。", { status: tamperOther[1] });

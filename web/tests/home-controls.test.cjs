@@ -283,6 +283,11 @@ test("home.css establishes non-trapping stacking clearance, wrapped ModelPicker 
   assert.match(css, /\.form-bottom \.detect-button:disabled\s*\{[^}]*background:\s*var\(--surface-active\)/);
   assert.match(css, /\.seo-overview\s*\{[^}]*background:\s*var\(--card\)/);
   assert.match(css, /\.seo-pillar\s*\{[^}]*border-radius:\s*var\(--r-ctrl\);[^}]*background:\s*var\(--surface-inset\)/);
+  // Connection grid gateway + API Key inputs share identical label-row height and bottom alignment
+  assert.match(css, /\.connection-card \.connection-grid\s*\{[^}]*align-items:\s*end;/);
+  assert.match(css, /\.field \.label-row\s*\{[^}]*min-height:\s*25px;/);
+  const pageSrc = fs.readFileSync(path.join(__dirname, "../app/page.tsx"), "utf8");
+  assert.match(pageSrc, /<div className="label-row">\s*<label htmlFor="api-key">API Key<\/label>\s*<\/div>/);
 });
 
 test("M2 i18n keys resolve across all 6 locales with zero duplicates", () => {

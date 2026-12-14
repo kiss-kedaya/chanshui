@@ -149,10 +149,14 @@ func (s *Store) UpdateJob(ctx context.Context, r Record, progress json.RawMessag
 	return e
 }
 func (s *Store) PurgeExpired(ctx context.Context, now time.Time) (int64, error) {
-	res, e := s.db.ExecContext(ctx, "DELETE FROM detections WHERE id IN (SELECT id FROM detections WHERE expires_at<=? ORDER BY expires_at LIMIT 500)", now.Unix())
+	cutoff := now.Unix()
+	res, e := s.db.ExecContext(ctx, "DELETE FROM detections WHERE id IN (SELECT id FROM detections WHERE expires_at<=? ORDER BY expires_at LIMIT 500)", cutoff)
 	if e != nil {
 		return 0, e
 	}
+	_, _ = s.db.ExecContext(ctx, "DELETE FROM fingerprint_sample_anchors WHERE sample_pk IN (SELECT id FROM fingerprint_samples WHERE expires_at<=? LIMIT 1000)", cutoff)
+	_, _ = s.db.ExecContext(ctx, "DELETE FROM fingerprint_samples WHERE id IN (SELECT id FROM fingerprint_samples WHERE expires_at<=? LIMIT 1000)", cutoff)
+	_, _ = s.db.ExecContext(ctx, "DELETE FROM pelican_artworks WHERE report_id IN (SELECT report_id FROM pelican_artworks WHERE expires_at<=? LIMIT 500)", cutoff)
 	return res.RowsAffected()
 }
 

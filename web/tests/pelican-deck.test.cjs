@@ -1,0 +1,275 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const ts = require("typescript");
+const React = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+const appRequire = require("./app-require.cjs");
+
+function loadPelicanModule(lang = "zh") {
+  const i18n = appRequire("@/lib/i18n");
+  const mockI18n = {
+    ...i18n,
+    useI18n: () => ({
+      lang,
+      follow: false,
+      locale: i18n.intlLocale(lang),
+      t: (source, vars) => i18n.translate(lang, source, vars),
+      setLang: () => {},
+    }),
+  };
+  const mockLink = ({ href, children, ...props }) => React.createElement("a", { href, ...props }, children);
+  const source = fs.readFileSync(path.join(__dirname, "../components/PelicanDeck.tsx"), "utf8");
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const scope = {
+    exports: {},
+    module: { exports: {} },
+    require: (name) => {
+      if (name === "@/lib/i18n") return mockI18n;
+      if (name === "next/link") return { __esModule: true, default: mockLink };
+      return appRequire(name);
+    },
+    URL,
+    URLSearchParams,
+  };
+  scope.module.exports = scope.exports;
+  vm.runInNewContext(compiled, scope);
+  return scope.module.exports;
+}
+
+function loadPelicanDeck(lang = "zh") {
+  return loadPelicanModule(lang).default;
+}
+
+const sampleHTML = `<!DOCTYPE html><html><body><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><circle cx="100" cy="100" r="40"/></svg></body></html>`;
+
+const samplePelican = {
+  status: "ok",
+  has_svg: true,
+  has_animation: true,
+  element_count: 14,
+  html_bytes: 2048,
+  viewbox: "0 0 640 360",
+  ms: 4820,
+  palette: ["#e0f2fe", "#dc2626", "#f59e0b"],
+  kline_binding: {
+    mode: "kline_vision",
+    expected: "1864",
+    vision_answer: "1864",
+    found: true,
+    placement: "integrated",
+    status: "integrated",
+  },
+  jev_flags: [
+    {
+      code: "template_clone",
+      severity: "warn",
+      title: "SVG 骨架与历史样本高度雷同",
+      detail: "与历史报告 11111111 的 SVG 结构骨架相似度达 97.5%，疑似静态模板或缓存复用。",
+    },
+  ],
+  best_match: {
+    report_id: "11111111111111111111111111111111",
+    model: "claude-opus-5",
+    similarity: 84.3,
+    same_model: true,
+    score: 96,
+  },
+  same_model_count: 2,
+};
+
+const sampleGallery = {
+  report_id: "44444444444444444444444444444444",
+  model: "claude-opus-5",
+  mine: {
+    report_id: "44444444444444444444444444444444",
+    model: "claude-opus-5",
+    created_at: "2026-12-14T15:00:00Z",
+    score: 98,
+    same_model: true,
+    has_svg: true,
+    has_animation: true,
+    element_count: 14,
+    html_bytes: 2048,
+    palette: ["#e0f2fe", "#dc2626"],
+    html: sampleHTML,
+  },
+  best_match: {
+    report_id: "11111111111111111111111111111111",
+    model: "claude-opus-5",
+    created_at: "2026-12-14T14:00:00Z",
+    score: 96,
+    similarity: 84.3,
+    same_model: true,
+    has_svg: true,
+    has_animation: true,
+    element_count: 12,
+    html_bytes: 1900,
+    palette: ["#bae6fd", "#ef4444"],
+    html: sampleHTML,
+  },
+  peers: [
+    // Duplicate of best_match must be deduplicated in slide list
+    {
+      report_id: "11111111111111111111111111111111",
+      model: "claude-opus-5",
+      created_at: "2026-12-14T14:00:00Z",
+      score: 96,
+      similarity: 84.3,
+      same_model: true,
+      has_svg: true,
+      has_animation: true,
+      element_count: 12,
+      html_bytes: 1900,
+      palette: ["#bae6fd", "#ef4444"],
+      html: sampleHTML,
+    },
+    {
+      report_id: "22222222222222222222222222222222",
+      model: "claude-opus-5",
+      created_at: "2026-12-14T13:00:00Z",
+      score: 91,
+      similarity: 67.8,
+      same_model: true,
+      has_svg: true,
+      has_animation: true,
+      element_count: 10,
+      html_bytes: 1700,
+      palette: ["#fef3c7", "#16a34a"],
+      html: sampleHTML,
+    },
+  ],
+  same_model_total: 2,
+};
+
+test("PelicanDeck enforces opaque sandbox iframe, deduplicates slides, formats [0..100] similarity, and has zero CJK leaks in en/ru", () => {
+  for (const lang of ["zh", "en", "ru"]) {
+    const PelicanDeck = loadPelicanDeck(lang);
+    const html = renderToStaticMarkup(
+      React.createElement(PelicanDeck, {
+        reportId: sampleGallery.report_id,
+        model: "claude-opus-5",
+        pelican: samplePelican,
+        initialGallery: sampleGallery,
+      }),
+    );
+
+    assert.match(html, /id="card-pelican"/);
+    assert.match(html, /sandbox="allow-scripts"/);
+    assert.doesNotMatch(html, /allow-same-origin/);
+    assert.match(html, /referrerPolicy="no-referrer"|referrerpolicy="no-referrer"/i);
+    // Deduplicated slide count: mine + best_match + 1 distinct peer = 3 (not 4)
+    assert.match(html, /1 \/ 3/);
+    // Similarity [0..100] formatted as 84% (not clamped 100%)
+    assert.match(html, /84%/);
+    assert.match(html, /68%/);
+    assert.match(html, /1864/);
+    if (lang === "en" || lang === "ru") {
+      assert.doesNotMatch(html, /[\u4e00-\u9fff]/, `Unexpected CJK leak in ${lang} PelicanDeck HTML`);
+    }
+  }
+});
+
+test("PelicanDeck renders invalid_svg state and single-slide empty-peer notice cleanly", () => {
+  const PelicanDeck = loadPelicanDeck("en");
+  const invalidHtml = renderToStaticMarkup(
+    React.createElement(PelicanDeck, {
+      model: "claude-opus-5",
+      pelican: {
+        status: "invalid_svg",
+        has_svg: false,
+        has_animation: false,
+        element_count: 0,
+        html_bytes: 0,
+        ms: 1200,
+        kline_binding: { mode: "kline_vision", found: false, placement: "missing", status: "missing" },
+        same_model_count: 0,
+        note: "模型未返回有效的内联 SVG 鹈鹕动画代码。",
+      },
+    }),
+  );
+  assert.match(invalidHtml, /No valid inline SVG returned/);
+  assert.doesNotMatch(invalidHtml, /[\u4e00-\u9fff]/);
+
+  const soloHtml = renderToStaticMarkup(
+    React.createElement(PelicanDeck, {
+      reportId: sampleGallery.report_id,
+      model: "claude-opus-5",
+      pelican: { ...samplePelican, best_match: null, jev_flags: [], same_model_count: 0 },
+      initialGallery: { ...sampleGallery, best_match: null, peers: [], same_model_total: 0 },
+    }),
+  );
+  assert.match(soloHtml, /No other public pelican artworks yet/);
+  assert.doesNotMatch(soloHtml, /[\u4e00-\u9fff]/);
+});
+
+test("stepPelicanSlideIndex cycles peers without getting stuck at index 0 in compare mode", () => {
+  const { stepPelicanSlideIndex } = loadPelicanModule("zh");
+  // Single mode cycles 0 -> 1 -> 2 -> 0 and 0 -> 2 -> 1 -> 0.
+  assert.equal(stepPelicanSlideIndex(0, 3, 1, false), 1);
+  assert.equal(stepPelicanSlideIndex(2, 3, 1, false), 0);
+  assert.equal(stepPelicanSlideIndex(0, 3, -1, false), 2);
+  // Compare mode cycles strictly among peers 1..len-1 (never landing on 0).
+  assert.equal(stepPelicanSlideIndex(1, 3, -1, true), 2);
+  assert.equal(stepPelicanSlideIndex(2, 3, 1, true), 1);
+  assert.equal(stepPelicanSlideIndex(1, 3, 1, true), 2);
+  assert.equal(stepPelicanSlideIndex(0, 3, 1, true), 2);
+  assert.equal(stepPelicanSlideIndex(1, 2, 1, true), 1);
+  assert.equal(stepPelicanSlideIndex(0, 1, 1, true), 0);
+});
+
+test("PelicanDeck renders blocked status and integrated_model_sum chip cleanly without CJK leaks", () => {
+  for (const lang of ["zh", "en", "ru"]) {
+    const PelicanDeck = loadPelicanDeck(lang);
+    const blockedHtml = renderToStaticMarkup(
+      React.createElement(PelicanDeck, {
+        model: "claude-opus-5",
+        pelican: {
+          status: "blocked",
+          has_svg: false,
+          has_animation: false,
+          element_count: 0,
+          html_bytes: 0,
+          ms: 0,
+          same_model_count: 0,
+          note: "目标域名命中已确认针对本站作假规则（evil.example），未发起上游请求，直接按 0 分处置。",
+        },
+      }),
+    );
+    assert.doesNotMatch(blockedHtml, /Pending check|待核验|No valid inline SVG/);
+    if (lang === "en" || lang === "ru") {
+      assert.doesNotMatch(blockedHtml, /[\u4e00-\u9fff]/, `Unexpected CJK leak in ${lang} blocked PelicanDeck`);
+    }
+
+    const carriedHtml = renderToStaticMarkup(
+      React.createElement(PelicanDeck, {
+        reportId: sampleGallery.report_id,
+        model: "claude-opus-5",
+        pelican: {
+          ...samplePelican,
+          kline_binding: {
+            mode: "kline_vision",
+            expected: "1900",
+            vision_answer: "1864",
+            found: true,
+            placement: "integrated",
+            status: "integrated_model_sum",
+          },
+        },
+        initialGallery: sampleGallery,
+      }),
+    );
+    assert.match(carriedHtml, /1864 \/ 1900/);
+    if (lang === "en" || lang === "ru") {
+      assert.doesNotMatch(carriedHtml, /[\u4e00-\u9fff]/, `Unexpected CJK leak in ${lang} carried-sum PelicanDeck`);
+    }
+  }
+});

@@ -48,6 +48,7 @@ const SECTION_META: Record<string, { badge: "scored" | "ability" | "unscored" | 
   gpt_official: { badge: "gpt", desc: "核验 OpenAI /v1/responses 原生流式事件、非法参数边界防 200 软着陆、推理参数校验、service_tier 回显与加密推理块" },
   iq: { badge: "ability", desc: "9 道随机编码防背题精确求解推理题，归入模型能力实测（不计入渠道总分）" },
   vision: { badge: "scored", desc: "20 根 K 线收盘价求和；Claude 5+ / GPT 6+ 旗舰模型两项全额计入主分（权重 15），其余模型主分仅计识图连通性" },
+  pelican: { badge: "unscored", desc: "复用前序 K 线识图上下文生成单文件内联 SVG 鹈鹕骑车循环动画并融入收盘价总和，支持沙箱 PPT 相册相似度匹配与反特调/JEV 诊断（暂不计分）" },
 };
 
 const samplePayload = (sections: "all" | string[], preset?: "fast" | "standard" | "deep") =>

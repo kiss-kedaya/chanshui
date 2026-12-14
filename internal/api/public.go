@@ -15,7 +15,7 @@ import (
 
 const publicRate = time.Minute
 
-var publicSectionOrder = []string{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "gpt_official", "iq", "vision"}
+var publicSectionOrder = []string{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "gpt_official", "iq", "vision", "pelican"}
 
 func (s *Server) takePublicSlot(host string) (bool, int) {
 	now := time.Now()
@@ -235,7 +235,7 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 			q.ForceCache = false
 			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","thinking","deepseek_official","kimi_kvv","gpt_official"]`)
 		case "standard":
-			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","web","knowledge","token_inflation","thinking","deepseek_official","kimi_kvv","gpt_official","iq","vision"]`)
+			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","web","knowledge","token_inflation","thinking","deepseek_official","kimi_kvv","gpt_official","iq","vision","pelican"]`)
 		case "deep":
 			q.Cache = true
 			q.Conversation = true
@@ -291,7 +291,7 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 		"fingerprint": "模型指纹归因", "injection": "注入大小", "cache": "缓存读写验证",
 		"tools": "工具调用检测", "web": "联网检测", "knowledge": "知识截止日期", "token_inflation": "Token 膨胀检测",
 		"thinking": "思维链回传", "deepseek_official": "DeepSeek 原厂鉴定", "kimi_kvv": "Kimi KVV 校验", "gpt_official": "GPT 官方协议",
-		"vision": "识图能力",
+		"vision": "识图能力", "pelican": "鹈鹕骑车画图",
 	}
 	for _, section := range orderedSections(selected) {
 		if section == "iq" {
@@ -413,7 +413,7 @@ func (s *Server) publicGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func publicOpenAPI() map[string]any {
-	sectionEnum := []any{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "gpt_official", "iq", "vision"}
+	sectionEnum := []any{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "gpt_official", "iq", "vision", "pelican"}
 	return map[string]any{
 		"openapi": "3.1.0",
 		"info": map[string]any{
@@ -597,6 +597,7 @@ func publicOpenAPI() map[string]any {
 													"gpt_official":      map[string]any{"type": "object"},
 													"iq":                map[string]any{"type": "object"},
 													"vision":            map[string]any{"type": "object"},
+													"pelican":           map[string]any{"type": "object"},
 													"anticheat":         map[string]any{"type": "object"},
 													"timing":            map[string]any{"type": "object"},
 													"usage":             map[string]any{"type": "object"},

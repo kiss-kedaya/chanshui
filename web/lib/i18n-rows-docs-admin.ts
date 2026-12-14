@@ -1327,4 +1327,12 @@ export const docsAdminRows: [string, string, string, string, string, string][] =
     "검증 배지",
     "Бейдж проверки",
   ],
+  [
+    "复用前序 K 线识图上下文生成单文件内联 SVG 鹈鹕骑车循环动画并融入收盘价总和，支持沙箱 PPT 相册相似度匹配与反特调/JEV 诊断（暂不计分）",
+    "Reuses the prior K-line vision turn to generate a self-contained inline SVG pelican-on-bicycle animation integrating the K-line sum, with sandboxed PPT album similarity matching and anti-JEV diagnostics (unscored).",
+    "複用前序 K 線識圖上下文生成單檔內聯 SVG 鵜鶘騎車循環動畫並融入收盤價總和，支援沙箱 PPT 相簿相似度匹配與反特調/JEV 診斷（暫不計分）",
+    "前のローソク足識図コンテキストを引き継ぎ、終値合計を組み込んだ単一 HTML 内蔵 SVG ペリカン自転車アニメを生成し、サンドボックス PPT アルバム類似比較と特調/JEV 診断を実行（非採点）。",
+    "이전 캔들 차트 인식 대화를 이어받아 종가 합계를 녹인 단일 HTML 인라인 SVG 펠리컨 자전거 애니메이션을 생성하고 샌드박스 PPT 앨범 유사도 비교와 JEV 진단을 수행합니다(미채점).",
+    "Использует контекст предыдущего чтения графика свечей для генерации однофайловой встроенной SVG-анимации пеликана на велосипеде с суммой цен, песочницей-альбомом сходства и анти-JEV диагностикой (без влияния на балл).",
+  ],
 ];

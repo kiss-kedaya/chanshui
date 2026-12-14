@@ -13,6 +13,46 @@ CREATE TABLE IF NOT EXISTS feedback(id TEXT PRIMARY KEY,created_at INTEGER NOT N
 CREATE INDEX IF NOT EXISTS feedback_created_at ON feedback(created_at);
 CREATE TABLE IF NOT EXISTS public_audits(id INTEGER PRIMARY KEY CHECK (id=1), total INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS audit_daily_counts(day TEXT PRIMARY KEY, web_count INTEGER NOT NULL DEFAULT 0, api_count INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS fingerprint_samples(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  report_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  sample_id TEXT NOT NULL,
+  num_count INTEGER NOT NULL,
+  nums_csv TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  UNIQUE(report_id, sample_id)
+);
+CREATE INDEX IF NOT EXISTS fp_samples_expires ON fingerprint_samples(expires_at);
+CREATE TABLE IF NOT EXISTS fingerprint_sample_anchors(
+  anchor_hash TEXT NOT NULL,
+  sample_pk INTEGER NOT NULL,
+  offset_idx INTEGER NOT NULL,
+  PRIMARY KEY(anchor_hash, sample_pk, offset_idx)
+);
+CREATE INDEX IF NOT EXISTS fp_anchors_sample ON fingerprint_sample_anchors(sample_pk);
+CREATE TABLE IF NOT EXISTS pelican_artworks(
+  report_id TEXT PRIMARY KEY,
+  model TEXT NOT NULL,
+  model_canon TEXT NOT NULL,
+  family TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  source TEXT NOT NULL DEFAULT 'web',
+  verdict_score INTEGER,
+  has_svg INTEGER NOT NULL DEFAULT 0,
+  has_animation INTEGER NOT NULL DEFAULT 0,
+  kline_status TEXT NOT NULL DEFAULT '',
+  kline_expected TEXT NOT NULL DEFAULT '',
+  element_count INTEGER NOT NULL DEFAULT 0,
+  html_bytes INTEGER NOT NULL DEFAULT 0,
+  palette_json TEXT NOT NULL DEFAULT '[]',
+  features_json TEXT NOT NULL DEFAULT '{}',
+  html TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pelican_model_canon ON pelican_artworks(model_canon, expires_at);
+CREATE INDEX IF NOT EXISTS pelican_expires_at ON pelican_artworks(expires_at);
 `
 
 // Feedback contacts stay off public APIs. The admin token route and the local export are the only readers.

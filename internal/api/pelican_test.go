@@ -1,0 +1,539 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/history"
+	"github.com/kiss-kedaya/chanshui/internal/integrity"
+	"github.com/kiss-kedaya/chanshui/internal/iq"
+	"github.com/kiss-kedaya/chanshui/internal/pelican"
+)
+
+func samplePelicanHTML(badgeText string, primaryColor string, accentColor string) string {
+	return fmt.Sprintf(`<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8"><style>
+body{margin:0;background:#e0f2fe;display:grid;place-items:center;min-height:100vh}
+svg{width:100%%;height:auto;max-width:720px}
+@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+.wheel{animation:spin 2s linear infinite;transform-origin:center}
+</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <rect x="0" y="0" width="640" height="360" fill="%s"/>
+  <rect x="0" y="290" width="640" height="70" fill="#334155"/>
+  <g id="bike">
+    <circle class="wheel" cx="190" cy="260" r="46" stroke="#0f172a" stroke-width="6" fill="none"/>
+    <circle class="wheel" cx="430" cy="260" r="46" stroke="#0f172a" stroke-width="6" fill="none"/>
+    <path d="M190 260 L290 190 L430 260 L300 260 Z" stroke="%s" stroke-width="7" fill="none"/>
+    <g id="basket">
+      <rect x="382" y="152" width="76" height="44" rx="6" fill="#d97706" stroke="#78350f" stroke-width="3"/>
+      <text x="420" y="180" text-anchor="middle" font-size="18" font-weight="bold" fill="#fffbeb">%s</text>
+    </g>
+    <g id="pedal">
+      <line x1="300" y1="260" x2="320" y2="232" stroke="#1e293b" stroke-width="5">
+        <animateTransform attributeName="transform" type="rotate" from="0 300 260" to="360 300 260" dur="1.8s" repeatCount="indefinite"/>
+      </line>
+    </g>
+  </g>
+  <g id="pelican">
+    <ellipse cx="286" cy="148" rx="44" ry="26" fill="#f8fafc" stroke="#475569" stroke-width="3"/>
+    <circle cx="324" cy="108" r="18" fill="#f8fafc" stroke="#475569" stroke-width="3"/>
+    <path d="M338 104 L390 116 C374 134 348 134 334 120 Z" fill="#f59e0b" stroke="#b45309" stroke-width="2"/>
+    <circle cx="330" cy="104" r="3" fill="#0f172a"/>
+  </g>
+</svg></body></html>`, primaryColor, accentColor, badgeText)
+}
+
+func seedPelicanArtwork(t *testing.T, s *Server, id, model, source, html string, score int) {
+	t.Helper()
+	art := pelican.ExtractAndSanitize(html)
+	feats := pelican.ExtractFeatures(art.HTML)
+	palJSON, _ := json.Marshal(feats.Palette)
+	featJSON, _ := json.Marshal(feats)
+	sc := score
+	if err := s.store.SavePelicanArtwork(context.Background(), history.PelicanArtwork{
+		ReportID:      id,
+		Model:         model,
+		ModelCanon:    integrity.CanonModel(model),
+		Family:        integrity.ModelFamily(model),
+		CreatedAt:     time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339),
+		ExpiresAt:     time.Now().Add(24 * time.Hour).Unix(),
+		Source:        source,
+		VerdictScore:  &sc,
+		HasSVG:        art.HasSVG,
+		HasAnimation:  art.HasAnimation,
+		KLineStatus:   "integrated",
+		KLineExpected: "1234",
+		ElementCount:  art.ElementCount,
+		HTMLBytes:     art.HTMLBytes,
+		PaletteJSON:   string(palJSON),
+		FeaturesJSON:  string(featJSON),
+		HTML:          art.HTML,
+	}); err != nil {
+		t.Fatalf("seedPelicanArtwork %s: %v", id, err)
+	}
+}
+
+func TestPelicanMultiTurnKLineReuseAndGalleryAPI(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+
+	// Seed 1 public peer (same model), 1 different-model public peer, and 1 private API peer.
+	peerSameID := "11111111111111111111111111111111"
+	peerOtherID := "22222222222222222222222222222222"
+	peerPrivateID := "33333333333333333333333333333333"
+	seedPelicanArtwork(t, s, peerSameID, "claude-opus-5", "web", samplePelicanHTML("4321", "#bae6fd", "#ef4444"), 96)
+	seedPelicanArtwork(t, s, peerOtherID, "gpt-5.4", "web", samplePelicanHTML("9999", "#fef3c7", "#16a34a"), 88)
+	seedPelicanArtwork(t, s, peerPrivateID, "claude-opus-5", "api", samplePelicanHTML("8888", "#e0f2fe", "#dc2626"), 99)
+
+	var (
+		sawTurn2HistoryImage atomic.Bool
+		sawTurn2HistoryReply atomic.Bool
+		visionRepliedSum     atomic.Value
+	)
+	visionRepliedSum.Store("1864")
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+			Stream bool `json:"stream"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+
+		// Extract last user text and check if Turn 1 history carries an image block.
+		lastText := ""
+		if len(body.Messages) > 0 {
+			switch c := body.Messages[len(body.Messages)-1].Content.(type) {
+			case string:
+				lastText = c
+			case []any:
+				for _, b := range c {
+					if m, ok := b.(map[string]any); ok && m["type"] == "text" {
+						if txt, ok := m["text"].(string); ok {
+							lastText += txt
+						}
+					}
+				}
+			}
+		}
+
+		answer := "ok"
+		if len(body.Messages) == 1 {
+			// Turn 1: K-line vision request (contains image block)
+			if blocks, ok := body.Messages[0].Content.([]any); ok {
+				for _, b := range blocks {
+					if m, ok := b.(map[string]any); ok && m["type"] == "image" {
+						answer = "最终答案: 1864"
+						break
+					}
+				}
+			}
+		} else if len(body.Messages) >= 3 && strings.Contains(lastText, "鹈鹕骑自行车") {
+			// Turn 2: Pelican reusing K-line conversation
+			if blocks, ok := body.Messages[0].Content.([]any); ok {
+				for _, b := range blocks {
+					if m, ok := b.(map[string]any); ok && m["type"] == "image" {
+						sawTurn2HistoryImage.Store(true)
+					}
+				}
+			}
+			if s, ok := body.Messages[1].Content.(string); ok && strings.Contains(s, "1864") {
+				sawTurn2HistoryReply.Store(true)
+			}
+			// Simulate realistic LLM latency (>=900ms not needed here since we have non-zero output tokens and integrated sum,
+			// but check that instant_generation flag isn't a fatal error — let's check both!)
+			answer = samplePelicanHTML("1864", "#e0f2fe", "#dc2626")
+		}
+
+		resp := map[string]any{
+			"content":     []any{map[string]string{"type": "text", "text": answer}},
+			"usage":       map[string]int{"input_tokens": 240, "output_tokens": 520},
+			"stop_reason": "end_turn",
+		}
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			bStart, _ := json.Marshal(map[string]any{"type": "message_start", "message": resp})
+			bDelta, _ := json.Marshal(map[string]any{"type": "content_block_delta", "delta": map[string]string{"type": "text_delta", "text": answer}})
+			bStop, _ := json.Marshal(map[string]any{"type": "message_delta", "delta": map[string]string{"stop_reason": "end_turn"}, "usage": map[string]int{"output_tokens": 520}})
+			fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: %s\n\ndata: {\"type\":\"message_stop\"}\n\n", bStart, bDelta, bStop)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer up.Close()
+
+	taskID := "44444444444444444444444444444444"
+	task := &Task{
+		ID:        taskID,
+		ReportID:  taskID,
+		Source:    "web",
+		Status:    "running",
+		BaseURL:   up.URL,
+		Model:     "claude-opus-5",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ExpiresAt: time.Now().Add(24 * time.Hour).Unix(),
+		Probes: []Probe{
+			{ID: "vision", Name: "识图能力", Status: "pending"},
+			{ID: "pelican", Name: "鹈鹕画图", Status: "pending"},
+		},
+		Verdict: Verdict{
+			Sections: []string{"vision", "pelican"},
+			Timing:   &Timing{StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Runs: 1},
+		},
+		cancel:    func() {},
+		questions: []iq.Question{iq.GenChart(rand.New(rand.NewSource(42)))},
+		answers:   map[string]QuestionResult{},
+	}
+	s.run(context.Background(), task, Request{
+		Protocol: "anthropic",
+		BaseURL:  up.URL,
+		Key:      "test-fixture-token",
+		Model:    "claude-opus-5",
+		Timeout:  15,
+	}, map[string]bool{"vision": true, "pelican": true})
+
+	if !sawTurn2HistoryImage.Load() {
+		t.Fatal("expected Pelican Turn 2 to reuse Turn 1 K-line PNG in conversation history")
+	}
+	if !sawTurn2HistoryReply.Load() {
+		t.Fatal("expected Pelican Turn 2 to include Turn 1 assistant K-line reply in conversation history")
+	}
+
+	ps, ok := decodeInto[pelicanSummary](task.Verdict.Pelican)
+	if !ok {
+		t.Fatalf("expected pelicanSummary in Verdict.Pelican, got %T (%#v)", task.Verdict.Pelican, task.Verdict.Pelican)
+	}
+	if ps.Status != "ok" || !ps.HasSVG || !ps.HasAnimation {
+		t.Fatalf("unexpected pelicanSummary status=%q hasSVG=%v hasAnim=%v", ps.Status, ps.HasSVG, ps.HasAnimation)
+	}
+	if ps.KLineBinding.Status != "integrated_model_sum" && ps.KLineBinding.Status != "integrated" {
+		t.Fatalf("expected integrated/integrated_model_sum binding (model replied 1864 in basket), got %#v", ps.KLineBinding)
+	}
+	if ps.BestMatch == nil {
+		t.Fatal("expected BestMatch to be populated from seeded public artworks")
+	}
+	if ps.BestMatch.ReportID == peerPrivateID {
+		t.Fatalf("privacy violation: source='api' report %s leaked into BestMatch", peerPrivateID)
+	}
+	if ps.SameModelCount != 1 {
+		t.Fatalf("expected SameModelCount=1 (excluding private api peer), got %d", ps.SameModelCount)
+	}
+
+	// Hit GET /api/reports/{id}/pelican and verify gallery JSON + privacy + CSP.
+	req := httptest.NewRequest(http.MethodGet, "/api/reports/"+taskID+"/pelican", nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("GET /api/reports/%s/pelican got HTTP %d: %s", taskID, rec.Code, rec.Body.String())
+	}
+	var gal pelicanGalleryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &gal); err != nil {
+		t.Fatalf("decode gallery json: %v", err)
+	}
+	if gal.ReportID != taskID || !strings.Contains(gal.Mine.HTML, pelican.StrictCSP) {
+		t.Fatalf("expected Mine slide with StrictCSP, got id=%q htmlLen=%d", gal.ReportID, len(gal.Mine.HTML))
+	}
+	if gal.BestMatch == nil || gal.BestMatch.ReportID == peerPrivateID {
+		t.Fatalf("unexpected BestMatch: %#v", gal.BestMatch)
+	}
+	if gal.SameModelTotal != 1 || len(gal.Peers) != 1 || gal.Peers[0].ReportID != peerSameID {
+		t.Fatalf("expected 1 public same-model peer %s, got total=%d peers=%#v", peerSameID, gal.SameModelTotal, gal.Peers)
+	}
+}
+
+var dynCodePromptRe = regexp.MustCompile(`请将数字 (\d{4}) 以视觉物件`)
+
+func TestPelicanFallbackToDynamicCodeWhenVisionUnsupported(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+
+	var sawHistoryInPelican atomic.Bool
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+
+		// Reject image requests on Turn 1 (text-only model).
+		if len(body.Messages) == 1 {
+			if blocks, ok := body.Messages[0].Content.([]any); ok {
+				for _, b := range blocks {
+					if m, ok := b.(map[string]any); ok && m["type"] == "image" {
+						w.WriteHeader(400)
+						_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"model does not support image input"}}`))
+						return
+					}
+				}
+			}
+		}
+
+		if len(body.Messages) > 1 {
+			sawHistoryInPelican.Store(true)
+		}
+		prompt, _ := body.Messages[len(body.Messages)-1].Content.(string)
+		code := "0000"
+		if m := dynCodePromptRe.FindStringSubmatch(prompt); len(m) == 2 {
+			code = m[1]
+		}
+		ans := samplePelicanHTML(code, "#dbeafe", "#2563eb")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content":     []any{map[string]string{"type": "text", "text": ans}},
+			"usage":       map[string]int{"input_tokens": 180, "output_tokens": 410},
+			"stop_reason": "end_turn",
+		})
+	}))
+	defer up.Close()
+
+	taskID := "55555555555555555555555555555555"
+	task := &Task{
+		ID:        taskID,
+		ReportID:  taskID,
+		Source:    "web",
+		Status:    "running",
+		BaseURL:   up.URL,
+		Model:     "deepseek-chat",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ExpiresAt: time.Now().Add(24 * time.Hour).Unix(),
+		Probes: []Probe{
+			{ID: "vision", Name: "识图能力", Status: "pending"},
+			{ID: "pelican", Name: "鹈鹕画图", Status: "pending"},
+		},
+		Verdict: Verdict{
+			Sections: []string{"vision", "pelican"},
+			Timing:   &Timing{StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Runs: 1},
+		},
+		cancel:    func() {},
+		questions: []iq.Question{iq.GenChart(rand.New(rand.NewSource(42)))},
+		answers:   map[string]QuestionResult{},
+	}
+	s.run(context.Background(), task, Request{
+		Protocol: "anthropic",
+		BaseURL:  up.URL,
+		Key:      "test-fixture-token",
+		Model:    "deepseek-chat",
+		Timeout:  15,
+	}, map[string]bool{"vision": true, "pelican": true})
+
+	if sawHistoryInPelican.Load() {
+		t.Fatal("expected standalone Pelican prompt without image history when vision failed/skipped")
+	}
+	ps, ok := decodeInto[pelicanSummary](task.Verdict.Pelican)
+	if !ok {
+		t.Fatalf("expected pelicanSummary, got %T", task.Verdict.Pelican)
+	}
+	if ps.KLineBinding.Status != "dynamic_integrated" || len(ps.KLineBinding.Expected) != 4 {
+		t.Fatalf("expected dynamic_integrated with 4-digit code, got %#v", ps.KLineBinding)
+	}
+}
+
+func TestPelicanAntiCheatEscalatesOnlyOnConfirmedStaticReplay(t *testing.T) {
+	// Case A: soft JEV warning only (missing K-line sum, normal latency) -> MUST NOT trigger hard anticheat.
+	softVerdict := Verdict{
+		Pelican: pelicanSummary{
+			Status: "ok",
+			HasSVG: true,
+			Ms:     8500,
+			KLineBinding: pelican.KLineBinding{
+				Status:   "missing",
+				Expected: "1234",
+			},
+			JEVFlags: []pelican.JEVFlag{
+				{Code: "missing_kline_binding", Severity: "warn", Title: "未融合 K 线结果", Detail: "missing"},
+			},
+			ConfirmedStaticReplay: false,
+		},
+	}
+	if ac := evaluateAntiCheatWithReplay(softVerdict, "claude-opus-5", nil); ac != nil && ac.Detected {
+		t.Fatalf("soft pelican JEV warning must not trigger hard anti-cheat, got %#v", ac)
+	}
+
+	// Case B: hard static replay (instant + template clone + missing K-line sum) -> MUST trigger pelican_static_replay.
+	hardVerdict := Verdict{
+		Pelican: pelicanSummary{
+			Status: "ok",
+			HasSVG: true,
+			Ms:     120,
+			KLineBinding: pelican.KLineBinding{
+				Status:   "missing",
+				Expected: "1234",
+			},
+			JEVFlags: []pelican.JEVFlag{
+				{Code: "instant_generation", Severity: "high", Title: "极速返图异常", Detail: "仅用 120ms 返回 2400 字节 SVG 动画，远快于大模型正常流式生成耗时。"},
+				{Code: "template_clone", Severity: "high", Title: "疑似预置静态模板克隆", Detail: "SVG 结构骨架与历史报告 11111111 相似度达 99.0% 且未融入本次动态数字。"},
+				{Code: "missing_kline_binding", Severity: "warn", Title: "未融合 K 线结果", Detail: "画面中未找到前序 K 线收盘价总和 1234。"},
+			},
+			ConfirmedStaticReplay: true,
+		},
+	}
+	ac := evaluateAntiCheatWithReplay(hardVerdict, "claude-opus-5", nil)
+	if ac == nil || !ac.Detected {
+		t.Fatalf("expected ConfirmedStaticReplay to trigger anti-cheat, got %#v", ac)
+	}
+	found := false
+	for _, sig := range ac.Signals {
+		if sig.Code == "pelican_static_replay" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected pelican_static_replay signal, got %#v", ac.Signals)
+	}
+}
+
+func TestPelicanGallery404OnInvalidOrMissingID(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	for _, id := range []string{"bad-id", "99999999999999999999999999999999"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/reports/"+id+"/pelican", nil)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != 404 {
+			t.Fatalf("expected 404 for %q, got %d: %s", id, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestPelicanRetryReusesCompletedVisionKLineSeed(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	chartQ := iq.GenChart(rand.New(rand.NewSource(99)))
+
+	var sawHistoryImage atomic.Bool
+	var sawHistoryReply atomic.Bool
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if len(body.Messages) >= 3 {
+			if blocks, ok := body.Messages[0].Content.([]any); ok {
+				for _, b := range blocks {
+					if m, ok := b.(map[string]any); ok && m["type"] == "image" {
+						sawHistoryImage.Store(true)
+					}
+				}
+			}
+			if txt, ok := body.Messages[1].Content.(string); ok && strings.Contains(txt, chartQ.Answer) {
+				sawHistoryReply.Store(true)
+			}
+		}
+		ans := samplePelicanHTML(chartQ.Answer, "#e0f2fe", "#dc2626")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content":     []any{map[string]string{"type": "text", "text": ans}},
+			"usage":       map[string]int{"input_tokens": 200, "output_tokens": 500},
+			"stop_reason": "end_turn",
+		})
+	}))
+	defer up.Close()
+
+	// Strip ImagePNG from stored question to simulate reload from SQLite (tags rebuild chart PNG!).
+	storedQ := chartQ
+	storedQ.ImagePNG = nil
+	taskID := "66666666666666666666666666666666"
+	task := &Task{
+		ID:        taskID,
+		ReportID:  taskID,
+		Source:    "web",
+		Status:    "running",
+		BaseURL:   up.URL,
+		Model:     "claude-opus-5",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ExpiresAt: time.Now().Add(24 * time.Hour).Unix(),
+		Probes: []Probe{
+			{ID: "vision", Name: "识图能力", Status: "done"},
+			{ID: "pelican", Name: "鹈鹕骑车画图", Status: "queued"},
+		},
+		Verdict: Verdict{
+			Sections: []string{"vision", "pelican"},
+			Vision: map[string]any{
+				"score":   100,
+				"correct": true,
+				"question": map[string]any{
+					"id":     "vision",
+					"answer": "最终答案: " + chartQ.Answer,
+				},
+			},
+		},
+		cancel:    func() {},
+		questions: []iq.Question{storedQ},
+		answers:   map[string]QuestionResult{},
+	}
+	// Retry ONLY pelican (vision not in selected!).
+	s.run(context.Background(), task, Request{
+		Protocol: "anthropic",
+		BaseURL:  up.URL,
+		Key:      "test-fixture-token",
+		Model:    "claude-opus-5",
+		Timeout:  15,
+	}, map[string]bool{"pelican": true})
+
+	if !sawHistoryImage.Load() || !sawHistoryReply.Load() {
+		t.Fatalf("pelican-only retry failed to reconstruct Turn 1 K-line seed (img=%v reply=%v)", sawHistoryImage.Load(), sawHistoryReply.Load())
+	}
+	ps, ok := decodeInto[pelicanSummary](task.Verdict.Pelican)
+	if !ok || ps.KLineBinding.Mode != "kline_vision" || ps.KLineBinding.Status != "integrated" {
+		t.Fatalf("expected kline_vision integrated on pelican retry, got %+v", ps)
+	}
+}
+
+func TestPelicanGalleryCacheControlPrivacyAndPending(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	apiID := "77777777777777777777777777777777"
+	pendingID := "88888888888888888888888888888888"
+	publicID := "99999999999999999999999999999999"
+
+	seedPelicanArtwork(t, s, apiID, "claude-opus-5", "api", samplePelicanHTML("1111", "#e0f2fe", "#dc2626"), 95)
+	seedPelicanArtwork(t, s, publicID, "claude-opus-5", "web", samplePelicanHTML("2222", "#e0f2fe", "#dc2626"), 95)
+
+	// Seed an in-progress web artwork with nil VerdictScore.
+	art := pelican.ExtractAndSanitize(samplePelicanHTML("3333", "#e0f2fe", "#dc2626"))
+	if err := s.store.SavePelicanArtwork(context.Background(), history.PelicanArtwork{
+		ReportID:     pendingID,
+		Model:        "claude-opus-5",
+		ModelCanon:   integrity.CanonModel("claude-opus-5"),
+		Family:       "claude",
+		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+		ExpiresAt:    time.Now().Add(24 * time.Hour).Unix(),
+		Source:       "web",
+		VerdictScore: nil,
+		HasSVG:       true,
+		HasAnimation: true,
+		ElementCount: art.ElementCount,
+		HTMLBytes:    art.HTMLBytes,
+		HTML:         art.HTML,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	checkCC := func(id, wantSubstr string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/reports/"+id+"/pelican", nil)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s got HTTP %d", id, rec.Code)
+		}
+		cc := rec.Header().Get("Cache-Control")
+		if !strings.Contains(cc, wantSubstr) {
+			t.Fatalf("%s Cache-Control = %q, want substring %q", id, cc, wantSubstr)
+		}
+	}
+	checkCC(apiID, "private, no-store")
+	checkCC(pendingID, "no-store")
+	checkCC(publicID, "public, max-age=60")
+}

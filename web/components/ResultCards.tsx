@@ -6,6 +6,7 @@ import ConversationPanel, { trConvReason } from "@/components/ConversationPanel"
 import ErrorFold from "@/components/ErrorFold";
 import Hint from "@/components/Hint";
 import Icon from "@/components/Icon";
+import PelicanDeck from "@/components/PelicanDeck";
 import ScoreHero from "@/components/ScoreHero";
 import {
   effectiveClaudeDeepChecks,
@@ -467,6 +468,7 @@ const ANTICHEAT_SECTION_LABEL: Record<string, string> = {
   forcecache: "强制缓存",
   iq: "推理表现",
   vision: "识图能力",
+  pelican: "鹈鹕画图",
   tools: "工具调用",
   web: "联网检测",
   gpt_official: "GPT 官方协议",
@@ -658,10 +660,15 @@ export default function ResultCards({
     showTokenInflation;
   const showIQ = wantSection("iq") || Boolean(q);
   const showVision = Boolean(vision) || (wantSection("vision") && loading);
+  const hasPelicanProbe = Boolean(probes?.some((p) => p.id === "pelican"));
+  const showPelican =
+    Boolean(v.pelican) ||
+    (hasPelicanProbe && loading) ||
+    (Boolean(sectionSet?.has("pelican")) && loading);
   const showTools = wantSection("tools") || Boolean(v.tools);
   const showWeb = wantSection("web") || Boolean(v.web);
   const showKnowledge = wantSection("knowledge") || Boolean(knowledge);
-  const showAbilityGroup = showIQ || showVision || showTools || showWeb || showKnowledge;
+  const showAbilityGroup = showIQ || showVision || showPelican || showTools || showWeb || showKnowledge;
   function toggleAllDetails() {
     const next = !allExpanded;
     setAllExpanded(next);
@@ -2216,6 +2223,14 @@ export default function ResultCards({
         </section>
         );
       })()}
+      {showPelican && (
+        <PelicanDeck
+          reportId={reportId}
+          model={model}
+          pelican={v.pelican}
+          loading={loading}
+        />
+      )}
       {(
         [
           ...(showTools ? [[tr("工具调用检测"), v.tools, "tools"] as const] : []),

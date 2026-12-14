@@ -6,6 +6,18 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.119",
+    title: "掺水？ v0.1.119",
+    published_at: "2026-12-14T16:00:00Z",
+    date: "2026-12-14",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.119",
+    items: [
+      "数字指纹双层防回放升级：SQLite 跨报告指纹回放池索引（连续 ≥150 整数或 ≥120 前缀 100% 吻合即判 fingerprint_replay_pool）叠加随机穿插动态 4 字母锚点陷阱（二次确认 0% 误报，击穿静态回放库与定向分流路由暴露真实底层模型）",
+      "新增「鹈鹕骑自行车」内联 SVG 循环动画探针与紧凑 PPT 滑动相册：复用前轮 K 线上下文要求将收盘价总和以车牌/车篮等视觉物件融入画面（防特调/JEV 静态回放），在严格隔离沙箱单卡内聚合本次生成、全站最相似匹配与同模型历史作品（支持左右滑动、双图对照、重播与全屏预览，全 6 语同步）",
+      "修复首页「01 连接你的网关」接口地址与 API Key 输入框垂直未对齐问题",
+    ],
+  },
+  {
     tag: "v0.1.118",
     title: "掺水？ v0.1.118",
     published_at: "2026-12-14T15:00:00Z",
@@ -284,6 +296,11 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.119": [
+    "Two-layer anti-fingerprint-replay upgrade: SQLite cross-report numeric replay-pool index (>=150 consecutive integers or 100% prefix >=120 flags fingerprint_replay_pool) paired with an interleaved 4-letter dynamic-anchor trap (2-shot confirmation, 0% FP) that exposes static banks and split-routed cheaper models",
+    "Added animated inline-SVG pelican-on-a-bicycle probe & compact PPT slide deck: reuses Turn 1 K-line vision context to require visually integrating the closing-price sum (plate/basket) against JEV/template spoofing, aggregating this run, closest sitewide match & same-model peers inside one opaque-sandbox frame (swipe, A/B compare, replay & fullscreen across all 6 locales)",
+    "Fixed vertical misalignment between the API Base URL and API Key inputs on the homepage connection card",
+  ],
   "v0.1.118": [
     "Restored full 20-bar K-line vision accuracy weight (weight 15, 0-100) into the main channel score for flagship Claude 5+ (incl. fable-5*) and GPT 6+ models (failing precision reading drops points & flags caution; legacy/other models keep connectivity-only weight 8), with automatic saved-report reconciliation",
     "Added automatic vision OCR measurement-injection and hidden fixed-random-list / image-file-tool anti-cheat detectors (backtested 4/4 true positives, 0 false positives across 1,000 live reports), zeroing affected sections and flagging targeted cheating across all 6 locales & certificates",

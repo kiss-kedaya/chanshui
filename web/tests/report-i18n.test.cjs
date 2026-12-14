@@ -8,6 +8,7 @@ const M3_FILES = [
   "app/history/page.tsx",
   "components/ScoreHero.tsx",
   "components/ResultCards.tsx",
+  "components/PelicanDeck.tsx",
   "components/ProbeTimeline.tsx",
   "components/ConversationPanel.tsx",
   "components/ReportShare.tsx",
@@ -84,6 +85,8 @@ test("all M3 files have 0 missing i18n keys and 0 hardcoded zh-CN locale calls",
     "模型指纹",
     "思维链",
     "识图能力",
+    "鹈鹕画图",
+    "鹈鹕骑车画图",
     "工具调用",
   ];
 
@@ -226,6 +229,19 @@ test("backend static and template report strings translate across all non-zh loc
     "非法 reasoning.effort 经网关归一化并返回 HTTP 200（常见于 Codex OAuth / 跨模型网关适配，已按新口径转为参考项不扣分）",
     "返回原生 reasoning 推理块（rs_，未回显 encrypted_content）",
     "未返回 reasoning.encrypted_content、reasoning 块且 reasoning_tokens=0（佐证项，不影响主判定）",
+    "numeric-1 与历史报告 aaaaaaaa（claude-opus-5）前缀 100% 吻合（连续 180 个整数，含 150 个不同值），命中跨报告静态回放池。",
+    "numeric-2 与历史报告 aaaaaaaa（claude-opus-5）存在连续 160 个完全相同整数（含 130 个不同值），命中跨报告静态回放池。",
+    "2 次带动态锚点规则的 1..355 挑战均返回 ≥150 个整数但完全忽略动态标记（numeric-trap-1(锚点KMVQ/190个数)、numeric-trap-2(锚点XZRP/205个数)），确认为静态题库回放或请求劫持。",
+    "常规 1..355 采样匹配声称型号，但 2 次带动态锚点规则的 1..355 挑战归因指向 DeepSeek-V4-Flash（置信度 99.4%），疑似常规指纹被回放或定向路由。",
+    "鹈鹕画图在异常耗时/零 Token 条件下（2400 字节/120ms）忽略动态 K 线总和或命中克隆模板，确认为本地预置静态回放。",
+    "画面未检出上轮 K 线收盘价总和（预期 1864），疑似针对「鹈鹕骑车」触发预置回放或无状态 JEV 路由。",
+    "画面未检出本次动态编号（4829），疑似预置静态鹈鹕模板回放。",
+    "检出目标数值仅以文字说明/画外标题呈现，未按要求自然融入车牌或车篮等画面物件。",
+    "上轮 K 线识图答出 1800，本轮画图却写入正确总和 1864，存在跨轮切换更强模型的迹象。",
+    "与历史报告 11111111 的 SVG 结构骨架相似度达 98.4%，疑似静态模板或缓存复用。",
+    "2400 字节动画 HTML 在 120ms 内返回，明显低于大模型正常流式生成耗时。",
+    "生成完整动画 HTML 但上游上报 output_tokens=0，疑似本地预置回放。",
+    "检测到模型输出含外部 URL 资源，已按安全策略自动剥离。",
   ];
   for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
     const tr = (src, vars) => translate(lang, src, vars);

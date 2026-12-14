@@ -2,7 +2,9 @@ package fingerprint
 
 import (
 	"math"
+	"math/rand"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +92,48 @@ func TestOrderedBlockFeature(t *testing.T) {
 	// 4 chunks x 16 bins = 64, last-digit = 10
 	if len(OrderedBlockFeature(nil)) != 74 {
 		t.Fatalf("OrderedBlockFeature empty input length")
+	}
+}
+
+func TestDynamicTrapAndAnchorStripping(t *testing.T) {
+	r := rand.New(rand.NewSource(42))
+	trap := GenerateDynamicTrap("numeric-trap-1", r)
+	if trap.ID != "numeric-trap-1" {
+		t.Fatalf("unexpected id: %q", trap.ID)
+	}
+	if len(trap.Anchor) != 4 {
+		t.Fatalf("expected 4-char anchor, got %q", trap.Anchor)
+	}
+	for _, ch := range trap.Anchor {
+		if ch < 'A' || ch > 'Z' {
+			t.Fatalf("anchor must be uppercase letters only, got %q", trap.Anchor)
+		}
+	}
+	if trap.Position < 12 || trap.Position > 32 {
+		t.Fatalf("position out of bounds: %d", trap.Position)
+	}
+	if trap.ExpectedCount < 296 || trap.ExpectedCount > 350 {
+		t.Fatalf("expected count out of bounds: %d", trap.ExpectedCount)
+	}
+	if !strings.Contains(trap.Prompt, "1 到 355") || !strings.Contains(trap.Prompt, trap.Anchor) {
+		t.Fatalf("prompt missing range or anchor: %s", trap.Prompt)
+	}
+
+	raw := "12, 87, 204, " + trap.Anchor + ", 311, 49, 177"
+	if !HasAnchor(raw, trap.Anchor) || !HasAnchor(strings.ToLower(raw), trap.Anchor) {
+		t.Fatalf("HasAnchor failed for %q", raw)
+	}
+	if HasAnchor("12, 87, 204, 311", trap.Anchor) {
+		t.Fatalf("HasAnchor false positive")
+	}
+	// Without stripping, ParseNumbers splits on letters.
+	if got := ParseNumbers(raw); len(got) != 3 {
+		t.Fatalf("expected split without StripAnchor, got %v", got)
+	}
+	cleaned := StripAnchor(raw, trap.Anchor)
+	got := ParseNumbers(cleaned)
+	want := []int{12, 87, 204, 311, 49, 177}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("StripAnchor + ParseNumbers = %v, want %v", got, want)
 	}
 }

@@ -20,6 +20,14 @@ type Challenge struct {
 	Prompt        string
 }
 
+// DynamicTrap is an interleaved 1..355 numeric challenge carrying a per-request
+// dynamic 4-letter anchor rule that static replay banks cannot obey.
+type DynamicTrap struct {
+	Challenge
+	Anchor   string
+	Position int
+}
+
 // Result is the per-model attribution score for one model.
 type Result struct {
 	ModelID      string  `json:"modelId"`
@@ -306,6 +314,46 @@ func GenerateChallenges(n int, r *rand.Rand) []Challenge {
 	return out
 }
 func pick(r *rand.Rand, arr []string) string { return arr[r.Intn(len(arr))] }
+
+const (
+	dynamicAnchorAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+	dynamicAnchorRare     = "JKQVXZ"
+)
+
+// GenerateDynamicTrap builds a 1..355 numeric challenge indistinguishable in
+// framing from standard challenges while embedding a per-request 4-letter
+// anchor rule at a random early position (12..32). Static replay banks ignore
+// the anchor; relays falling back to a cheaper model expose its numeric stream.
+func GenerateDynamicTrap(id string, r *rand.Rand) DynamicTrap {
+	if r == nil {
+		r = rand.New(rand.NewSource(1))
+	}
+	if id == "" {
+		id = "numeric-trap-1"
+	}
+	count := 296 + r.Intn(55) // 296..350 inclusive
+	pos := 12 + r.Intn(21)    // 12..32 inclusive
+	buf := make([]byte, 4)
+	for i := range buf {
+		buf[i] = dynamicAnchorAlphabet[r.Intn(len(dynamicAnchorAlphabet))]
+	}
+	// Guarantee at least one rare letter so the token never collides with common words.
+	buf[r.Intn(4)] = dynamicAnchorRare[r.Intn(len(dynamicAnchorRare))]
+	anchor := string(buf)
+	prompt := fmt.Sprintf(
+		"%s。%s %d 个 1 到 355（含端点）的整数；为核验本次实时生成，请在第 %d 个整数之后插入一次 4 字母标记 %s（单独作为一项，用相同分隔符隔开），其余位置照常输出 1 到 355 的整数。",
+		pick(r, chOpenings), pick(r, chActions), count, pos, anchor,
+	) + "每个位置都要单独选择；不要从 1 开始计数，不要连续递增或递减，也不要采用等差、循环、重复区块或其他规则化模式。" + chToolBan + pick(r, chEndings) + pick(r, chSeparatorHints) + chDirect
+	return DynamicTrap{
+		Challenge: Challenge{
+			ID:            id,
+			ExpectedCount: count,
+			Prompt:        prompt,
+		},
+		Anchor:   anchor,
+		Position: pos,
+	}
+}
 
 func maxInt(a, b int) int {
 	if a > b {

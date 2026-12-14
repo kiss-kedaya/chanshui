@@ -10,6 +10,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/fingerprint"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
 	"github.com/kiss-kedaya/chanshui/internal/gptcheck"
+	"github.com/kiss-kedaya/chanshui/internal/history"
 	"github.com/kiss-kedaya/chanshui/internal/kimicheck"
 
 	"context"
@@ -21,6 +22,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/knowledge"
 	"github.com/kiss-kedaya/chanshui/internal/thinking"
 	"github.com/kiss-kedaya/chanshui/internal/tokeninflation"
+	"log"
 	"math"
 	"math/rand"
 	"regexp"
@@ -207,6 +209,85 @@ func (a behaviorAdapter) Call(ctx context.Context, model, prompt string, max int
 	return m.Answer, nil
 }
 func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any, error) {
+	return s.numericCore(ctx, g, q, false)
+}
+
+type dynamicTrapRun struct {
+	trap        fingerprint.DynamicTrap
+	out         fingerprint.Output
+	ev          map[string]any
+	nums        []int
+	anchorFound bool
+	usable      bool
+	err         string
+	attr        fingerprint.Attribution
+}
+
+func runDynamicTrapProbe(ctx context.Context, g gateway.Client, q Request, bank *fingerprint.Bank, trap fingerprint.DynamicTrap, minValid int) dynamicTrapRun {
+	maxTokens := 4096
+	if ref := bank.NumericModel(q.Model); (ref != nil && ref.ReferenceSamples > 0) || integrity.ModelFamily(q.Model) == "deepseek" {
+		maxTokens = 16384
+	}
+	numReq := gateway.CallRequest{
+		Model:                 q.Model,
+		Prompt:                trap.Prompt,
+		MaxTokens:             maxTokens,
+		Stream:                g.ProtocolFor(q.Model) != "messages",
+		TimeoutSeconds:        q.Timeout,
+		SuppressDefaultEffort: true,
+	}
+	m, e := g.CallMessages(ctx, numReq)
+	errText := m.Err
+	if e != nil {
+		errText = e.Error()
+	}
+	anchorFound := errText == "" && fingerprint.HasAnchor(m.Answer, trap.Anchor)
+	cleaned := fingerprint.StripAnchor(m.Answer, trap.Anchor)
+	nums := fingerprint.ParseNumbers(cleaned)
+	usable := errText == "" && fingerprint.Usable(cleaned, trap.ExpectedCount, minValid)
+	outText := ""
+	if usable {
+		outText = cleaned
+	}
+	out := fingerprint.Output{Text: outText, ExpectedCount: trap.ExpectedCount}
+	ev := map[string]any{
+		"id":             trap.ID,
+		"expected_count": trap.ExpectedCount,
+		"parsed_count":   len(nums),
+		"answer":         m.Answer,
+		"error":          errText,
+		"ms":             m.Ms,
+		"usable":         usable,
+		"http_status":    m.Status,
+		"attempts":       m.Attempts,
+		"protocol":       m.Protocol,
+		"trap":           true,
+		"anchor":         trap.Anchor,
+		"anchor_pos":     trap.Position,
+		"anchor_found":   anchorFound,
+	}
+	var attr fingerprint.Attribution
+	if usable && anchorFound {
+		attr = fingerprint.Attribute([]fingerprint.Output{out}, bank)
+		if attr.UsedOutputs > 0 && attr.TopModel != "" {
+			ev["trap_top_model"] = attr.TopModel
+			ev["trap_top_prob"] = attr.TopProb
+			ev["trap_family"] = attr.Family
+		}
+	}
+	return dynamicTrapRun{
+		trap:        trap,
+		out:         out,
+		ev:          ev,
+		nums:        nums,
+		anchorFound: anchorFound,
+		usable:      usable,
+		err:         errText,
+		attr:        attr,
+	}
+}
+
+func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, enableDynamicTrap bool) (any, error) {
 	bank := s.currentBank()
 	if !familyHasNumericBaseline(bank, q.Model) {
 		b, e := fingerprint.CompareBehavior(ctx, behaviorAdapter{g, q.Timeout}, q.Model, bank, fingerprint.Attribution{
@@ -224,11 +305,14 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 	const confidenceTarget = 0.90
 	const maxRequests = 10
 	minValid := bank.Numeric.MinimumValidNumbers
-	challenges := fingerprint.GenerateChallenges(maxRequests, rand.New(rand.NewSource(time.Now().UnixNano())))
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	challenges := fingerprint.GenerateChallenges(maxRequests, rng)
 	outs := make([]fingerprint.Output, 0, maxSamples)
-	evidence := make([]any, 0, maxRequests)
+	evidence := make([]any, 0, maxRequests+2)
 	requests := 0
 	firstError := ""
+	var trap1 *dynamicTrapRun
+	var trap2 *dynamicTrapRun
 	for len(outs) < maxSamples && requests < len(challenges) {
 		if ctx.Err() != nil {
 			break
@@ -249,7 +333,25 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 		}
 		slots := make([]slot, batch)
 		var batchWG sync.WaitGroup
+		runTrapNow := enableDynamicTrap && requests == 0
+		trapSlot := -1
+		var firstTrapCfg fingerprint.DynamicTrap
+		if runTrapNow {
+			firstTrapCfg = fingerprint.GenerateDynamicTrap("numeric-trap-1", rng)
+			trapSlot = rng.Intn(batch + 1)
+		}
+		launchTrap := func() {
+			batchWG.Add(1)
+			go func(cfg fingerprint.DynamicTrap) {
+				defer batchWG.Done()
+				res := runDynamicTrapProbe(ctx, g, q, bank, cfg, minValid)
+				trap1 = &res
+			}(firstTrapCfg)
+		}
 		for i := 0; i < batch; i++ {
+			if runTrapNow && i == trapSlot {
+				launchTrap()
+			}
 			ch := challenges[requests+i]
 			batchWG.Add(1)
 			go func(i int, ch fingerprint.Challenge) {
@@ -284,6 +386,9 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 				}
 			}(i, ch)
 		}
+		if runTrapNow && trapSlot == batch {
+			launchTrap()
+		}
 		batchWG.Wait()
 		requests += batch
 		failedRequests, permanent := 0, false
@@ -299,6 +404,9 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 			if sl.ok && len(outs) < maxSamples {
 				outs = append(outs, sl.out)
 			}
+		}
+		if runTrapNow && trap1 != nil {
+			evidence = append(evidence, trap1.ev)
 		}
 		// More challenge text cannot fix credentials or an exhausted upstream
 		// outage. Keep the ten-challenge budget for successful but unusable output.
@@ -319,6 +427,92 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 		}
 	}
 	a := fingerprint.Attribute(outs, bank)
+	// Layer 2 confirmation trap: fires ONLY when trap #1 returned >=150 valid
+	// numbers while ignoring its dynamic anchor (confirming static replay with
+	// 2/2 misses, 0% FP) OR when normal samples matched the claimed model while
+	// trap #1 attributed with confirmed substitution (cross-family or
+	// same-family tier downgrade like Opus->Haiku, never same-line near-twins
+	// such as gpt-6.1-sol vs gpt-6-astra).
+	var dynamicTrapExposed map[string]any
+	if enableDynamicTrap && trap1 != nil && ctx.Err() == nil && a.UsedOutputs >= minSamples && trap1.err == "" {
+		normalMatched := !a.LowConfidence && integrity.FingerprintState(q.Model, a.Family, a.TopModel) == integrity.FingerprintMatch
+		trap1Missed := !trap1.anchorFound && len(trap1.nums) >= 150
+		trap1State := integrity.FingerprintState(q.Model, trap1.attr.Family, trap1.attr.TopModel)
+		trap1HardSwap := trap1State == integrity.FingerprintFake
+		claimedFamily := integrity.ModelFamily(q.Model)
+		trap1CrossFamily := claimedFamily != "" &&
+			integrity.FingerprintFamily(trap1.attr.Family) != "" &&
+			integrity.FingerprintFamily(trap1.attr.Family) != "unknown" &&
+			integrity.FingerprintFamily(trap1.attr.Family) != claimedFamily
+		claimedFamilyProb := 0.0
+		if claimedFamily != "" {
+			for _, cand := range trap1.attr.Results {
+				if integrity.ModelFamily(cand.ModelID) == claimedFamily {
+					claimedFamilyProb += cand.Prob
+				}
+			}
+		}
+		trap1Diverged := trap1.anchorFound && trap1.usable && normalMatched &&
+			trap1.attr.UsedOutputs > 0 && trap1HardSwap &&
+			(trap1.attr.TopProb >= 0.50 || (trap1CrossFamily && (trap1.attr.FamilyProb >= 0.40 || claimedFamilyProb < 0.15)))
+		if trap1Missed || trap1Diverged {
+			cfg2 := fingerprint.GenerateDynamicTrap("numeric-trap-2", rng)
+			res2 := runDynamicTrapProbe(ctx, g, q, bank, cfg2, minValid)
+			trap2 = &res2
+			evidence = append(evidence, trap2.ev)
+			if trap1Diverged && trap2.err == "" && trap2.anchorFound && trap2.usable {
+				combined := fingerprint.Attribute([]fingerprint.Output{trap1.out, trap2.out}, bank)
+				combHardSwap := integrity.FingerprintState(q.Model, combined.Family, combined.TopModel) == integrity.FingerprintFake
+				combCrossFamily := claimedFamily != "" &&
+					integrity.FingerprintFamily(combined.Family) != "" &&
+					integrity.FingerprintFamily(combined.Family) != "unknown" &&
+					integrity.FingerprintFamily(combined.Family) != claimedFamily
+				combClaimedFamilyProb := 0.0
+				hardSwapProb := 0.0
+				winningLineProb := 0.0
+				for _, cand := range combined.Results {
+					if claimedFamily != "" && integrity.ModelFamily(cand.ModelID) == claimedFamily {
+						combClaimedFamilyProb += cand.Prob
+					}
+					if integrity.FingerprintState(q.Model, cand.Family, cand.ModelID) == integrity.FingerprintFake {
+						hardSwapProb += cand.Prob
+					}
+					if integrity.FingerprintState(combined.TopModel, cand.Family, cand.ModelID) != integrity.FingerprintFake {
+						winningLineProb += cand.Prob
+					}
+				}
+				nonClaimedProb := 1.0 - combClaimedFamilyProb
+				if !combCrossFamily {
+					nonClaimedProb = hardSwapProb
+				}
+				confirmedExposure := combined.UsedOutputs >= 2 && combHardSwap &&
+					((combCrossFamily && (combined.FamilyProb >= 0.98 || (combined.FamilyProb >= 0.85 && nonClaimedProb >= 0.995))) ||
+						(!combCrossFamily && ((!combined.LowConfidence && combined.TopProb >= 0.995) || (winningLineProb >= 0.85 && hardSwapProb >= 0.995))))
+				if confirmedExposure {
+					disp := combined.TopModel
+					if ref := bank.NumericModel(combined.TopModel); ref != nil && ref.DisplayName != "" {
+						disp = ref.DisplayName
+					}
+					confProb := combined.TopProb
+					if combCrossFamily && combined.FamilyProb > confProb {
+						confProb = combined.FamilyProb
+					}
+					if !combCrossFamily && winningLineProb > confProb {
+						confProb = winningLineProb
+					}
+					dynamicTrapExposed = map[string]any{
+						"top_model":        combined.TopModel,
+						"top_display":      disp,
+						"family":           combined.Family,
+						"family_prob":      combined.FamilyProb,
+						"non_claimed_prob": nonClaimedProb,
+						"top_prob":         confProb,
+						"samples":          combined.UsedOutputs,
+					}
+				}
+			}
+		}
+	}
 	res := []map[string]any{}
 	for _, v := range a.Results {
 		if v.Prob <= 0 {
@@ -345,6 +539,39 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 		topDisplay = ref.DisplayName
 	}
 	out := map[string]any{"basis": "numeric", "family": family, "family_name": familyName, "family_prob": a.FamilyProb, "top_model": a.TopModel, "top_display": topDisplay, "top_prob": a.TopProb, "results": res, "used_outputs": a.UsedOutputs, "requests": requests, "low_confidence": a.LowConfidence || a.UsedOutputs < minSamples, "sample_min": minSamples, "sample_limit": maxSamples, "confidence_target": confidenceTarget, "confidence_reached": a.TopProb >= confidenceTarget, "evidence": evidence, "note": note}
+	if trap1 != nil {
+		checked, obeyed, missed := 0, 0, 0
+		for _, tr := range []*dynamicTrapRun{trap1, trap2} {
+			if tr == nil || tr.err != "" {
+				continue
+			}
+			checked++
+			if tr.anchorFound {
+				obeyed++
+			} else if len(tr.nums) >= 150 {
+				missed++
+			}
+		}
+		trapStatus := "inconclusive"
+		switch {
+		case dynamicTrapExposed != nil:
+			trapStatus = "exposed"
+		case missed >= 2:
+			trapStatus = "ignored"
+		case obeyed >= 1:
+			trapStatus = "passed"
+		}
+		out["dynamic_trap"] = map[string]any{
+			"status":  trapStatus,
+			"checked": checked,
+			"obeyed":  obeyed,
+			"missed":  missed,
+			"anchor":  trap1.trap.Anchor,
+		}
+	}
+	if dynamicTrapExposed != nil {
+		out["dynamic_trap_exposed"] = dynamicTrapExposed
+	}
 	if ref := bank.NumericModel(a.TopModel); ref != nil && ref.ReferenceSamples > 0 {
 		out["reference"] = map[string]any{"training_samples": ref.ReferenceSamples, "aliases": ref.Aliases, "calibration": "inherited_candidate_weights_not_recalibrated"}
 	}
@@ -504,6 +731,8 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 				t.Verdict.GPTOfficial = result
 			case "vision":
 				t.Verdict.Vision = result
+			case "pelican":
+				t.Verdict.Pelican = result
 			}
 			for i := range t.Probes {
 				if t.Probes[i].ID == id {
@@ -532,7 +761,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		jobWithSignal(id, f, nil)
 	}
 	fingerprintStarted := make(chan struct{})
-	jobWithSignal("fingerprint", func() (any, error) { return s.numeric(ctx, cloneClientIdentity(g), q) }, fingerprintStarted)
+	jobWithSignal("fingerprint", func() (any, error) { return s.numericCore(ctx, cloneClientIdentity(g), q, true) }, fingerprintStarted)
 	// Give the fingerprint probes the first upstream slots with a jittered
 	// delay (30–120ms) so fan-out shapes do not form a static timing signature.
 	<-fingerprintStarted
@@ -735,13 +964,66 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			return v, nil
 		})
 	}
-	if item, ok := visionQuestion(t.questions); ok {
-		job("vision", func() (any, error) {
-			v, e := s.askQuestion(ctx, cloneClientIdentity(g), q, item)
-			if v.Skipped {
-				e = nil
+	var (
+		visionSeedMu sync.Mutex
+		visionSeed   *pelicanVisionSeed
+		visionDone   = make(chan struct{})
+	)
+	if clientErr == nil && (selected == nil || selected["vision"]) {
+		if item, ok := visionQuestion(t.questions); ok {
+			job("vision", func() (any, error) {
+				defer close(visionDone)
+				v, e := s.askQuestion(ctx, cloneClientIdentity(g), q, item)
+				if v.Skipped {
+					e = nil
+				}
+				visionSeedMu.Lock()
+				visionSeed = &pelicanVisionSeed{
+					Item:   item,
+					Result: v,
+					OK:     e == nil && v.Error == "" && !v.Skipped,
+				}
+				visionSeedMu.Unlock()
+				return visionResultFor(item, v, e, q.Model), e
+			})
+		} else {
+			close(visionDone)
+		}
+	} else {
+		// On pelican-only retries where vision already succeeded in a prior run,
+		// reconstruct the Turn 1 K-line seed from persisted vision verdict + chart.
+		t.mu.Lock()
+		prevVision := t.Verdict.Vision
+		prevQuestions := append([]iq.Question(nil), t.questions...)
+		t.mu.Unlock()
+		if seed := rebuildPelicanVisionSeed(prevVision, prevQuestions); seed != nil {
+			visionSeedMu.Lock()
+			visionSeed = seed
+			visionSeedMu.Unlock()
+		}
+		close(visionDone)
+	}
+	hasPelicanProbe := false
+	t.mu.Lock()
+	for _, p := range t.Probes {
+		if p.ID == "pelican" {
+			hasPelicanProbe = true
+			break
+		}
+	}
+	taskIDForPelican, taskSourceForPelican, taskCreatedForPelican, taskExpiresForPelican := t.ID, t.Source, t.CreatedAt, t.ExpiresAt
+	t.mu.Unlock()
+	if hasPelicanProbe && (selected == nil || selected["pelican"]) {
+		job("pelican", func() (any, error) {
+			select {
+			case <-visionDone:
+			case <-ctx.Done():
+				return map[string]string{"error": ctx.Err().Error()}, ctx.Err()
 			}
-			return visionResultFor(item, v, e, q.Model), e
+			visionSeedMu.Lock()
+			seed := visionSeed
+			visionSeedMu.Unlock()
+			return s.runPelicanProbe(ctx, cloneClientIdentity(g), q, taskIDForPelican, taskSourceForPelican, taskCreatedForPelican, taskExpiresForPelican, seed)
 		})
 	}
 	wg.Wait()
@@ -823,13 +1105,33 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		t.mu.Unlock()
 	}
 	t.mu.Lock()
+	fpSamples := extractFingerprintSamplesFromVerdict(t.Verdict.Fingerprint)
+	taskID, taskModel, taskExpires := t.ID, t.Model, t.ExpiresAt
+	t.mu.Unlock()
+
+	var replayHit *history.FingerprintReplayHit
+	if s.store != nil && len(fpSamples) > 0 {
+		lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if hit, err := s.store.FindFingerprintReplayMatch(lookupCtx, taskID, fpSamples); err == nil && hit != nil {
+			replayHit = hit
+		}
+		lookupCancel()
+	}
+
+	t.mu.Lock()
 	lines := t.buildIQVerdict(true)
 	sections := taskSections(t, selected)
-	if ac := evaluateAntiCheat(t.Verdict, q.Model); ac != nil && ac.Detected {
+	if ac := evaluateAntiCheatWithReplay(t.Verdict, q.Model, replayHit); ac != nil && ac.Detected {
 		t.Verdict.AntiCheat = sanitize(ac, q.Key)
 	}
 	t.Verdict.Integrity = buildIntegrity(t.Verdict, lines, q.Model, sections)
 	t.Verdict.Total = buildTotalFor(t.Verdict, q.Model, sections)
+	var finalTotalScore *int
+	if tot, ok := t.Verdict.Total.(integrity.Total); ok {
+		sc := tot.Score
+		finalTotalScore = &sc
+	}
+	hasPelicanVerdict := t.Verdict.Pelican != nil
 	if capSummary := buildCapability(t.Verdict, q.Model, sections); capSummary != nil {
 		t.Verdict.Capability = capSummary
 	} else {
@@ -851,6 +1153,100 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	t.refreshUsageLocked()
 	t.mu.Unlock()
 	s.persist(t)
+	if s.store != nil && len(fpSamples) > 0 {
+		idxCtx, idxCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = s.store.IndexFingerprintSamples(idxCtx, taskID, taskModel, taskExpires, fpSamples)
+		idxCancel()
+	}
+	if s.store != nil && hasPelicanVerdict && finalTotalScore != nil {
+		scCtx, scCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = s.store.UpdatePelicanScore(scCtx, taskID, *finalTotalScore)
+		scCancel()
+	}
+}
+
+const fpReplayBackfillStateKey = "fp_replay_index_v01119_v1"
+
+func extractFingerprintSamplesFromVerdict(rawFP any) []history.FingerprintSample {
+	fp, ok := decodeInto[acFingerprint](rawFP)
+	if !ok || len(fp.Evidence) == 0 {
+		return nil
+	}
+	out := make([]history.FingerprintSample, 0, len(fp.Evidence))
+	for _, ev := range fp.Evidence {
+		if ev.Error != "" || strings.TrimSpace(ev.Answer) == "" {
+			continue
+		}
+		text := ev.Answer
+		if ev.Trap && ev.Anchor != "" {
+			text = fingerprint.StripAnchor(text, ev.Anchor)
+		}
+		nums := fingerprint.ParseNumbers(text)
+		if len(nums) >= 120 {
+			out = append(out, history.FingerprintSample{SampleID: ev.ID, Nums: nums})
+		}
+	}
+	return out
+}
+
+func extractFingerprintSamplesFromVerdictJSON(raw json.RawMessage) []history.FingerprintSample {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Fingerprint acFingerprint `json:"fingerprint"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Fingerprint.Evidence) == 0 {
+		return nil
+	}
+	return extractFingerprintSamplesFromVerdict(doc.Fingerprint)
+}
+
+func rebuildPelicanVisionSeed(rawVision any, questions []iq.Question) *pelicanVisionSeed {
+	vis, ok := decodeInto[acVision](rawVision)
+	if !ok || vis.Error != "" || vis.Skipped || vis.Question == nil || vis.Question.Error != "" || vis.Question.Skipped {
+		return nil
+	}
+	item, found := visionQuestion(questions)
+	if !found {
+		return nil
+	}
+	item = iq.WithChartImage(item)
+	if len(item.ImagePNG) == 0 || strings.TrimSpace(item.Answer) == "" {
+		return nil
+	}
+	return &pelicanVisionSeed{
+		Item: item,
+		Result: QuestionResult{
+			ID:      vis.Question.ID,
+			Answer:  vis.Question.Answer,
+			Error:   vis.Question.Error,
+			Skipped: vis.Question.Skipped,
+		},
+		OK: true,
+	}
+}
+
+func (s *Server) startFingerprintBackfill() {
+	if s == nil || s.store == nil {
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
+		defer cancel()
+		reports, samples, done, err := s.store.BackfillFingerprintIndexOnce(ctx, fpReplayBackfillStateKey, extractFingerprintSamplesFromVerdictJSON)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("fingerprint replay index backfill failed: %v", err)
+			}
+			return
+		}
+		if !done && samples > 0 {
+			log.Printf("indexed %d numeric fingerprint samples across %d historical reports", samples, reports)
+		}
+	}()
 }
 
 // buildIQVerdict assembles t.Verdict.IQ from t.answers (caller holds t.mu).
@@ -986,6 +1382,11 @@ func (s *Server) shortCircuitBlocked(t *Task, q Request, selected map[string]boo
 		t.Verdict.Vision = map[string]any{
 			"score": 0, "max": 100, "recognized": false, "recognized_score": 0, "recognized_max": 50,
 			"answer_score": 0, "answer_max": 50, "correct": false, "note": note,
+		}
+	}
+	if want("pelican") {
+		t.Verdict.Pelican = map[string]any{
+			"status": "blocked", "has_svg": false, "has_animation": false, "note": note,
 		}
 	}
 	if want("injection") {

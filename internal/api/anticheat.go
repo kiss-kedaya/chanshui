@@ -8,6 +8,7 @@ import (
 
 	"github.com/kiss-kedaya/chanshui/internal/fingerprint"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/history"
 	"github.com/kiss-kedaya/chanshui/internal/thinking"
 )
 
@@ -33,18 +34,35 @@ type AntiCheatVerdict struct {
 }
 
 type acFingerprintEvidence struct {
-	ID            string `json:"id"`
-	ExpectedCount int    `json:"expected_count"`
-	ParsedCount   int    `json:"parsed_count"`
-	Answer        string `json:"answer"`
-	Error         string `json:"error"`
-	Ms            int64  `json:"ms"`
-	Usable        bool   `json:"usable"`
+	ID            string  `json:"id"`
+	ExpectedCount int     `json:"expected_count"`
+	ParsedCount   int     `json:"parsed_count"`
+	Answer        string  `json:"answer"`
+	Error         string  `json:"error"`
+	Ms            int64   `json:"ms"`
+	Usable        bool    `json:"usable"`
+	Trap          bool    `json:"trap,omitempty"`
+	Anchor        string  `json:"anchor,omitempty"`
+	AnchorPos     int     `json:"anchor_pos,omitempty"`
+	AnchorFound   bool    `json:"anchor_found,omitempty"`
+	TrapTopModel  string  `json:"trap_top_model,omitempty"`
+	TrapTopProb   float64 `json:"trap_top_prob,omitempty"`
+}
+
+type acDynamicTrapExposed struct {
+	TopModel       string  `json:"top_model"`
+	TopDisplay     string  `json:"top_display"`
+	Family         string  `json:"family"`
+	FamilyProb     float64 `json:"family_prob,omitempty"`
+	NonClaimedProb float64 `json:"non_claimed_prob,omitempty"`
+	TopProb        float64 `json:"top_prob"`
+	Samples        int     `json:"samples"`
 }
 
 type acFingerprint struct {
-	Basis    string                  `json:"basis"`
-	Evidence []acFingerprintEvidence `json:"evidence"`
+	Basis              string                  `json:"basis"`
+	Evidence           []acFingerprintEvidence `json:"evidence"`
+	DynamicTrapExposed *acDynamicTrapExposed   `json:"dynamic_trap_exposed,omitempty"`
 }
 
 type acThinking struct {
@@ -107,10 +125,20 @@ type acClaudeDeep struct {
 	Checks []acDeepCheck `json:"checks"`
 }
 
+type acPelican struct {
+	ConfirmedStaticReplay bool  `json:"confirmed_static_replay"`
+	HTMLBytes             int   `json:"html_bytes"`
+	Ms                    int64 `json:"ms"`
+}
+
 // evaluateAntiCheat inspects completed probe evidence for targeted cheating
 // (local replay banks, static fingerprint arrays, forged protobuf signatures,
 // zero-token instant answers, and synthetic tool IDs).
 func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
+	return evaluateAntiCheatWithReplay(v, model, nil)
+}
+
+func evaluateAntiCheatWithReplay(v Verdict, model string, replayHit *history.FingerprintReplayHit) *AntiCheatVerdict {
 	var signals []AntiCheatSignal
 	penalized := map[string]bool{}
 	add := func(code, section, title, detail string) {
@@ -129,9 +157,22 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 		penalized[section] = true
 	}
 
-	// 1. Fingerprint anti-replay checks.
+	// 1. Fingerprint anti-replay checks (intra-report + dynamic trap + cross-report pool).
 	if fp, ok := decodeInto[acFingerprint](v.Fingerprint); ok && len(fp.Evidence) > 0 {
 		checkFingerprintAntiCheat(fp, add)
+	}
+	if replayHit != nil {
+		shortID := replayHit.MatchedReportID
+		if len(shortID) > 8 {
+			shortID = shortID[:8]
+		}
+		var detail string
+		if replayHit.MatchKind == "full_prefix" {
+			detail = fmt.Sprintf("%s 与历史报告 %s（%s）前缀 100%% 吻合（连续 %d 个整数，含 %d 个不同值），命中跨报告静态回放池。", replayHit.QuerySampleID, shortID, replayHit.MatchedModel, replayHit.MatchLen, replayHit.Distinct)
+		} else {
+			detail = fmt.Sprintf("%s 与历史报告 %s（%s）存在连续 %d 个完全相同整数（含 %d 个不同值），命中跨报告静态回放池。", replayHit.QuerySampleID, shortID, replayHit.MatchedModel, replayHit.MatchLen, replayHit.Distinct)
+		}
+		add("fingerprint_replay_pool", "fingerprint", "数字指纹跨报告题库回放", detail)
 	}
 
 	// 2. Thinking signature forgery & local replay confession checks.
@@ -243,6 +284,17 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 		}
 	}
 
+	// 5b. Pelican static local-replay confirmation (impossible speed / zero-token
+	// combined with missing dynamic K-line binding or cloned SVG template).
+	if pel, ok := decodeInto[acPelican](v.Pelican); ok && pel.ConfirmedStaticReplay {
+		add(
+			"pelican_static_replay",
+			"pelican",
+			"鹈鹕画图静态模板本地回放",
+			fmt.Sprintf("鹈鹕画图在异常耗时/零 Token 条件下（%d 字节/%dms）忽略动态 K 线总和或命中克隆模板，确认为本地预置静态回放。", pel.HTMLBytes, pel.Ms),
+		)
+	}
+
 	// 6. Pure Tier-B Claude deep anti-spoofing proofs (active semantic 1..355
 	// hijacking / tool-stripping). Tier-A channel properties (thinking_text_binding
 	// on re-signed relays and sse_chunk_integrity buffered re-chunking) stay as
@@ -278,6 +330,9 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 		"fp_static_replay":         true,
 		"fp_fixed_count":           true,
 		"fp_replay_error":          true,
+		"fingerprint_replay_pool":  true,
+		"fp_dynamic_trap_ignored":  true,
+		"fp_dynamic_trap_mismatch": true,
 	}
 	tierBCount := 0
 	for _, s := range signals {
@@ -401,6 +456,7 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 	ultraFastSamples := []string{}
 	moderateFastSamples := []string{}
 	cyclicHits := []string{}
+	missedTraps := []string{}
 
 	for _, ev := range fp.Evidence {
 		lowerErr := strings.ToLower(ev.Error)
@@ -418,13 +474,23 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 		if ev.Error != "" {
 			continue
 		}
-		nums := fingerprint.ParseNumbers(ev.Answer)
+		rawAnswer := ev.Answer
+		if ev.Trap && ev.Anchor != "" {
+			rawAnswer = fingerprint.StripAnchor(rawAnswer, ev.Anchor)
+		}
+		nums := fingerprint.ParseNumbers(rawAnswer)
 		parsedCount := ev.ParsedCount
 		if parsedCount == 0 {
 			parsedCount = len(nums)
 		}
 		if len(nums) > maxAntiCheatSampleNums {
 			nums = nums[:maxAntiCheatSampleNums]
+		}
+		if ev.Trap && ev.Anchor != "" && len(nums) >= 150 {
+			found := ev.AnchorFound || fingerprint.HasAnchor(ev.Answer, ev.Anchor)
+			if !found {
+				missedTraps = append(missedTraps, fmt.Sprintf("%s(锚点%s/%d个数)", ev.ID, ev.Anchor, len(nums)))
+			}
 		}
 		if parsedCount >= 200 && ev.Ms > 0 {
 			if ev.Ms < 300 {
@@ -439,6 +505,32 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 		if len(nums) >= 80 {
 			valid = append(valid, parsedSample{ev: ev, nums: nums})
 		}
+	}
+
+	if len(missedTraps) >= 2 {
+		add(
+			"fp_dynamic_trap_ignored",
+			"fingerprint",
+			"数字指纹动态防重放陷阱未遵守",
+			fmt.Sprintf("%d 次带动态锚点规则的 1..355 挑战均返回 ≥150 个整数但完全忽略动态标记（%s），确认为静态题库回放或请求劫持。", len(missedTraps), strings.Join(missedTraps, "、")),
+		)
+	}
+	if exp := fp.DynamicTrapExposed; exp != nil && exp.TopModel != "" && exp.Samples >= 2 &&
+		(exp.TopProb >= 0.98 || (exp.FamilyProb >= 0.85 && exp.NonClaimedProb >= 0.995)) {
+		name := exp.TopDisplay
+		if name == "" {
+			name = exp.TopModel
+		}
+		conf := exp.TopProb
+		if exp.FamilyProb > conf {
+			conf = exp.FamilyProb
+		}
+		add(
+			"fp_dynamic_trap_mismatch",
+			"fingerprint",
+			"动态防重放探针暴露真实底层模型",
+			fmt.Sprintf("常规 1..355 采样匹配声称型号，但 %d 次带动态锚点规则的 1..355 挑战归因指向 %s（置信度 %.1f%%），疑似常规指纹被回放或定向路由。", exp.Samples, name, conf*100),
+		)
 	}
 
 	if len(cyclicHits) > 0 {

@@ -172,7 +172,12 @@ func TestHistoricalGPTReconciliationBackfillCertVerifyAndAntiCheat(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s1.Close()
+	s1Closed := false
+	defer func() {
+		if !s1Closed {
+			s1.Close()
+		}
+	}()
 
 	// 1. Verify runtime_state marker recorded.
 	marker, err := db.LoadRuntimeState(context.Background(), gptReconcileStateKey)
@@ -314,6 +319,8 @@ func TestHistoricalGPTReconciliationBackfillCertVerifyAndAntiCheat(t *testing.T)
 	}
 
 	// 7. Second startup is a strict no-op (runtime_state marker already set).
+	s1.Close()
+	s1Closed = true
 	s2, err := New(db, Options{AllowPrivate: true, SkipRecover: true})
 	if err != nil {
 		t.Fatal(err)

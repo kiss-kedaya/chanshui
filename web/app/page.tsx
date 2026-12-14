@@ -517,7 +517,9 @@ export default function DetectPage() {
               />
             </div>
             <div className="field">
-              <label htmlFor="api-key">API Key</label>
+              <div className="label-row">
+                <label htmlFor="api-key">API Key</label>
+              </div>
               <div className="input-action">
                 <input
                   id="api-key"

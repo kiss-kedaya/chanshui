@@ -63,6 +63,15 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.119", Title: "掺水？ v0.1.119", PublishedAt: "2026-12-14T16:00:00Z", Date: "2026-12-14",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.119",
+		Items: []string{
+			"数字指纹双层防回放升级：SQLite 跨报告指纹回放池索引（连续 ≥150 整数或 ≥120 前缀 100% 吻合即判 fingerprint_replay_pool）叠加随机穿插动态 4 字母锚点陷阱（二次确认 0% 误报，击穿静态回放库与定向分流路由暴露真实底层模型）",
+			"新增「鹈鹕骑自行车」内联 SVG 循环动画探针与紧凑 PPT 滑动相册：复用前轮 K 线上下文要求将收盘价总和以车牌/车篮等视觉物件融入画面（防特调/JEV 静态回放），在严格隔离沙箱单卡内聚合本次生成、全站最相似匹配与同模型历史作品（支持左右滑动、双图对照、重播与全屏预览，全 6 语同步）",
+			"修复首页「01 连接你的网关」接口地址与 API Key 输入框垂直未对齐问题",
+		},
+	},
+	{
 		Tag: "v0.1.118", Title: "掺水？ v0.1.118", PublishedAt: "2026-12-14T15:00:00Z", Date: "2026-12-14",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.118",
 		Items: []string{

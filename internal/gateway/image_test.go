@@ -90,3 +90,41 @@ func TestImageOnlyOmitsEmptyTextBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryImagesPerProtocol(t *testing.T) {
+	img := Image{MIME: "image/png", Data: []byte{1, 2, 3}}
+	cases := []struct {
+		model string
+		kind  string
+	}{
+		{"claude-opus-5", `"type":"image"`},
+		{"gpt-5.4", `"type":"input_image"`},
+		{"deepseek-v4.1-flash", `"type":"image_url"`},
+	}
+	for _, c := range cases {
+		var raw []byte
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ = io.ReadAll(r.Body)
+			w.Header().Set("content-type", "application/json")
+			io.WriteString(w, `{"content":[{"type":"text","text":"ok"}],"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"choices":[{"message":{"content":"ok"}}],"usage":{"input_tokens":1,"output_tokens":1}}`)
+		}))
+		cl := &Client{BaseURL: srv.URL, Key: "k", NoRetry: true}
+		_, err := cl.CallMessages(context.Background(), CallRequest{
+			Model:     c.model,
+			Prompt:    "follow-up pelican",
+			MaxTokens: 16,
+			History: []ConversationMessage{
+				{Role: "user", Content: "", Images: []Image{img}},
+				{Role: "assistant", Content: "2247"},
+			},
+		})
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", c.model, err)
+		}
+		body := string(raw)
+		if !strings.Contains(body, c.kind) || !strings.Contains(body, "AQID") || !strings.Contains(body, "follow-up pelican") {
+			t.Fatalf("%s history image body invalid: %s", c.model, body)
+		}
+	}
+}

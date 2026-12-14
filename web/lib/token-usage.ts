@@ -39,7 +39,7 @@ export const AUDIT_PRESETS: readonly PresetSpec[] = [
     id: "standard",
     title: "完整体检",
     duration: "约 2 分钟",
-    summary: "含推理 9 题、20 根 K 线识图、联网检测、Token 膨胀守恒",
+    summary: "含推理 9 题、20 根 K 线识图、鹈鹕骑车画图、联网检测、Token 膨胀守恒",
     tokens: { minK: 60, maxK: 120 },
   },
   {

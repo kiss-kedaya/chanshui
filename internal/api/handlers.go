@@ -124,6 +124,7 @@ type Verdict struct {
 	KimiKVV          any                    `json:"kimi_kvv,omitempty"`
 	GPTOfficial      any                    `json:"gpt_official,omitempty"`
 	Vision           any                    `json:"vision"`
+	Pelican          any                    `json:"pelican,omitempty"`
 	Conversation     any                    `json:"conversation,omitempty"`
 	Cache            any                    `json:"cache"`
 	Knowledge        any                    `json:"knowledge"`
@@ -248,6 +249,7 @@ func New(store *history.Store, opts Options) (*Server, error) {
 		}
 	}
 	s.reconcileLegacyGPTReports()
+	s.startFingerprintBackfill()
 	s.cleanup()
 	s.startWorkers()
 	if opts.AutoSync {
@@ -284,6 +286,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/history/{id}", s.detail)
 	m.HandleFunc("GET /api/reports/{id}", s.report)
 	m.HandleFunc("GET /api/reports/{id}/vision.png", s.visionImage)
+	m.HandleFunc("GET /api/reports/{id}/pelican", s.pelicanGallery)
 	m.HandleFunc("GET /api/reports/{id}/verify", s.verifyReport)
 	m.HandleFunc("GET /api/reports/{id}/badge.svg", s.reportBadge)
 	m.HandleFunc("POST /api/models", s.models)
@@ -517,7 +520,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		t.questions = append(iq.GenerateBattery(rng), iq.GenChart(rng))
-		t.Probes = []Probe{{ID: "fingerprint", Name: "模型指纹归因", Status: "queued"}, {ID: "injection", Name: "注入大小", Status: "queued"}, {ID: "tools", Name: "工具调用检测", Status: "queued"}, {ID: "web", Name: "联网检测", Status: "queued"}, {ID: "knowledge", Name: "知识截止日期", Status: "queued"}, {ID: "token_inflation", Name: "Token 膨胀检测", Status: "queued"}, {ID: "vision", Name: "识图能力", Status: "queued"}}
+		t.Probes = []Probe{{ID: "fingerprint", Name: "模型指纹归因", Status: "queued"}, {ID: "injection", Name: "注入大小", Status: "queued"}, {ID: "tools", Name: "工具调用检测", Status: "queued"}, {ID: "web", Name: "联网检测", Status: "queued"}, {ID: "knowledge", Name: "知识截止日期", Status: "queued"}, {ID: "token_inflation", Name: "Token 膨胀检测", Status: "queued"}, {ID: "vision", Name: "识图能力", Status: "queued"}, {ID: "pelican", Name: "鹈鹕骑车画图", Status: "queued"}}
 		if q.Cache && !q.Conversation {
 			t.Probes = append(t.Probes[:2], append([]Probe{{ID: "cache", Name: "缓存读写验证", Status: "queued"}}, t.Probes[2:]...)...)
 		}
