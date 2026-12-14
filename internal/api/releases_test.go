@@ -113,3 +113,17 @@ func TestReleasesEndpointFallsBackToBundledWhenGitHubUnavailable(t *testing.T) {
 		t.Fatalf("expected bundled fallback releases, got %+v", payload)
 	}
 }
+
+func TestParseReleaseBulletsCompactsVerboseMarkdown(t *testing.T) {
+	body := "# v0.1.999\n\n" +
+		"- **鹈鹕画图改为可选开关（默认关闭）**：后面有一长串实现细节和内部参数说明，不应该出现在首页小时间轴里\n" +
+		"- **代码相似度改用纯源码比对**：彻底移除配色权重，大于九十才显示，并修复手机端箭头遮挡与截断兜底\n" +
+		"- **第三条应被省略**：超过两条不再堆积\n"
+	items := parseReleaseBullets(body)
+	if len(items) != 2 {
+		t.Fatalf("expected at most 2 compact bullets, got %d: %#v", len(items), items)
+	}
+	if items[0] != "鹈鹕画图改为可选开关（默认关闭）" || items[1] != "代码相似度改用纯源码比对" {
+		t.Fatalf("expected crisp lead headlines, got %#v", items)
+	}
+}
