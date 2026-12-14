@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -241,4 +242,85 @@ func (s *Store) GetPelicanHTMLBatch(ctx context.Context, reportIDs []string) (ma
 		out[id] = html
 	}
 	return out, rows.Err()
+}
+
+// BackfillPelicanFeaturesOnce upgrades stored pelican_artworks rows to the
+// latest code-Winnowing feature schema once per stateKey.
+func (s *Store) BackfillPelicanFeaturesOnce(ctx context.Context, stateKey string, extract func(html string) (featuresJSON, paletteJSON string)) (int, bool, error) {
+	if s == nil || s.db == nil || stateKey == "" || extract == nil {
+		return 0, true, nil
+	}
+	opCtx := context.WithoutCancel(ctx)
+	var doneVal string
+	err := s.db.QueryRowContext(opCtx, `SELECT value FROM runtime_state WHERE name = ?`, stateKey).Scan(&doneVal)
+	if err == nil && doneVal != "" {
+		return 0, true, nil
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return 0, false, fmt.Errorf("history: pelican backfill check: %w", err)
+	}
+
+	now := time.Now().Unix()
+	rows, err := s.db.QueryContext(opCtx, `
+		SELECT report_id, html
+		FROM pelican_artworks
+		WHERE has_svg = 1 AND expires_at > ? AND length(html) > 0`, now)
+	if err != nil {
+		return 0, false, fmt.Errorf("history: pelican backfill query: %w", err)
+	}
+	type item struct {
+		id   string
+		html string
+	}
+	var pending []item
+	for rows.Next() {
+		var it item
+		if scanErr := rows.Scan(&it.id, &it.html); scanErr != nil {
+			rows.Close()
+			return 0, false, fmt.Errorf("history: pelican backfill scan: %w", scanErr)
+		}
+		pending = append(pending, it)
+	}
+	rowsErr := rows.Err()
+	rows.Close()
+	if rowsErr != nil {
+		return 0, false, fmt.Errorf("history: pelican backfill rows: %w", rowsErr)
+	}
+
+	updated := 0
+	if len(pending) > 0 {
+		tx, txErr := s.db.BeginTx(opCtx, nil)
+		if txErr != nil {
+			return 0, false, fmt.Errorf("history: pelican backfill tx: %w", txErr)
+		}
+		for _, it := range pending {
+			featJSON, palJSON := extract(it.html)
+			if featJSON == "" {
+				continue
+			}
+			if _, execErr := tx.ExecContext(opCtx,
+				`UPDATE pelican_artworks SET features_json = ?, palette_json = ? WHERE report_id = ?`,
+				featJSON, palJSON, it.id,
+			); execErr != nil {
+				_ = tx.Rollback()
+				return 0, false, fmt.Errorf("history: pelican backfill update %s: %w", it.id, execErr)
+			}
+			updated++
+		}
+		if commitErr := tx.Commit(); commitErr != nil {
+			return 0, false, fmt.Errorf("history: pelican backfill commit: %w", commitErr)
+		}
+	}
+
+	meta, _ := json.Marshal(map[string]any{
+		"updated": updated,
+		"at":      time.Now().UTC().Format(time.RFC3339),
+	})
+	if _, err := s.db.ExecContext(opCtx,
+		`INSERT INTO runtime_state(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`,
+		stateKey, meta,
+	); err != nil {
+		return updated, false, fmt.Errorf("history: pelican backfill marker: %w", err)
+	}
+	return updated, false, nil
 }

@@ -107,6 +107,18 @@ func TestExtractAndSanitizeHardening(t *testing.T) {
 	if strings.Contains(artTrunc.HTML, "// truncated") {
 		t.Fatalf("dangling unclosed <script> fragment should be stripped: %s", artTrunc.HTML)
 	}
+
+	// Truncated inside <svg> with >= 8 draw elements salvages cleanly by closing </svg></body></html>.
+	truncSVG := `<!DOCTYPE html><html><body><svg viewBox="0 0 800 500">` +
+		`<rect x="0" y="0" width="800" height="500" fill="#bae6fd"/>` +
+		`<circle cx="200" cy="360" r="50"/><circle cx="520" cy="360" r="50"/>` +
+		`<path d="M200 360 L360 250 L520 360 Z"/><ellipse cx="360" cy="210" rx="45" ry="28"/>` +
+		`<line x1="200" y1="360" x2="200" y2="310"/><line x1="520" y1="360" x2="520" y2="310"/>` +
+		`<rect x="460" y="210" width="60" height="30"/><text x="490" y="230">2247</text><path d="M10 10`
+	artTruncSVG := ExtractAndSanitize(truncSVG)
+	if !artTruncSVG.HasSVG || artTruncSVG.ElementCount < 8 || !strings.Contains(artTruncSVG.HTML, "</svg>") {
+		t.Fatalf("truncated <svg> with >=8 draw elements should salvage cleanly, got %+v", artTruncSVG)
+	}
 }
 
 func TestVerifyKLineBindingModes(t *testing.T) {
@@ -172,26 +184,36 @@ func TestVerifyKLineBindingModes(t *testing.T) {
 
 func TestFeaturesSimilarityAndCloneDetection(t *testing.T) {
 	art1 := ExtractAndSanitize(samplePelicanHTML)
-	// Same template with only the K-line number swapped -> clone (>= 96% skeleton).
-	artClone := ExtractAndSanitize(strings.Replace(samplePelicanHTML, "2247", "3019", 1))
-	// Different SVG structure and colors.
-	otherHTML := `<!DOCTYPE html><html><body><svg viewBox="0 0 400 400"><rect x="10" y="10" width="380" height="380" fill="#111827"/><polygon points="20,30 120,40 80,150" fill="#10b981"/><line x1="0" y1="350" x2="400" y2="350" stroke="#6ee7b7"/><text x="200" y="200" fill="#fff">1999</text></svg></body></html>`
-	artOther := ExtractAndSanitize(otherHTML)
+	// Same template with only the K-line number swapped + minified whitespace + comments -> pure-code Winnowing near 100%.
+	mutClone := "<!-- comment -->\n" + strings.Join(strings.Fields(strings.Replace(samplePelicanHTML, "2247", "3019", 1)), " ")
+	artClone := ExtractAndSanitize(mutClone)
+	// Different code sharing the SAME visual palette colors (#38bdf8, #fef3c7, #ef4444, #f97316, #1e293b) -> MUST score low (pure code, NOT image/color!).
+	samePaletteDiffCode := `<!DOCTYPE html><html><head><style>.stage{display:flex;background:#38bdf8}</style></head><body>` +
+		`<div class="stage"><svg viewBox="0 0 900 600" xmlns="http://www.w3.org/2000/svg">` +
+		`<polygon points="10,20 300,40 280,220" fill="#fef3c7" stroke="#1e293b"/>` +
+		`<polyline points="40,400 180,350 390,410 600,340" stroke="#ef4444" fill="none"/>` +
+		`<line x1="50" y1="50" x2="750" y2="50" stroke="#f97316"/>` +
+		`<g data-part="rider"><rect x="120" y="120" width="90" height="45" fill="#1e293b"/><text x="165" y="148" fill="#fef3c7">9182</text></g>` +
+		`<script>const tick=(t)=>{requestAnimationFrame(tick)};tick(0);</script></svg></div></body></html>`
+	artOther := ExtractAndSanitize(samePaletteDiffCode)
 
 	f1 := ExtractFeatures(art1.HTML)
 	fClone := ExtractFeatures(artClone.HTML)
 	fOther := ExtractFeatures(artOther.HTML)
 
+	if f1.Version != FeaturesVersion || len(f1.Winnow) == 0 {
+		t.Fatalf("expected v%d features with Winnow hashes, got %+v", FeaturesVersion, f1)
+	}
 	simClone, skelClone := Similarity(f1, fClone)
 	if simClone < 98.0 || skelClone < 98.0 {
-		t.Fatalf("expected near-100%% clone similarity, got overall=%.1f skel=%.1f", simClone, skelClone)
+		t.Fatalf("expected near-100%% pure-code clone similarity, got code=%.1f skel=%.1f", simClone, skelClone)
 	}
 	simOther, skelOther := Similarity(f1, fOther)
-	if simOther >= simClone || skelOther >= 50.0 {
-		t.Fatalf("different artwork should have much lower similarity: overall=%.1f skel=%.1f", simOther, skelOther)
+	if simOther > 20.0 || skelOther >= 50.0 {
+		t.Fatalf("independently written code (even sharing palette colors) must have low pure-code similarity: code=%.1f skel=%.1f", simOther, skelOther)
 	}
 	if len(f1.Palette) == 0 {
-		t.Fatalf("expected extracted palette colors")
+		t.Fatalf("expected extracted display palette colors")
 	}
 }
 

@@ -537,3 +537,51 @@ func TestPelicanGalleryCacheControlPrivacyAndPending(t *testing.T) {
 	checkCC(pendingID, "no-store")
 	checkCC(publicID, "public, max-age=60")
 }
+
+func TestPelicanGalleryHidesSimilarityAtOrBelow90Percent(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	mineID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	diffSameID := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	diffHTML := `<!DOCTYPE html><html lang="en"><head><style>main{display:grid;background:#0ea5e9}</style></head><body><main><svg viewBox="0 0 960 540" xmlns="http://www.w3.org/2000/svg"><polygon points="0,0 960,0 960,540 0,540" fill="#bae6fd"/><polyline points="120,420 260,310 420,420" stroke="#dc2626" fill="none"/><line x1="120" y1="420" x2="540" y2="420" stroke="#1e293b"/><text x="300" y="200" fill="#0f172a">5678</text><script>let angle=0;function step(){angle+=2;requestAnimationFrame(step);}step();</script></svg></main></body></html>`
+	seedPelicanArtwork(t, s, mineID, "gpt-6.3-astra", "web", samplePelicanHTML("1234", "#e0f2fe", "#dc2626"), 98)
+	seedPelicanArtwork(t, s, diffSameID, "gpt-6.3-astra", "web", diffHTML, 95)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/reports/"+mineID+"/pelican", nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("GET /api/reports/%s/pelican got HTTP %d: %s", mineID, rec.Code, rec.Body.String())
+	}
+	var gal pelicanGalleryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &gal); err != nil {
+		t.Fatalf("decode gallery json: %v", err)
+	}
+	if gal.BestMatch != nil {
+		t.Fatalf("expected BestMatch=nil when code similarity <= 90%%, got %+v", gal.BestMatch)
+	}
+	if len(gal.Peers) != 1 || gal.Peers[0].ReportID != diffSameID {
+		t.Fatalf("expected same-model peer %s to still appear in gallery, got %+v", diffSameID, gal.Peers)
+	}
+	if gal.Peers[0].Similarity != nil {
+		t.Fatalf("expected peer Similarity=nil when <= 90%%, got %.1f", *gal.Peers[0].Similarity)
+	}
+}
+
+func TestPelicanProbeIsOptInByDefaultForStandardAndPublicAPI(t *testing.T) {
+	// Public API "all" excludes pelican unless explicitly listed.
+	selDefault, _, err := parsePublicSections(json.RawMessage(`"all"`), "gpt-6.3-astra")
+	if err != nil {
+		t.Fatalf("parsePublicSections(all): %v", err)
+	}
+	if selDefault["pelican"] {
+		t.Fatal("default public 'all' sections must NOT force pelican")
+	}
+	selExplicit, _, err := parsePublicSections(json.RawMessage(`["vision","pelican"]`), "gpt-6.3-astra")
+	if err != nil {
+		t.Fatalf("parsePublicSections(explicit): %v", err)
+	}
+	if !selExplicit["pelican"] {
+		t.Fatal("explicit sections=['vision','pelican'] must enable pelican")
+	}
+}

@@ -8200,12 +8200,12 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "Полноэкранная SVG-анимация пеликана на велосипеде",
   ],
   [
-    "复用前序 K 线识图多轮上下文，要求模型生成内联 SVG 鹈鹕骑自行车循环动画并将收盘价总和以车牌/车篮等视觉物件融入画面，防特调/JEV 静态回放；并在隔离沙箱内聚合展示本次作品、全站最相似匹配与同模型历史作品（暂不计入总分）。",
-    "Reuses the prior K-line vision turn in a multi-turn thread, asking for a single-file animated inline-SVG pelican on a bicycle with the closing-price sum visually integrated into the bike (plate/basket) to expose static templates or stateless JEV routing. Aggregates this run, closest sitewide match, and same-model peers in one sandboxed slide deck (non-scoring).",
-    "複用前序 K 線識圖多輪上下文，要求模型生成內聯 SVG 鵜鶘騎自行車循環動畫並將收盤價總和以車牌/車籃等視覺物件融入畫面，防特調/JEV 靜態回放；並在隔離沙箱內聚合展示本次作品、全站最相似匹配與同模型歷史作品（暫不計入總分）。",
-    "直前の K 線画像認識ターンを継続し、終値合計をナンバープレートやカゴ等の視覚要素として組み込んだ単一ファイル・インライン SVG のペリカン自転車ループアニメ生成を要求して特化リプレイや無状態 JEV ルーティングを検知します。今回作・全サイト最類似・同モデル履歴を隔離サンドボックスのスライド枠に集約表示します（採点対象外）。",
-    "이전 K선 이미지 인식 대화를 이어받아 종가 합계를 번호판·바구니 등 시각 요소로 녹인 단일 파일 인라인 SVG 펠리컨 자전거 루프 애니메이션 생성을 요구해 특화 리플레이와 무상태 JEV 라우팅을 탐지합니다. 이번 작품·최고 유사작·동일 모델 히스토리를 격리 샌드박스 슬라이드 프레임에 모아 보여줍니다(미채점).",
-    "Продолжает контекст предыдущего хода с графиком K-line, требуя однофайловую SVG-анимацию пеликана на велосипеде с визуально встроенной суммой закрытий (номерной знак, корзина) для выявления шаблонов и безконтекстного JEV-роутинга. Объединяет текущую работу, ближайшее совпадение по сайту и работы той же модели в одной песочнице-слайдере (без оценки).",
+    "复用前序 K 线识图多轮上下文，要求模型生成内联 SVG 鹈鹕骑自行车循环动画并将收盘价总和以车牌/车篮等视觉物件融入画面，防特调/JEV 静态回放；并在隔离沙箱内聚合本次作品与同模型历史作品，仅纯源码 Winnowing 相似度 >90% 时展示代码相似匹配（暂不计入总分）。",
+    "Reuses the prior K-line vision turn in a multi-turn thread, asking for a single-file animated inline-SVG pelican on a bicycle with the closing-price sum visually integrated into the bike (plate/basket) to expose static templates or stateless JEV routing. Aggregates this run and same-model peers in one sandboxed deck, surfacing code-similarity matches only when pure-code Winnowing exceeds 90% (non-scoring).",
+    "複用前序 K 線識圖多輪上下文，要求模型生成內聯 SVG 鵜鶘騎自行車循環動畫並將收盤價總和以車牌/車籃等視覺物件融入畫面，防特調/JEV 靜態回放；並在隔離沙箱內聚合本次作品與同模型歷史作品，僅純原始碼 Winnowing 相似度 >90% 時展示程式碼相似匹配（暫不計入總分）。",
+    "直前の K 線画像認識ターンを継続し、終値合計をナンバープレートやカゴ等の視覚要素として組み込んだ単一ファイル・インライン SVG のペリカン自転車ループアニメ生成を要求して特化リプレイや無状態 JEV ルーティングを検知します。隔離サンドボックスに今回作と同モデル履歴を集約し、純ソースコードの Winnowing 類似度が 90% 超の場合のみ一致表示します（採点対象外）。",
+    "이전 K선 이미지 인식 대화를 이어받아 종가 합계를 번호판·바구니 등 시각 요소로 녹인 단일 파일 인라인 SVG 펠리컨 자전거 루프 애니메이션 생성을 요구해 특화 리플레이와 무상태 JEV 라우팅을 탐지합니다. 격리 샌드박스에 이번 작품과 동일 모델 기록을 모으고, 순수 소스코드 Winnowing 유사도가 90%를 초과할 때만 코드 유사 매칭을 표시합니다(미채점).",
+    "Продолжает контекст предыдущего хода с графиком K-line, требуя однофайловую SVG-анимацию пеликана на велосипеде с визуально встроенной суммой закрытий (номерной знак, корзина) для выявления шаблонов и безконтекстного JEV-роутинга. Объединяет текущую работу и работы той же модели в одной песочнице; совпадение кода показывается только при чисто кодовом сходстве Winnowing >90% (без оценки).",
   ],
   [
     "单文件内联 SVG 鹈鹕骑车二维循环动画生成成功，已在隔离沙箱中完成 K 线融合核验与全站相似度匹配。",

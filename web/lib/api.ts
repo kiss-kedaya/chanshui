@@ -14,6 +14,7 @@ export interface DetectRequest {
   conversation?: boolean;
   claude_deep?: boolean;
   force_cache?: boolean;
+  pelican?: boolean;
   iq_vision_only?: boolean;
 }
 export interface Metrics {

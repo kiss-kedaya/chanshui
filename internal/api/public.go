@@ -73,7 +73,13 @@ func parsePublicSections(raw json.RawMessage, model string) (map[string]bool, []
 	}
 	var skipped []map[string]string
 	if all {
-		list = append([]string{}, publicSectionOrder...)
+		for _, id := range publicSectionOrder {
+			if id == "pelican" {
+				// Opt-in only: do not force slow SVG drawing in default "all" audits.
+				continue
+			}
+			list = append(list, id)
+		}
 	}
 	if len(list) == 0 {
 		return nil, nil, fmt.Errorf("至少选择一个检测板块")
@@ -160,6 +166,7 @@ type publicAuditRequest struct {
 	Preset       string          `json:"preset,omitempty"`
 	ClaudeDeep   bool            `json:"claude_deep,omitempty"`
 	ForceCache   bool            `json:"force_cache,omitempty"`
+	Pelican      bool            `json:"pelican,omitempty"`
 	Conversation bool            `json:"conversation,omitempty"`
 	IQVisionOnly bool            `json:"iq_vision_only,omitempty"`
 }
@@ -209,6 +216,7 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 		Preset:       body.Preset,
 		ClaudeDeep:   body.ClaudeDeep,
 		ForceCache:   body.ForceCache,
+		Pelican:      body.Pelican,
 		Conversation: body.Conversation,
 		IQVisionOnly: body.IQVisionOnly,
 	}
@@ -235,7 +243,7 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 			q.ForceCache = false
 			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","thinking","deepseek_official","kimi_kvv","gpt_official"]`)
 		case "standard":
-			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","web","knowledge","token_inflation","thinking","deepseek_official","kimi_kvv","gpt_official","iq","vision","pelican"]`)
+			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","web","knowledge","token_inflation","thinking","deepseek_official","kimi_kvv","gpt_official","iq","vision"]`)
 		case "deep":
 			q.Cache = true
 			q.Conversation = true
@@ -256,6 +264,9 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if selected["cache"] {
 		q.Cache = true
+	}
+	if q.Pelican && !q.IQVisionOnly {
+		selected["pelican"] = true
 	}
 	host := clientIP(r)
 	ok, wait := s.takePublicSlot(host)
@@ -419,7 +430,7 @@ func publicOpenAPI() map[string]any {
 		"info": map[string]any{
 			"title":       "掺水？公共检测 API",
 			"version":     "v1",
-			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果持久化保存 30 天（重启不丢），可通过 report_url 在浏览器打开或验签，不进入全站公共历史流。支持 preset（fast / standard / deep）以及 claude_deep / force_cache / conversation / iq_vision_only 开关。省略 sections 且未设 preset 时跑全部板块。非 claude- 模型跳过 thinking；非 deepseek- 模型跳过 deepseek_official；非 kimi-/moonshot- 模型跳过 kimi_kvv；非 gpt-/o1/o3/o4/codex- 模型跳过 gpt_official。常规检测（total.mode=channel）总分按渠道真实度板块重算到 100（Claude 5+ 与 GPT 6+ 旗舰模型将 20 根 K 线识图能力 0–100 全额按权重 15 计入主分，其余模型主分仅计识图连通、不含推理分），推理与识图精读单独返回在 verdict.capability；仅选推理/识图时（total.mode=ability）按能力分合成到 100。知识截止日期与 Token 膨胀检测不进总分。",
+			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果持久化保存 30 天（重启不丢），可通过 report_url 在浏览器打开或验签，不进入全站公共历史流。支持 preset（fast / standard / deep）以及 claude_deep / force_cache / pelican / conversation / iq_vision_only 开关。省略 sections 且未设 preset 时跑全部默认板块（pelican 鹈鹕画图默认关闭，需显式传 pelican:true 或在 sections 中包含 \"pelican\"）。非 claude- 模型跳过 thinking；非 deepseek- 模型跳过 deepseek_official；非 kimi-/moonshot- 模型跳过 kimi_kvv；非 gpt-/o1/o3/o4/codex- 模型跳过 gpt_official。常规检测（total.mode=channel）总分按渠道真实度板块重算到 100（Claude 5+ 与 GPT 6+ 旗舰模型将 20 根 K 线识图能力 0–100 全额按权重 15 计入主分，其余模型主分仅计识图连通、不含推理分），推理与识图精读单独返回在 verdict.capability；仅选推理/识图时（total.mode=ability）按能力分合成到 100。知识截止日期、Token 膨胀检测与鹈鹕画图不进总分。",
 		},
 		"servers": []any{map[string]any{"url": "/"}},
 		"paths": map[string]any{
@@ -481,10 +492,11 @@ func publicOpenAPI() map[string]any {
 										"preset":         map[string]any{"type": "string", "enum": []string{"fast", "standard", "deep"}},
 										"claude_deep":    map[string]any{"type": "boolean"},
 										"force_cache":    map[string]any{"type": "boolean"},
+										"pelican":        map[string]any{"type": "boolean"},
 										"conversation":   map[string]any{"type": "boolean"},
 										"iq_vision_only": map[string]any{"type": "boolean"},
 										"sections": map[string]any{
-											"description": "Omit, all, or a list of section ids. all includes cache, vision, gpt_official, and token_inflation.",
+											"description": "Omit, all, or a list of section ids. all includes cache, vision, gpt_official, and token_inflation (pelican is opt-in via pelican:true or explicit section).",
 											"oneOf": []any{
 												map[string]any{"type": "string", "enum": []string{"all"}},
 												map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": sectionEnum}},

@@ -79,7 +79,7 @@ const samplePelican = {
   best_match: {
     report_id: "11111111111111111111111111111111",
     model: "claude-opus-5",
-    similarity: 84.3,
+    similarity: 54.0,
     same_model: true,
     score: 96,
   },
@@ -107,7 +107,7 @@ const sampleGallery = {
     model: "claude-opus-5",
     created_at: "2026-12-14T14:00:00Z",
     score: 96,
-    similarity: 84.3,
+    similarity: 96.4,
     same_model: true,
     has_svg: true,
     has_animation: true,
@@ -123,7 +123,7 @@ const sampleGallery = {
       model: "claude-opus-5",
       created_at: "2026-12-14T14:00:00Z",
       score: 96,
-      similarity: 84.3,
+      similarity: 96.4,
       same_model: true,
       has_svg: true,
       has_animation: true,
@@ -150,7 +150,7 @@ const sampleGallery = {
   same_model_total: 2,
 };
 
-test("PelicanDeck enforces opaque sandbox iframe, deduplicates slides, formats [0..100] similarity, and has zero CJK leaks in en/ru", () => {
+test("PelicanDeck enforces opaque sandbox iframe, >90% code-similarity threshold, live header sync, and zero CJK leaks in en/ru", () => {
   for (const lang of ["zh", "en", "ru"]) {
     const PelicanDeck = loadPelicanDeck(lang);
     const html = renderToStaticMarkup(
@@ -166,16 +166,38 @@ test("PelicanDeck enforces opaque sandbox iframe, deduplicates slides, formats [
     assert.match(html, /sandbox="allow-scripts"/);
     assert.doesNotMatch(html, /allow-same-origin/);
     assert.match(html, /referrerPolicy="no-referrer"|referrerpolicy="no-referrer"/i);
-    // Deduplicated slide count: mine + best_match + 1 distinct peer = 3 (not 4)
+    // Deduplicated slide count: mine + best_match (>90%) + 1 distinct peer = 3 (not 4)
     assert.match(html, /1 \/ 3/);
-    // Similarity [0..100] formatted as 84% (not clamped 100%)
-    assert.match(html, /84%/);
-    assert.match(html, /68%/);
+    // Header must use live gallery best_match (96%) instead of stale pelican.best_match (54%)
+    assert.match(html, /96%/);
+    assert.doesNotMatch(html, /54%/);
+    // Peer with <=90% similarity (67.8%) must NOT render a noisy 68% similarity chip
+    assert.doesNotMatch(html, /68%/);
     assert.match(html, /1864/);
     if (lang === "en" || lang === "ru") {
       assert.doesNotMatch(html, /[\u4e00-\u9fff]/, `Unexpected CJK leak in ${lang} PelicanDeck HTML`);
     }
   }
+});
+
+test("PelicanDeck hides best_match header pill and slide when all peers are <=90% code similarity", () => {
+  const PelicanDeck = loadPelicanDeck("zh");
+  const html = renderToStaticMarkup(
+    React.createElement(PelicanDeck, {
+      reportId: sampleGallery.report_id,
+      model: "claude-opus-5",
+      pelican: samplePelican, // carries stale 54% best_match
+      initialGallery: {
+        ...sampleGallery,
+        best_match: { ...sampleGallery.best_match, similarity: 78.4 },
+        peers: [{ ...sampleGallery.peers[1], similarity: undefined }],
+      },
+    }),
+  );
+  assert.doesNotMatch(html, /最高相似|54%|78%/);
+  // Same-model peer still appears in slide deck as slide 2 (mine + 1 peer)
+  assert.match(html, /1 \/ 2/);
+  assert.match(html, /同模型/);
 });
 
 test("PelicanDeck renders invalid_svg state and single-slide empty-peer notice cleanly", () => {

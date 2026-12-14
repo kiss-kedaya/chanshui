@@ -23,6 +23,20 @@ const (
 
 	// StrictCSP locks the opaque-origin sandbox iframe against any network or frame access.
 	StrictCSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';"
+
+	// FeaturesVersion tracks the pure-code Winnowing feature schema version.
+	FeaturesVersion = 2
+
+	// SimilarityDisplayThreshold is the minimum pure-code similarity (%) required
+	// before a historical match or similarity badge is surfaced in API/UI.
+	SimilarityDisplayThreshold = 90.0
+
+	// MOSS / Dolos / Copydetect Winnowing parameters:
+	// noise_threshold k = 11 tokens, window w = 20 => guarantee_threshold t = k + w - 1 = 30 tokens.
+	winnowK         = 11
+	winnowW         = 20
+	maxWinnowHashes = 2048
+	maxSkelShingles = 64
 )
 
 // PromptOptions configures whether the pelican probe binds to a prior K-line
@@ -99,15 +113,14 @@ type JEVFlag struct {
 	Detail   string `json:"detail"`
 }
 
-// Features is the compact structural + visual signature persisted in SQLite
-// for fast similarity matching and clone detection.
+// Features is the compact pure-code Winnowing fingerprint signature persisted in
+// SQLite for code-only clone/template similarity matching (>90% threshold).
+// Palette is retained solely for filmstrip UI swatches and is never used in similarity.
 type Features struct {
-	GeomHist  [16]float64 `json:"g"`
-	PathCmds  [6]float64  `json:"p"`
-	ColorHist [18]float64 `json:"c"`
-	AnimFlags [5]float64  `json:"a"`
-	Palette   []string    `json:"pal,omitempty"`
-	Shingles  []uint32    `json:"sh,omitempty"`
+	Version  int      `json:"v,omitempty"`
+	Winnow   []uint32 `json:"win,omitempty"`
+	Palette  []string `json:"pal,omitempty"`
+	Shingles []uint32 `json:"sh,omitempty"`
 }
 
 var (
@@ -141,12 +154,31 @@ var (
 	captionExplainRe = regexp.MustCompile(`(?i)(?:k\s*线[^\n]{0,12}(?:总和|结果|收盘|识图)|收盘价|识图结果|数字总和|k-?line\s*sum|closing\s*(?:price\s*)?sum)`)
 	thousandsCommaRe = regexp.MustCompile(`(\d),(\d{3})(?:\b|[^0-9])`)
 
-	// Feature extraction regexes
-	svgTagTokenRe = regexp.MustCompile(`(?i)<(/?)([a-z][a-z0-9:-]*)\b([^>]*)>`)
-	pathDAttrRe   = regexp.MustCompile(`(?i)\bd\s*=\s*["']([^"']+)["']`)
-	hexColorRe    = regexp.MustCompile(`#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b`)
-	rgbColorRe    = regexp.MustCompile(`(?i)rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})`)
+	// Feature extraction regexes (pure-code MOSS/Dolos Winnowing + palette swatches)
+	svgTagTokenRe     = regexp.MustCompile(`(?i)<(/?)([a-z][a-z0-9:-]*)\b([^>]*)>`)
+	hexColorRe        = regexp.MustCompile(`#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b`)
+	rgbColorRe        = regexp.MustCompile(`(?i)rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})`)
+	cspMetaStripRe    = regexp.MustCompile(`(?is)<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>`)
+	blockCommentRe    = regexp.MustCompile(`(?s)<!--.*?-->|/\*.*?\*/`)
+	standaloneNumRe   = regexp.MustCompile(`\b\d+(?:\.\d+)?\b`)
+	codeLexTokenRe    = regexp.MustCompile(`(?i)</?[a-z][a-z0-9:-]*|[a-z_][a-z0-9_-]*=|#[0-9a-f]{3,8}|#[a-z]|` + `[a-z_][a-z0-9_-]*|[{}();:,.<>="'/+-]`)
+	danglingTagRe     = regexp.MustCompile(`<[^>]*$`)
+	boilerplateWinnow map[uint32]struct{}
 )
+
+func init() {
+	boilerplateDocs := []string{
+		`<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"></svg></body></html>`,
+		`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"></svg></body></html>`,
+		wrapBareSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"></svg>`),
+	}
+	boilerplateWinnow = map[uint32]struct{}{}
+	for _, sample := range boilerplateDocs {
+		for _, h := range winnowTokens(tokenizeCode(sample), winnowK, winnowW, nil) {
+			boilerplateWinnow[h] = struct{}{}
+		}
+	}
+}
 
 // ExtractAndSanitize extracts the single-file HTML (or wraps a bare inline SVG)
 // from a model's raw output, strips external URLs / frame escape vectors, and
@@ -175,6 +207,17 @@ func ExtractAndSanitize(raw string) SanitizedArtwork {
 		doc = closeTruncatedHTML(cleaned[idx:])
 	} else if svg := svgBlockRe.FindString(cleaned); svg != "" {
 		doc = wrapBareSVG(svg)
+	} else if svgIdx := strings.Index(lowerCleaned, "<svg"); svgIdx >= 0 && countSVGDrawElements(cleaned[svgIdx:]) >= 8 {
+		// Salvage long SVG responses truncated by max_tokens before </svg>.
+		fragment := cleaned
+		if idx := strings.Index(lowerCleaned, "<!doctype html"); idx >= 0 && idx < svgIdx {
+			fragment = cleaned[idx:]
+		} else if idx := strings.Index(lowerCleaned, "<html"); idx >= 0 && idx < svgIdx {
+			fragment = cleaned[idx:]
+		} else {
+			fragment = wrapBareSVG(danglingTagRe.ReplaceAllString(cleaned[svgIdx:], "") + "</svg>")
+		}
+		doc = closeTruncatedHTML(fragment)
 	} else {
 		return SanitizedArtwork{}
 	}
@@ -286,6 +329,10 @@ func closeTruncatedHTML(doc string) string {
 			doc = doc[:lastOpen]
 			lower = strings.ToLower(doc)
 		}
+	}
+	if lastSVG := strings.LastIndex(lower, "<svg"); lastSVG >= 0 && strings.LastIndex(lower, "</svg") < lastSVG {
+		doc = danglingTagRe.ReplaceAllString(doc, "") + "</svg>"
+		lower = strings.ToLower(doc)
 	}
 	if !strings.Contains(lower, "</body>") {
 		doc += "</body>"
@@ -567,10 +614,11 @@ func IsConfirmedStaticReplay(flags []JEVFlag, ms int64) bool {
 	return hasInstant && hasClone
 }
 
-// ExtractFeatures computes the multi-signal structural, color, animation, and
-// tag-skeleton shingle signature for similarity matching and clone detection.
+// ExtractFeatures computes the pure-code MOSS/Dolos Winnowing fingerprint,
+// SVG structural tag-skeleton shingles (fallback), and top-5 palette swatches
+// (display-only, never used in similarity scoring).
 func ExtractFeatures(html string) Features {
-	var f Features
+	f := Features{Version: FeaturesVersion}
 	if html == "" {
 		return f
 	}
@@ -580,92 +628,16 @@ func ExtractFeatures(html string) Features {
 		return f
 	}
 
-	tagIdx := map[string]int{
-		"path": 0, "circle": 1, "ellipse": 2, "rect": 3,
-		"polygon": 4, "polyline": 5, "line": 6, "g": 7,
-		"text": 8, "defs": 9, "lineargradient": 10, "radialgradient": 11,
-		"clippath": 12, "filter": 13, "use": 14,
-		"animate": 15, "animatetransform": 15, "animatemotion": 15,
-	}
+	// 1. Pure-code MOSS / Dolos Winnowing fingerprint over normalized HTML+CSS+SVG+JS tokens.
+	f.Winnow = winnowTokens(tokenizeCode(html), winnowK, winnowW, boilerplateWinnow)
 
-	// 1. Geometry histogram & tag-skeleton token stream for 3-gram shingles.
-	var skeletonTokens []string
-	totalTags := 0
-	for _, m := range svgTagTokenRe.FindAllStringSubmatch(svgJoined, -1) {
-		closing := m[1] == "/"
-		tag := strings.ToLower(m[2])
-		if !closing {
-			if idx, ok := tagIdx[tag]; ok {
-				f.GeomHist[idx]++
-				totalTags++
-			}
-			// Build structure token: tag + sorted structural attribute names (excluding values/numbers/ids).
-			attrKey := extractStructuralAttrSignature(m[3])
-			if attrKey != "" {
-				skeletonTokens = append(skeletonTokens, tag+":"+attrKey)
-			} else {
-				skeletonTokens = append(skeletonTokens, tag)
-			}
-		} else if tag == "g" || tag == "svg" || tag == "defs" {
-			skeletonTokens = append(skeletonTokens, "/"+tag)
-		}
-	}
-	normalizeVec(f.GeomHist[:])
-
-	// 2. Path command profile (M, L, C, Q, A, Z).
-	for _, m := range pathDAttrRe.FindAllStringSubmatch(svgJoined, -1) {
-		for _, r := range m[1] {
-			switch r {
-			case 'M', 'm':
-				f.PathCmds[0]++
-			case 'L', 'l', 'H', 'h', 'V', 'v':
-				f.PathCmds[1]++
-			case 'C', 'c', 'S', 's':
-				f.PathCmds[2]++
-			case 'Q', 'q', 'T', 't':
-				f.PathCmds[3]++
-			case 'A', 'a':
-				f.PathCmds[4]++
-			case 'Z', 'z':
-				f.PathCmds[5]++
-			}
-		}
-	}
-	normalizeVec(f.PathCmds[:])
-
-	// 3. Perceptual HSV color histogram + top-5 dominant hex palette.
+	// 2. Display-only dominant hex palette for filmstrip swatch bar (excluded from Similarity).
 	colorFreq := map[string]int{}
 	addRGB := func(r, g, b int) {
 		if r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255 {
 			return
 		}
-		hexStr := fmt.Sprintf("#%02x%02x%02x", r, g, b)
-		colorFreq[hexStr]++
-		h, s, v := rgbToHSV(float64(r)/255, float64(g)/255, float64(b)/255)
-		if s < 0.14 {
-			switch {
-			case v < 0.32:
-				f.ColorHist[12]++
-			case v < 0.78:
-				f.ColorHist[13]++
-			default:
-				f.ColorHist[14]++
-			}
-		} else {
-			bin := int(math.Floor(h/30.0)) % 12
-			if bin < 0 {
-				bin += 12
-			}
-			f.ColorHist[bin]++
-		}
-		switch {
-		case s < 0.25:
-			f.ColorHist[15]++
-		case s < 0.65:
-			f.ColorHist[16]++
-		default:
-			f.ColorHist[17]++
-		}
+		colorFreq[fmt.Sprintf("#%02x%02x%02x", r, g, b)]++
 	}
 	for _, m := range hexColorRe.FindAllStringSubmatch(html, -1) {
 		raw := m[1]
@@ -682,26 +654,24 @@ func ExtractFeatures(html string) Features {
 		b, _ := strconv.Atoi(m[3])
 		addRGB(r, g, b)
 	}
-	normalizeVec(f.ColorHist[:])
 	f.Palette = topPaletteColors(colorFreq, 5)
 
-	// 4. Animation & complexity flags.
-	lower := strings.ToLower(html)
-	if strings.Contains(lower, "@keyframes") {
-		f.AnimFlags[0] = 1
+	// 3. Structural SVG tag-skeleton 3-gram bottom-K shingles (legacy/fallback code structure).
+	var skeletonTokens []string
+	for _, m := range svgTagTokenRe.FindAllStringSubmatch(svgJoined, -1) {
+		closing := m[1] == "/"
+		tag := strings.ToLower(m[2])
+		if !closing {
+			attrKey := extractStructuralAttrSignature(m[3])
+			if attrKey != "" {
+				skeletonTokens = append(skeletonTokens, tag+":"+attrKey)
+			} else {
+				skeletonTokens = append(skeletonTokens, tag)
+			}
+		} else if tag == "g" || tag == "svg" || tag == "defs" {
+			skeletonTokens = append(skeletonTokens, "/"+tag)
+		}
 	}
-	if strings.Contains(lower, "<animate") {
-		f.AnimFlags[1] = 1
-	}
-	if strings.Contains(lower, "<animatetransform") || strings.Contains(lower, "<animatemotion") {
-		f.AnimFlags[2] = 1
-	}
-	if strings.Contains(lower, "requestanimationframe") || strings.Contains(lower, "setinterval(") {
-		f.AnimFlags[3] = 1
-	}
-	f.AnimFlags[4] = math.Log1p(float64(totalTags)) / 6.0
-
-	// 5. Structural tag-skeleton 3-gram bottom-K shingles (up to 48 lowest hashes).
 	if len(skeletonTokens) >= 3 {
 		seen := make(map[uint32]struct{}, len(skeletonTokens))
 		hashes := make([]uint32, 0, len(skeletonTokens))
@@ -719,12 +689,98 @@ func ExtractFeatures(html string) Features {
 			}
 		}
 		sort.Slice(hashes, func(i, j int) bool { return hashes[i] < hashes[j] })
-		if len(hashes) > 48 {
-			hashes = hashes[:48]
+		if len(hashes) > maxSkelShingles {
+			hashes = hashes[:maxSkelShingles]
 		}
 		f.Shingles = hashes
 	}
 	return f
+}
+
+func tokenizeCode(html string) []string {
+	s := cspMetaStripRe.ReplaceAllString(html, " ")
+	s = blockCommentRe.ReplaceAllString(s, " ")
+	s = standaloneNumRe.ReplaceAllString(s, "#n")
+	raw := codeLexTokenRe.FindAllString(s, -1)
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, len(raw))
+	for i, tok := range raw {
+		out[i] = strings.ToLower(tok)
+	}
+	return out
+}
+
+// winnowTokens implements Schleimer, Wilkerson, and Aiken's Robust Winnowing
+// (MOSS / Dolos / Copydetect): hashes k-grams of normalized code tokens, slides
+// a window of size w picking the rightmost minimum hash, removes boilerplate
+// fingerprints, and returns the sorted unique fingerprint set.
+func winnowTokens(toks []string, k, w int, boilerplate map[uint32]struct{}) []uint32 {
+	if len(toks) < k || k <= 0 {
+		return nil
+	}
+	n := len(toks) - k + 1
+	hashes := make([]uint32, n)
+	for i := 0; i < n; i++ {
+		h := fnv.New32a()
+		for j := 0; j < k; j++ {
+			if j > 0 {
+				_, _ = h.Write([]byte{0})
+			}
+			_, _ = h.Write([]byte(toks[i+j]))
+		}
+		hashes[i] = h.Sum32()
+	}
+
+	seen := make(map[uint32]struct{}, n/max(1, w/2)+1)
+	addHash := func(v uint32) {
+		if boilerplate != nil {
+			if _, skip := boilerplate[v]; skip {
+				return
+			}
+		}
+		seen[v] = struct{}{}
+	}
+
+	if w <= 1 || n <= w {
+		minVal := hashes[0]
+		for i := 1; i < n; i++ {
+			if hashes[i] <= minVal {
+				minVal = hashes[i]
+			}
+		}
+		addHash(minVal)
+	} else {
+		prevMinIdx := -1
+		for i := 0; i+w <= n; i++ {
+			minVal := hashes[i]
+			minIdx := i
+			for j := i + 1; j < i+w; j++ {
+				if hashes[j] <= minVal {
+					minVal = hashes[j]
+					minIdx = j
+				}
+			}
+			if minIdx != prevMinIdx {
+				addHash(minVal)
+				prevMinIdx = minIdx
+			}
+		}
+	}
+
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]uint32, 0, len(seen))
+	for v := range seen {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	if len(out) > maxWinnowHashes {
+		out = out[:maxWinnowHashes]
+	}
+	return out
 }
 
 var attrNameRe = regexp.MustCompile(`(?i)\b([a-z][a-z0-9:-]*)\s*=`)
@@ -812,41 +868,24 @@ func rgbToHSV(r, g, b float64) (h, s, v float64) {
 	return h, s, v
 }
 
-func normalizeVec(v []float64) {
-	sum := 0.0
-	for _, x := range v {
-		sum += x * x
-	}
-	if sum <= 0 {
-		return
-	}
-	inv := 1.0 / math.Sqrt(sum)
-	for i := range v {
-		v[i] *= inv
-	}
-}
-
-func cosineSim(a, b []float64) float64 {
-	if len(a) != len(b) || len(a) == 0 {
+func winnowDice(a, b []uint32) float64 {
+	if len(a) == 0 || len(b) == 0 {
 		return 0
 	}
-	dot, na, nb := 0.0, 0.0, 0.0
-	for i := range a {
-		dot += a[i] * b[i]
-		na += a[i] * a[i]
-		nb += b[i] * b[i]
+	i, j, inter := 0, 0, 0
+	for i < len(a) && j < len(b) {
+		switch {
+		case a[i] == b[j]:
+			inter++
+			i++
+			j++
+		case a[i] < b[j]:
+			i++
+		default:
+			j++
+		}
 	}
-	if na <= 0 || nb <= 0 {
-		return 0
-	}
-	c := dot / math.Sqrt(na*nb)
-	if c < 0 {
-		return 0
-	}
-	if c > 1 {
-		return 1
-	}
-	return c
+	return 2.0 * float64(inter) / float64(len(a)+len(b))
 }
 
 func shingleJaccard(a, b []uint32) float64 {
@@ -873,13 +912,15 @@ func shingleJaccard(a, b []uint32) float64 {
 	return float64(inter) / float64(union)
 }
 
-// Similarity returns (overallSimilarityPct, skeletonSimilarityPct) in [0, 100].
+// Similarity returns pure-code (codeSimilarityPct, skeletonSimilarityPct) in [0, 100].
+// It uses MOSS/Dolos Winnowing Dice over normalized HTML+CSS+SVG+JS tokens (never
+// visual color/image heuristics), falling back to SVG structural shingles only
+// for legacy v1 records that predate Winnowing extraction.
 func Similarity(a, b Features) (float64, float64) {
-	geom := cosineSim(a.GeomHist[:], b.GeomHist[:])
-	path := cosineSim(a.PathCmds[:], b.PathCmds[:])
-	color := cosineSim(a.ColorHist[:], b.ColorHist[:])
-	anim := cosineSim(a.AnimFlags[:], b.AnimFlags[:])
 	skel := shingleJaccard(a.Shingles, b.Shingles)
-	overall := 0.30*geom + 0.10*path + 0.25*color + 0.10*anim + 0.25*skel
-	return math.Round(overall*1000) / 10, math.Round(skel*1000) / 10
+	code := skel
+	if len(a.Winnow) > 0 && len(b.Winnow) > 0 {
+		code = winnowDice(a.Winnow, b.Winnow)
+	}
+	return math.Round(code*1000) / 10, math.Round(skel*1000) / 10
 }

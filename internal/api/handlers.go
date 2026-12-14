@@ -92,6 +92,10 @@ type Request struct {
 	// ForceCache measures whether the upstream writes cache without
 	// cache_control. Costs about 48k input tokens.
 	ForceCache bool `json:"force_cache,omitempty"`
+	// Pelican opts into the animated inline-SVG pelican-on-bicycle probe
+	// (binding to the prior K-line vision sum when vision ran, or a dynamic
+	// 4-digit code otherwise). Default false so standard/deep runs stay fast.
+	Pelican bool `json:"pelican,omitempty"`
 	// IQVisionOnly runs only the reasoning paper (Q1–Q9) and vision chart check,
 	// skipping fingerprint, injection, tools, web, knowledge, thinking, cache,
 	// and Claude deep/force-cache checks.
@@ -249,6 +253,7 @@ func New(store *history.Store, opts Options) (*Server, error) {
 		}
 	}
 	s.reconcileLegacyGPTReports()
+	s.backfillPelicanFeatures()
 	s.startFingerprintBackfill()
 	s.cleanup()
 	s.startWorkers()
@@ -505,6 +510,10 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 			fastSections = append(fastSections, "gpt_official")
 			t.Probes = append(t.Probes, Probe{ID: "gpt_official", Name: "GPT 官方协议", Status: "queued"})
 		}
+		if q.Pelican {
+			fastSections = append(fastSections, "pelican")
+			t.Probes = append(t.Probes, Probe{ID: "pelican", Name: "鹈鹕骑车画图", Status: "queued"})
+		}
 		t.Verdict.Sections = fastSections
 		selected = make(map[string]bool, len(fastSections))
 		for _, sec := range fastSections {
@@ -520,7 +529,10 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		t.questions = append(iq.GenerateBattery(rng), iq.GenChart(rng))
-		t.Probes = []Probe{{ID: "fingerprint", Name: "模型指纹归因", Status: "queued"}, {ID: "injection", Name: "注入大小", Status: "queued"}, {ID: "tools", Name: "工具调用检测", Status: "queued"}, {ID: "web", Name: "联网检测", Status: "queued"}, {ID: "knowledge", Name: "知识截止日期", Status: "queued"}, {ID: "token_inflation", Name: "Token 膨胀检测", Status: "queued"}, {ID: "vision", Name: "识图能力", Status: "queued"}, {ID: "pelican", Name: "鹈鹕骑车画图", Status: "queued"}}
+		t.Probes = []Probe{{ID: "fingerprint", Name: "模型指纹归因", Status: "queued"}, {ID: "injection", Name: "注入大小", Status: "queued"}, {ID: "tools", Name: "工具调用检测", Status: "queued"}, {ID: "web", Name: "联网检测", Status: "queued"}, {ID: "knowledge", Name: "知识截止日期", Status: "queued"}, {ID: "token_inflation", Name: "Token 膨胀检测", Status: "queued"}, {ID: "vision", Name: "识图能力", Status: "queued"}}
+		if q.Pelican {
+			t.Probes = append(t.Probes, Probe{ID: "pelican", Name: "鹈鹕骑车画图", Status: "queued"})
+		}
 		if q.Cache && !q.Conversation {
 			t.Probes = append(t.Probes[:2], append([]Probe{{ID: "cache", Name: "缓存读写验证", Status: "queued"}}, t.Probes[2:]...)...)
 		}

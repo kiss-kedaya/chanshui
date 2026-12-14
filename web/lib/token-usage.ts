@@ -39,7 +39,7 @@ export const AUDIT_PRESETS: readonly PresetSpec[] = [
     id: "standard",
     title: "完整体检",
     duration: "约 2 分钟",
-    summary: "含推理 9 题、20 根 K 线识图、鹈鹕骑车画图、联网检测、Token 膨胀守恒",
+    summary: "含推理 9 题、20 根 K 线识图、联网检测、Token 膨胀守恒",
     tokens: { minK: 60, maxK: 120 },
   },
   {
@@ -58,6 +58,7 @@ export const EXTRA_OPTION_TOKENS = {
   conversation: { minK: 25, maxK: 45 },
   claudeDeep: { minK: 45, maxK: 80 },
   forceCache: { minK: 20, maxK: 35 },
+  pelican: { minK: 10, maxK: 20 },
 } as const;
 
 export interface TokenEstimateInput {
@@ -69,6 +70,7 @@ export interface TokenEstimateInput {
   conversation: boolean;
   claudeDeep: boolean;
   forceCache: boolean;
+  pelican?: boolean;
 }
 
 export interface TokenEstimate {
@@ -167,6 +169,11 @@ export function estimateAuditTokens(opts: TokenEstimateInput): TokenEstimate {
       lowPerK = 0.006667;
       highPerK = 0.0125;
     }
+  }
+
+  if (opts.pelican && !opts.iqVisionOnly) {
+    minK += EXTRA_OPTION_TOKENS.pelican.minK;
+    maxK += EXTRA_OPTION_TOKENS.pelican.maxK;
   }
 
   const tierScale = tier === "budget" ? 0.2 : tier === "flagship" ? 2.5 : 1;

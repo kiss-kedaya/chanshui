@@ -52,6 +52,12 @@ function bindingBadge(
   }
 }
 
+const CODE_SIM_DISPLAY_THRESHOLD = 90;
+
+function hasHighCodeSim(value?: number | null): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > CODE_SIM_DISPLAY_THRESHOLD;
+}
+
 function fmtSim(value?: number | null): string {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
   const pct = Math.max(0, Math.min(100, value));
@@ -91,7 +97,7 @@ function buildSlides(gallery: PelicanGalleryResponse | null): DeckSlide[] {
     },
   ];
   const seen = new Set<string>([gallery.mine.report_id]);
-  if (gallery.best_match && !seen.has(gallery.best_match.report_id)) {
+  if (gallery.best_match && hasHighCodeSim(gallery.best_match.similarity) && !seen.has(gallery.best_match.report_id)) {
     seen.add(gallery.best_match.report_id);
     out.push({
       key: "best-" + gallery.best_match.report_id,
@@ -207,6 +213,14 @@ export default function PelicanDeck({
   }, [slides, safeIndex]);
   const toolbarSlide = compareMode && comparePeer ? comparePeer : activeSlide;
   const toolbarIndex = compareMode && comparePeer ? (safeIndex > 0 ? safeIndex : 1) : safeIndex;
+  const isSplitStage = Boolean(compareMode && mineSlide && comparePeer);
+  const liveBestMatch = gallery
+    ? hasHighCodeSim(gallery.best_match?.similarity)
+      ? gallery.best_match
+      : null
+    : hasHighCodeSim(pelican?.best_match?.similarity)
+      ? pelican?.best_match
+      : null;
 
   useEffect(() => {
     if (!hasNavigatedRef.current) return;
@@ -314,16 +328,16 @@ export default function PelicanDeck({
           <Hint
             label={tr("鹈鹕画图")}
             text={tr(
-              "复用前序 K 线识图多轮上下文，要求模型生成内联 SVG 鹈鹕骑自行车循环动画并将收盘价总和以车牌/车篮等视觉物件融入画面，防特调/JEV 静态回放；并在隔离沙箱内聚合展示本次作品、全站最相似匹配与同模型历史作品（暂不计入总分）。",
+              "复用前序 K 线识图多轮上下文，要求模型生成内联 SVG 鹈鹕骑自行车循环动画并将收盘价总和以车牌/车篮等视觉物件融入画面，防特调/JEV 静态回放；并在隔离沙箱内聚合本次作品与同模型历史作品，仅纯源码 Winnowing 相似度 >90% 时展示代码相似匹配（暂不计入总分）。",
             )}
           />
         </div>
         {pelican && !pelican.error && (pelican.has_svg || isBlocked) && (
           <div className="pelican-head-badges">
             <span className={"pelican-pill is-" + badge.tone}>{badge.text}</span>
-            {pelican.best_match && (
+            {liveBestMatch && (
               <span className="pelican-pill is-accent">
-                {tr("最高相似 {sim}", { sim: fmtSim(pelican.best_match.similarity) })}
+                {tr("最高相似 {sim}", { sim: fmtSim(liveBestMatch.similarity) })}
               </span>
             )}
           </div>
@@ -350,9 +364,31 @@ export default function PelicanDeck({
           <div className="pelican-toolbar">
             <div className="pelican-slide-meta">
               {slides.length > 0 && (
-                <span className="pelican-counter" aria-live="polite">
-                  {toolbarIndex + 1} / {slides.length}
-                </span>
+                <div className="pelican-counter-group">
+                  {isSplitStage && slides.length > 2 && (
+                    <button
+                      type="button"
+                      className="pelican-inline-nav-btn"
+                      onClick={goPrev}
+                      aria-label={tr("上一张鹈鹕作品")}
+                    >
+                      <Icon name="chevron" width="13" height="13" className="pelican-chevron-left" />
+                    </button>
+                  )}
+                  <span className="pelican-counter" aria-live="polite">
+                    {toolbarIndex + 1} / {slides.length}
+                  </span>
+                  {isSplitStage && slides.length > 2 && (
+                    <button
+                      type="button"
+                      className="pelican-inline-nav-btn"
+                      onClick={goNext}
+                      aria-label={tr("下一张鹈鹕作品")}
+                    >
+                      <Icon name="chevron" width="13" height="13" />
+                    </button>
+                  )}
+                </div>
               )}
               {toolbarSlide && (
                 <>
@@ -371,7 +407,7 @@ export default function PelicanDeck({
                   <strong className="pelican-slide-model" title={toolbarSlide.slide.model}>
                     {toolbarSlide.slide.model || model}
                   </strong>
-                  {typeof toolbarSlide.slide.similarity === "number" && (
+                  {hasHighCodeSim(toolbarSlide.slide.similarity) && (
                     <span className="pelican-sim-chip">
                       {tr("相似度 {sim}", { sim: fmtSim(toolbarSlide.slide.similarity) })}
                     </span>
@@ -485,7 +521,7 @@ export default function PelicanDeck({
                       {comparePeer.isBest ? tr("最相似匹配") : tr("同模型作品")}
                     </span>
                     <span>{comparePeer.slide.model}</span>
-                    {typeof comparePeer.slide.similarity === "number" && (
+                    {hasHighCodeSim(comparePeer.slide.similarity) && (
                       <b className="pelican-sim-chip">{fmtSim(comparePeer.slide.similarity)}</b>
                     )}
                   </figcaption>
@@ -524,7 +560,7 @@ export default function PelicanDeck({
               </div>
             )}
 
-            {slides.length > 1 && (
+            {slides.length > 1 && !isSplitStage && (
               <>
                 <button
                   type="button"
@@ -587,7 +623,7 @@ export default function PelicanDeck({
                             ? tr("最相似")
                             : tr("同模型")}
                       </span>
-                      {typeof item.slide.similarity === "number" ? (
+                      {hasHighCodeSim(item.slide.similarity) ? (
                         <b className="pelican-thumb-sim">{fmtSim(item.slide.similarity)}</b>
                       ) : (
                         <b className="pelican-thumb-sim">{item.slide.has_animation ? "SVG+" : "SVG"}</b>
@@ -698,7 +734,7 @@ export default function PelicanDeck({
                       : tr("同模型作品")}
                 </span>
                 <strong>{activeSlide.slide.model}</strong>
-                {typeof activeSlide.slide.similarity === "number" && (
+                {hasHighCodeSim(activeSlide.slide.similarity) && (
                   <span className="pelican-sim-chip">
                     {tr("相似度 {sim}", { sim: fmtSim(activeSlide.slide.similarity) })}
                   </span>

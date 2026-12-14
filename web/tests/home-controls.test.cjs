@@ -201,6 +201,11 @@ test("DetectPage renders 3 calibrated presets, collapsible custom options, hones
   assert.match(html, /强制缓存检测/);
   assert.match(html, /class="opt-new-badge"/);
   assert.match(html, /多轮对话/);
+  assert.match(html, /鹈鹕骑车画图/);
+  assert.match(
+    html,
+    /<label class="opt-chip-toggle">[\s\S]*?鹈鹕骑车画图<\/span><\/label><span class="hint"/,
+  );
   assert.match(
     html,
     /<label class="opt-chip-toggle">[\s\S]*?Claude 深度体检<\/span>[\s\S]*?NEW<\/span><\/span><\/label><span class="hint"/,

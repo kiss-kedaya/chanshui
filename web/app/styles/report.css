@@ -2498,6 +2498,24 @@ html[data-mode="dark"] .pk-modal-backdrop {
   transition: border-color var(--t-fast) ease, color var(--t-fast) ease, background var(--t-fast) ease;
 }
 
+.pelican-counter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pelican-inline-nav-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border-subtle);
+  background: var(--card);
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease, color var(--t-fast) ease, transform var(--t-press) var(--ease-out);
+}
 .pelican-actions {
   display: flex;
   align-items: center;
@@ -2836,6 +2854,7 @@ html[data-mode="dark"] .pk-modal-backdrop {
 
 @media (hover: hover) and (pointer: fine) {
   .pelican-tool-btn:hover,
+  .pelican-inline-nav-btn:hover,
   .pelican-peer-link:hover,
   .pelican-nav-btn:hover,
   .pelican-thumb:hover,
@@ -2845,6 +2864,7 @@ html[data-mode="dark"] .pk-modal-backdrop {
   }
 }
 .pelican-tool-btn:active:not(:disabled),
+.pelican-inline-nav-btn:active:not(:disabled),
 .pelican-peer-link:active,
 .pelican-thumb:active,
 .pelican-lightbox-close:active {
@@ -2854,6 +2874,7 @@ html[data-mode="dark"] .pk-modal-backdrop {
   transform: translateY(-50%) scale(0.95);
 }
 .pelican-tool-btn:focus-visible,
+.pelican-inline-nav-btn:focus-visible,
 .pelican-peer-link:focus-visible,
 .pelican-nav-btn:focus-visible,
 .pelican-thumb:focus-visible,

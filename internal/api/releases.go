@@ -63,6 +63,14 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.120", Title: "掺水？ v0.1.120", PublishedAt: "2026-12-14T17:20:00Z", Date: "2026-12-15",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.120",
+		Items: []string{
+			"鹈鹕骑车画图改为按需开启（默认关闭）：自定义选项新增开关（pelican:true，兼容三档方案及公共 API），常规检测不再强制额外耗时 1–3 分钟",
+			"鹈鹕相似度改为纯源码 MOSS/Dolos Winnowing 算法且严格 >90% 才显示：彻底去除配色/图元视觉权重，纯代码归一化滑窗指纹 + Dice 精准捕获模板克隆/缓存复用；≤90% 隐藏噪点百分比仅保留同模型相册对照，并修复顶部相似徽标不同步、手机端对照模式 `<` 箭头遮挡标签与长 SVG 截断兜底",
+		},
+	},
+	{
 		Tag: "v0.1.119", Title: "掺水？ v0.1.119", PublishedAt: "2026-12-14T16:00:00Z", Date: "2026-12-14",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.119",
 		Items: []string{

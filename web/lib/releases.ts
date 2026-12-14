@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.120",
+    title: "掺水？ v0.1.120",
+    published_at: "2026-12-14T17:20:00Z",
+    date: "2026-12-15",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.120",
+    items: [
+      "鹈鹕骑车画图改为按需开启（默认关闭）：自定义选项新增开关（pelican:true，兼容三档方案及公共 API），常规检测不再强制额外耗时 1–3 分钟",
+      "鹈鹕相似度改为纯源码 MOSS/Dolos Winnowing 算法且严格 >90% 才显示：彻底去除配色/图元视觉权重，纯代码归一化滑窗指纹 + Dice 精准捕获模板克隆/缓存复用；≤90% 隐藏噪点百分比仅保留同模型相册对照，并修复顶部相似徽标不同步、手机端对照模式 `<` 箭头遮挡标签与长 SVG 截断兜底",
+    ],
+  },
+  {
     tag: "v0.1.119",
     title: "掺水？ v0.1.119",
     published_at: "2026-12-14T16:00:00Z",
@@ -296,6 +307,10 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.120": [
+    "Made Pelican SVG animation opt-in (default OFF across Standard, Deep & Public API): added an explicit toggle in Advanced Custom Options (pelican:true, works with Fast/Standard/Deep) so routine audits no longer spend an extra 1-3 minutes drawing SVG",
+    "Replaced Pelican visual heuristics with pure-code MOSS/Dolos Winnowing similarity (k=11, w=20, boilerplate-stripped Dice) gated strictly at >90%: hides noisy sub-90% percentages while keeping same-model peers for visual browsing, syncs the header badge with live gallery, moves Compare-mode nav arrows into the toolbar on mobile, and salvages truncated <svg outputs",
+  ],
   "v0.1.119": [
     "Two-layer anti-fingerprint-replay upgrade: SQLite cross-report numeric replay-pool index (>=150 consecutive integers or 100% prefix >=120 flags fingerprint_replay_pool) paired with an interleaved 4-letter dynamic-anchor trap (2-shot confirmation, 0% FP) that exposes static banks and split-routed cheaper models",
     "Added animated inline-SVG pelican-on-a-bicycle probe & compact PPT slide deck: reuses Turn 1 K-line vision context to require visually integrating the closing-price sum (plate/basket) against JEV/template spoofing, aggregating this run, closest sitewide match & same-model peers inside one opaque-sandbox frame (swipe, A/B compare, replay & fullscreen across all 6 locales)",

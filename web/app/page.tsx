@@ -69,6 +69,7 @@ export default function DetectPage() {
   const [claudeDeep, setClaudeDeep] = useState(false);
   const [deepSpotlight, setDeepSpotlight] = useState(false);
   const [forceCache, setForceCache] = useState(false);
+  const [pelicanOn, setPelicanOn] = useState(false);
   const [iqVisionOnly, setIqVisionOnly] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [mode, setMode] = useState("summary");
@@ -116,6 +117,7 @@ export default function DetectPage() {
         setConversationOn(false);
         setClaudeDeep(false);
         setForceCache(false);
+        setPelicanOn(false);
       } else if (savedPreset === "deep") {
         setPreset("deep");
         setIqVisionOnly(false);
@@ -123,6 +125,7 @@ export default function DetectPage() {
         setConversationOn(true);
         setClaudeDeep(true);
         setForceCache(true);
+        setPelicanOn(p.pelican === true);
       } else if (savedPreset === "fast") {
         setPreset("fast");
         setIqVisionOnly(false);
@@ -130,6 +133,7 @@ export default function DetectPage() {
         setConversationOn(false);
         setClaudeDeep(false);
         setForceCache(false);
+        setPelicanOn(p.pelican === true);
       } else if (
         savedPreset === "standard" ||
         p.cache === true ||
@@ -145,8 +149,10 @@ export default function DetectPage() {
           setConversationOn(p.conversation);
           if (p.conversation) setCacheOn(false);
         }
+        setPelicanOn(p.pelican === true);
       } else {
         setPreset("fast");
+        setPelicanOn(p.pelican === true);
       }
       if (cleanedBaseUrl !== storedBaseUrl) {
         localStorage.setItem(
@@ -246,6 +252,7 @@ export default function DetectPage() {
         timeout,
         cache: false,
         conversation: false,
+        pelican: pelicanOn || undefined,
       };
     }
     if (preset === "deep") {
@@ -261,6 +268,7 @@ export default function DetectPage() {
         conversation: true,
         claude_deep: claude ? true : undefined,
         force_cache: claude ? true : undefined,
+        pelican: pelicanOn || undefined,
       };
     }
     return {
@@ -275,6 +283,7 @@ export default function DetectPage() {
       conversation: conversationOn,
       claude_deep: claude ? claudeDeep : undefined,
       force_cache: claude ? forceCache : undefined,
+      pelican: pelicanOn || undefined,
     };
   };
 
@@ -295,6 +304,7 @@ export default function DetectPage() {
             conversation: iqVisionOnly ? false : conversationOn,
             claude_deep: iqVisionOnly ? false : claudeDeep,
             force_cache: iqVisionOnly ? false : forceCache,
+            pelican: iqVisionOnly ? false : pelicanOn,
             iq_vision_only: iqVisionOnly,
           }),
         );
@@ -422,8 +432,11 @@ export default function DetectPage() {
           conversationOn,
           isClaudeModel && claudeDeep,
           isClaudeModel && forceCache,
+          pelicanOn,
         ].filter(Boolean).length
-      : 0;
+      : pelicanOn
+        ? 1
+        : 0;
 
   const tokenEstimate = estimateAuditTokens({
     preset,
@@ -434,6 +447,7 @@ export default function DetectPage() {
     conversation: iqVisionOnly ? false : conversationOn,
     claudeDeep: !iqVisionOnly && activeClaude ? claudeDeep : false,
     forceCache: !iqVisionOnly && activeClaude ? forceCache : false,
+    pelican: iqVisionOnly ? false : pelicanOn,
   });
   const tokenEstimateText = formatTokenRange(
     tokenEstimate.minK,
@@ -659,7 +673,7 @@ export default function DetectPage() {
                   forceCache: spec.id === "deep" && cardClaude,
                 });
                 const showCustomized =
-                  isSelected && spec.id === "standard" && customOverrideCount > 0;
+                  isSelected && customOverrideCount > 0;
                 return (
                   <button
                     key={spec.id}
@@ -761,6 +775,7 @@ export default function DetectPage() {
                         setConversationOn(false);
                         setClaudeDeep(false);
                         setForceCache(false);
+                        setPelicanOn(false);
                       }
                     }}
                   />
@@ -952,6 +967,37 @@ export default function DetectPage() {
                   {formatTokenDelta(
                     EXTRA_OPTION_TOKENS.conversation.minK,
                     EXTRA_OPTION_TOKENS.conversation.maxK,
+                    lang,
+                  )}
+                </small>
+              </div>
+              <div
+                className={"opt-chip is-pill" + (pelicanOn ? " is-on" : "")}
+                title={tr("可选。生成单文件内联 SVG 鹈鹕骑自行车动画，默认不跑。")}
+              >
+                <label className="opt-chip-toggle">
+                  <input
+                    type="checkbox"
+                    checked={pelicanOn}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setPelicanOn(next);
+                      if (next) {
+                        setIqVisionOnly(false);
+                      }
+                    }}
+                  />
+                  <span>{tr("鹈鹕骑车画图")}</span>
+                </label>
+                <Hint
+                  label={tr("鹈鹕骑车画图说明")}
+                  text={tr("默认关闭。开启后要求模型生成内联 SVG 鹈鹕骑自行车循环动画（有 K 线识图时复用其多轮上下文融入收盘价总和，极速模式则融入动态 4 位编号），用于直观对比画功与防静态模板回放，不计入总分，耗时会增加 1–3 分钟。")}
+                />
+                <small className="opt-cost">
+                  {formatTokenDelta(
+                    EXTRA_OPTION_TOKENS.pelican.minK,
+                    EXTRA_OPTION_TOKENS.pelican.maxK,
                     lang,
                   )}
                 </small>

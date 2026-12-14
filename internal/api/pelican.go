@@ -22,7 +22,22 @@ const (
 	pelicanCandidateLimitAll  = 200
 	pelicanCandidateLimitSame = 60
 	pelicanPeerLimit          = 8
+	pelicanBackfillStateKey   = "pelican_features_winnow_v2"
 )
+
+func (s *Server) backfillPelicanFeatures() {
+	if s == nil || s.store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
+	defer cancel()
+	_, _, _ = s.store.BackfillPelicanFeaturesOnce(ctx, pelicanBackfillStateKey, func(html string) (string, string) {
+		feats := pelican.ExtractFeatures(html)
+		featJSON, _ := json.Marshal(feats)
+		palJSON, _ := json.Marshal(feats.Palette)
+		return string(featJSON), string(palJSON)
+	})
+}
 
 type pelicanMatchBrief struct {
 	ReportID           string  `json:"report_id"`
@@ -262,20 +277,28 @@ func rankPelicanCandidates(
 			merged = append(merged, c)
 		}
 	}
-	targetComplex := len(target.Shingles) >= 12 && targetElements >= 8
+	targetComplex := (len(target.Winnow) >= 16 || len(target.Shingles) >= 12) && targetElements >= 8
 	for _, c := range merged {
 		var cf pelican.Features
 		if json.Unmarshal([]byte(c.FeaturesJSON), &cf) != nil {
 			continue
 		}
 		overall, skel := pelican.Similarity(target, cf)
-		if targetComplex && len(cf.Shingles) >= 12 && c.ElementCount >= 8 && skel > maxSkel {
-			maxSkel = skel
+		cloneSim := overall
+		if skel > cloneSim {
+			cloneSim = skel
+		}
+		candComplex := (len(cf.Winnow) >= 16 || len(cf.Shingles) >= 12) && c.ElementCount >= 8
+		if targetComplex && candComplex && cloneSim > maxSkel {
+			maxSkel = cloneSim
 			if len(c.ReportID) >= 8 {
 				cloneShortID = c.ReportID[:8]
 			} else {
 				cloneShortID = c.ReportID
 			}
+		}
+		if overall <= pelican.SimilarityDisplayThreshold {
+			continue
 		}
 		if best == nil || overall > best.Similarity || (overall == best.Similarity && c.CreatedAt > best.CreatedAt) {
 			best = &pelicanMatchBrief{
@@ -310,6 +333,9 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 		mineSummary  *pelicanSummary
 	)
 	_ = json.Unmarshal([]byte(mine.FeaturesJSON), &mineFeatures)
+	if mineFeatures.Version < pelican.FeaturesVersion && mine.HTML != "" {
+		mineFeatures = pelican.ExtractFeatures(mine.HTML)
+	}
 	_ = json.Unmarshal([]byte(mine.PaletteJSON), &minePalette)
 	if rec, recErr := s.store.GetByReportID(id); recErr == nil && rec != nil && len(rec.Verdict) > 0 {
 		var doc struct {
@@ -341,7 +367,7 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 		return scoredArt{art: c, sim: overall, skel: skel, palette: pal}
 	}
 
-	// Best match across all public artworks.
+	// Best match across all public artworks (only surfaced when pure-code similarity > 90%).
 	var bestScored *scoredArt
 	seenAll := map[string]bool{}
 	for _, list := range [][]history.PelicanArtwork{allCands, sameCands} {
@@ -351,6 +377,9 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 			}
 			seenAll[c.ReportID] = true
 			sc := scoreItem(c)
+			if sc.sim <= pelican.SimilarityDisplayThreshold {
+				continue
+			}
 			if bestScored == nil || sc.sim > bestScored.sim || (sc.sim == bestScored.sim && sc.art.CreatedAt > bestScored.art.CreatedAt) {
 				cp := sc
 				bestScored = &cp
@@ -358,13 +387,18 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Same-model peer list sorted by similarity descending, then recency.
+	// Same-model peer list: >90% code matches surface first, then newest same-model artworks.
 	peerScored := make([]scoredArt, 0, len(sameCands))
 	for _, c := range sameCands {
 		peerScored = append(peerScored, scoreItem(c))
 	}
 	sort.Slice(peerScored, func(i, j int) bool {
-		if peerScored[i].sim != peerScored[j].sim {
+		hiI := peerScored[i].sim > pelican.SimilarityDisplayThreshold
+		hiJ := peerScored[j].sim > pelican.SimilarityDisplayThreshold
+		if hiI != hiJ {
+			return hiI
+		}
+		if hiI && peerScored[i].sim != peerScored[j].sim {
 			return peerScored[i].sim > peerScored[j].sim
 		}
 		return peerScored[i].art.CreatedAt > peerScored[j].art.CreatedAt
@@ -389,15 +423,20 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 	htmlByID, _ := s.store.GetPelicanHTMLBatch(r.Context(), needIDs)
 
 	toSlide := func(sc scoredArt) pelicanSlidePayload {
-		sim := sc.sim
-		skel := sc.skel
+		var simPtr, skelPtr *float64
+		if sc.sim > pelican.SimilarityDisplayThreshold {
+			sim := sc.sim
+			skel := sc.skel
+			simPtr = &sim
+			skelPtr = &skel
+		}
 		return pelicanSlidePayload{
 			ReportID:           sc.art.ReportID,
 			Model:              sc.art.Model,
 			CreatedAt:          sc.art.CreatedAt,
 			Score:              sc.art.VerdictScore,
-			Similarity:         &sim,
-			SkeletonSimilarity: &skel,
+			Similarity:         simPtr,
+			SkeletonSimilarity: skelPtr,
 			SameModel:          mine.ModelCanon != "" && sc.art.ModelCanon == mine.ModelCanon,
 			HasSVG:             sc.art.HasSVG,
 			HasAnimation:       sc.art.HasAnimation,
