@@ -168,4 +168,24 @@ test("AdminPage and docs-admin.css enforce auth/error/combobox/a11y/theme contra
     terminalTransitions && terminalTransitions.length >= 4,
     "cancelCapture 404, poll 404, poll HTTP transientErrors>=3, and poll catch transientErrors>=3 must transition active capture out of running/validating",
   );
+
+  // GPU-composited progress bar + pointer hover guard + tactile press + focus-visible ring
+  assert.match(src, /role="progressbar"/);
+  assert.match(src, /aria-valuenow=\{percent\}/);
+  assert.match(src, /transform:\s*`scaleX\(\$\{progressScale\}\)`/);
+  assert.doesNotMatch(src, /width:\s*`\$\{percent\}%`/);
+  assert.match(
+    css,
+    /\.admin-shell \.admin-progress-bar > i\s*\{[^}]*transform-origin:\s*left center;[^}]*transition:\s*transform 240ms var\(--ease-out\)/s,
+  );
+  assert.match(css, /@media \(hover:\s*hover\) and \(pointer:\s*fine\)/);
+  assert.match(
+    css,
+    /\.admin-shell \.admin-button:active:not\(:disabled\)\s*\{[^}]*transform:\s*scale\(0\.97\);[^}]*transition-duration:\s*var\(--t-press,\s*90ms\);/s,
+  );
+  assert.match(
+    css,
+    /\.admin-shell \.admin-tabs \[role="tab"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent-ring,\s*var\(--focus-ring\)\);[^}]*outline-offset:\s*2px;/s,
+  );
+  assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b/i);
 });

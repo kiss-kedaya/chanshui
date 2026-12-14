@@ -61,6 +61,7 @@ export default function ScoreHero({
   cert,
   siteAlias,
   onOpenCertModal,
+  compactQuickActions = false,
 }: {
   verdict: DetectVerdict;
   fp: FingerprintState;
@@ -73,14 +74,19 @@ export default function ScoreHero({
   cert?: CertMeta | null;
   siteAlias?: string;
   onOpenCertModal?: () => void;
+  compactQuickActions?: boolean;
 }) {
   const { t: tr, lang, locale } = useI18n();
   const [certBusy, setCertBusy] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
   const mdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightTimersRef = useRef<Map<HTMLElement, ReturnType<typeof setTimeout>>>(new Map());
   useEffect(() => {
+    const timers = highlightTimersRef.current;
     return () => {
       if (mdTimerRef.current) clearTimeout(mdTimerRef.current);
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
     };
   }, []);
   const total = verdict.total;
@@ -242,6 +248,8 @@ export default function ScoreHero({
   const buildQuickCertInput = () => {
     const theme: "light" | "dark" =
       typeof document !== "undefined" && document.documentElement.dataset.mode === "dark" ? "dark" : "light";
+    const accent =
+      typeof document !== "undefined" ? document.documentElement.dataset.accent || undefined : undefined;
     return {
       reportId: reportId || "",
       model: model || "",
@@ -251,10 +259,38 @@ export default function ScoreHero({
       cert: cert ?? (reportId ? { cert_no: "", sig: "", verify_url: `https://chanshui.dev/history?id=${encodeURIComponent(reportId)}`, issued_at: createdAt, issuer: "chanshui.dev" } : undefined),
       siteAlias: siteAlias?.trim() || undefined,
       theme,
+      accent,
       lang,
       tr,
     };
   };
+  function jumpToEvidenceCard(partKey: string) {
+    if (typeof document === "undefined") return;
+    const aliasMap: Record<string, string> = {
+      force_cache: "card-forcecache",
+      claude_deep: "card-deep",
+      hidden: "card-injection",
+    };
+    const el =
+      document.getElementById(`card-${partKey}`) ||
+      (aliasMap[partKey] ? document.getElementById(aliasMap[partKey]) : null);
+    if (!el) return;
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({ behavior: prefersReduced ? "auto" : "smooth", block: "center" });
+    el.classList.remove("is-jump-highlight");
+    void el.offsetWidth;
+    el.classList.add("is-jump-highlight");
+    const prevTimer = highlightTimersRef.current.get(el);
+    if (prevTimer) clearTimeout(prevTimer);
+    const nextTimer = setTimeout(() => {
+      el.classList.remove("is-jump-highlight");
+      highlightTimersRef.current.delete(el);
+    }, 1250);
+    highlightTimersRef.current.set(el, nextTimer);
+  }
   async function handleQuickDownloadCert() {
     if (!reportId) return;
     setCertBusy(true);
@@ -312,14 +348,13 @@ export default function ScoreHero({
               strokeDasharray={`${gaugeArc} ${gaugeC}`}
               transform="rotate(135 72 72)"
             />
-            <circle
+            <path
               className="sh-arc-ticks"
-              cx="72"
-              cy="72"
-              r={49}
+              d="M 37.35 106.65 A 49 49 0 1 1 106.65 106.65"
               fill="none"
-              strokeWidth="1"
-              strokeDasharray="1.5 6"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+              strokeDasharray="1.5 6.15"
             />
             <circle
               className="sh-arc-fill"
@@ -373,12 +408,19 @@ export default function ScoreHero({
                 className="sh-part"
                 key={item.key}
                 data-state={state}
+                data-part={item.key}
+                role="button"
+                tabIndex={0}
+                title={tr("点击跳转至对应证据卡片")}
+                onClick={() => jumpToEvidenceCard(item.key)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    jumpToEvidenceCard(item.key);
+                  }
+                }}
                 style={{ "--r": ratio, "--n": index } as CSSProperties}
-              >
-                <span>{tr(item.label)}</span>
-                <b>{item.known ? item.contribution + "/" + item.coefficient : "—"}</b>
-                <i className="is-pill" aria-hidden="true" />
-              </li>
+              ><span>{tr(item.label)}</span><b>{item.known ? item.contribution + "/" + item.coefficient : "—"}</b><i className="is-pill" aria-hidden="true" /></li>
             );
           })}
         </ul>
@@ -515,16 +557,18 @@ export default function ScoreHero({
       )}
       {reportId && !loading && (
         <div className="sh-quick-actions">
-          <button
-            type="button"
-            className="btn-primary sh-quick-btn"
-            disabled={certBusy}
-            onClick={handleQuickDownloadCert}
-          >
-            <Icon name="shield" width="14" height="14" />
-            <span>{certBusy ? tr("生成中…") : tr("导出鉴定证书")}</span>
-          </button>
-          {onOpenCertModal && (
+          {!compactQuickActions && (
+            <button
+              type="button"
+              className="btn-primary sh-quick-btn"
+              disabled={certBusy}
+              onClick={handleQuickDownloadCert}
+            >
+              <Icon name="shield" width="14" height="14" />
+              <span>{certBusy ? tr("生成中…") : tr("导出鉴定证书")}</span>
+            </button>
+          )}
+          {!compactQuickActions && onOpenCertModal && (
             <button
               type="button"
               className="btn-secondary sh-quick-btn"

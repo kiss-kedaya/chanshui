@@ -417,6 +417,7 @@ function ReportIndex() {
   const [pkLoading, setPkLoading] = useState(false);
   const [pkError, setPkError] = useState("");
   const [pkReports, setPkReports] = useState<[SavedReport, SavedReport] | null>(null);
+  const [modelQuery, setModelQuery] = useState("");
 
   useEffect(() => {
     setAliases(getAllSiteAliases());
@@ -468,6 +469,16 @@ function ReportIndex() {
   }
 
   const rows = (items || []).filter((row) => (row.total_score ?? row.iq_score) !== 0 || row.anticheat_detected);
+  const normalizedQuery = modelQuery.trim().toLowerCase();
+  const filteredRows = normalizedQuery
+    ? rows.filter((row) => {
+        const alias = aliases[row.report_id.toLowerCase()] || "";
+        return (
+          row.model.toLowerCase().includes(normalizedQuery) ||
+          alias.toLowerCase().includes(normalizedQuery)
+        );
+      })
+    : rows;
   const loading = items === null && !error;
   return (
     <section
@@ -475,6 +486,35 @@ function ReportIndex() {
       aria-label={tr("最近检测")}
       aria-busy={loading ? "true" : undefined}
     >
+      {!loading && !error && rows.length > 0 && (
+        <div className="report-index-filter">
+          <Icon name="search" width="15" height="15" className="report-index-filter-icon" />
+          <input
+            type="search"
+            value={modelQuery}
+            onChange={(e) => setModelQuery(e.target.value)}
+            aria-label={tr("按模型名筛选")}
+            placeholder={tr("按模型名或站点备注筛选…")}
+            spellCheck={false}
+          />
+          {normalizedQuery ? (
+            <>
+              <span className="report-index-filter-count">
+                {filteredRows.length} / {rows.length}
+              </span>
+              <button
+                type="button"
+                className="report-index-search-clear"
+                aria-label={tr("清除筛选")}
+                title={tr("清除筛选")}
+                onClick={() => setModelQuery("")}
+              >
+                <Icon name="close" width="13" height="13" />
+              </button>
+            </>
+          ) : null}
+        </div>
+      )}
       {!loading && !error && rows.length >= 2 && (
         <div className="pk-toolbar" data-active={pkIds.length > 0 ? "true" : "false"}>
           <span className="pk-toolbar-hint">
@@ -522,9 +562,28 @@ function ReportIndex() {
             {tr("新建检测")}
           </Link>
         </div>
+      ) : filteredRows.length === 0 ? (
+        <div className="report-index-empty is-filter-empty">
+          <Icon name="search" width="20" height="20" />
+          <div>
+            <strong>{tr("没有匹配的检测记录")}</strong>
+            <p className="muted">{tr("当前已加载列表内未找到包含该关键词的模型")}</p>
+          </div>
+          <button type="button" className="btn-secondary" onClick={() => setModelQuery("")}>
+            {tr("清除筛选")}
+          </button>
+        </div>
       ) : (
-        rows.map((row) => {
+        filteredRows.map((row) => {
           const score = row.total_score ?? row.iq_score;
+          const scoreTone =
+            row.anticheat_detected || (score != null && score < 60)
+              ? "bad"
+              : score == null
+                ? "muted"
+                : score >= 85
+                  ? "ok"
+                  : "warn";
           const alias = aliases[row.report_id.toLowerCase()] || "";
           const checked = pkIds.includes(row.report_id);
           return (
@@ -540,7 +599,9 @@ function ReportIndex() {
                 <span>{checked ? "✓" : "PK"}</span>
               </button>
               <Link href={reportPath(row.report_id)} prefetch={false}>
-                <b>{score == null ? "—" : score}</b>
+                <b className="report-index-score is-pill" data-tone={scoreTone}>
+                  {score == null ? "—" : score}
+                </b>
                 <span className="report-index-model">
                   {row.model}
                   {alias ? <em className="report-index-alias is-pill">{alias}</em> : null}
@@ -735,41 +796,80 @@ function HistoryDetailInner() {
 
   return (
     <div className="page-shell history-page">
-      <section className="hero-card">
-        <div className="section-heading">
-          <div>
-            <span className="step">{tr("报告")}</span>
-            <h2>{tr("按检测 ID 查看")}</h2>
+      <section className={"hero-card" + (data ? " is-report-loaded" : "")}>
+        {data ? (
+          <div className="report-lookup-bar">
+            <Link href="/history" className="report-back-link">
+              <Icon name="chevron" width="14" height="14" className="report-back-icon" />
+              <span>{tr("全站报告")}</span>
+            </Link>
+            <form
+              className="report-lookup is-compact"
+              aria-label={tr("按检测 ID 查看")}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const parsed = parseReportID(entry);
+                if (!parsed) {
+                  setEntryError(tr("请填写完整的 32 位检测 ID 或报告链接"));
+                  return;
+                }
+                setEntryError("");
+                router.push(reportPath(parsed));
+              }}
+            >
+              <label className="sr-only" htmlFor="report-id">
+                {tr("检测 ID 或报告链接")}
+              </label>
+              <input
+                id="report-id"
+                value={entry}
+                onChange={(e) => setEntry(e.target.value)}
+                placeholder={tr("粘贴检测 ID 或报告链接")}
+                spellCheck={false}
+              />
+              <button className="btn-primary" type="submit">
+                {tr("查看报告")}
+              </button>
+            </form>
           </div>
-          <span className="muted">{tr("全站报告")}</span>
-        </div>
-        <form
-          className="report-lookup"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const parsed = parseReportID(entry);
-            if (!parsed) {
-              setEntryError(tr("请填写完整的 32 位检测 ID 或报告链接"));
-              return;
-            }
-            setEntryError("");
-            router.push(reportPath(parsed));
-          }}
-        >
-          <label className="sr-only" htmlFor="report-id">
-            {tr("检测 ID 或报告链接")}
-          </label>
-          <input
-            id="report-id"
-            value={entry}
-            onChange={(e) => setEntry(e.target.value)}
-            placeholder={tr("粘贴检测 ID 或报告链接")}
-            spellCheck={false}
-          />
-          <button className="btn-primary" type="submit">
-            {tr("查看报告")}
-          </button>
-        </form>
+        ) : (
+          <>
+            <div className="section-heading">
+              <div>
+                <span className="step">{tr("报告")}</span>
+                <h2>{tr("按检测 ID 查看")}</h2>
+              </div>
+              <span className="muted">{tr("全站报告")}</span>
+            </div>
+            <form
+              className="report-lookup"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const parsed = parseReportID(entry);
+                if (!parsed) {
+                  setEntryError(tr("请填写完整的 32 位检测 ID 或报告链接"));
+                  return;
+                }
+                setEntryError("");
+                router.push(reportPath(parsed));
+              }}
+            >
+              <label className="sr-only" htmlFor="report-id">
+                {tr("检测 ID 或报告链接")}
+              </label>
+              <input
+                id="report-id"
+                value={entry}
+                onChange={(e) => setEntry(e.target.value)}
+                placeholder={tr("粘贴检测 ID 或报告链接")}
+                spellCheck={false}
+              />
+              <button className="btn-primary" type="submit">
+                {tr("查看报告")}
+              </button>
+            </form>
+          </>
+        )}
         {entryError && <ErrorFold text={entryError} />}
         {data ? (
           <div className="report-title-row">
@@ -825,18 +925,6 @@ function HistoryDetailInner() {
             onModalOpenChange={setCertModalOpen}
           />
         )}
-        {data && (
-          <div className="report-actions">
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={exportJSON}
-            >
-              <Icon name="fileText" width="16" height="16" />
-              <span>{tr("导出报告")}</span>
-            </button>
-          </div>
-        )}
         {!data && !error && !loading && <ReportIndex />}
         {error && (
           <div className="report-load-error">
@@ -872,6 +960,7 @@ function HistoryDetailInner() {
           cert={resolvedCert}
           siteAlias={siteAlias}
           onOpenCertModal={() => setCertModalOpen(true)}
+          compactQuickActions
         />
       )}
       {data && (

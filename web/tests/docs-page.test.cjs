@@ -62,6 +62,12 @@ test("DocsPage SSR renders loading skeleton with aria-busy and complete tablist/
   assert.match(html, /gpt_official/);
   assert.match(html, /证书验签/);
   assert.match(html, /验真徽章/);
+  // Docs polish: framed code blocks with header/language bar and copy/check icons
+  assert.match(html, /class="api-code-frame"/);
+  assert.match(html, /class="api-code-bar"/);
+  assert.match(html, /class="api-code-lang"/);
+  assert.match(html, /class="api-copy-icon"/);
+  assert.match(html, /M8 8h12v13H8zM16 8V3H3v13h5/);
 });
 
 test("DocsPage translates line 117 vision + DeepSeek note across all non-zh locales", () => {
@@ -162,4 +168,15 @@ test("DocsPage and docs-admin.css satisfy M4 contract & responsive cascade rules
     pageSrc,
     /const syncFromHash = \(\) => \{\s*setCurrent\(resolveDocsItemId\(window\.location\.hash\)\);\s*\};/,
   );
+
+  // Polish contracts: pointer hover guard, tactile press, focus-visible ring, copy->check swap, specular dark cards, zero hex
+  assert.match(pageSrc, /name=\{copied === "base" \? "check" : "copy"\}/);
+  assert.match(pageSrc, /name=\{copied === "path" \? "check" : "copy"\}/);
+  assert.match(pageSrc, /name=\{copied === "req" \? "check" : "copy"\}/);
+  assert.match(pageSrc, /name=\{copied === "res" \? "check" : "copy"\}/);
+  assert.match(cssSrc, /@media \(hover:\s*hover\) and \(pointer:\s*fine\)/);
+  assert.match(cssSrc, /:active:not\(:disabled\)\s*\{[^}]*transform:\s*scale\(0\.97\);[^}]*transition-duration:\s*var\(--t-press,\s*90ms\);/s);
+  assert.match(cssSrc, /outline:\s*2px solid var\(--accent-ring,\s*var\(--focus-ring\)\);\s*outline-offset:\s*2px;/);
+  assert.match(cssSrc, /inset 0 1px 0 color-mix\(in srgb,\s*var\(--ink\)/);
+  assert.doesNotMatch(cssSrc, /#[0-9a-f]{3,8}\b/i);
 });

@@ -1,4 +1,5 @@
 "use client";
+import Icon from "@/components/Icon";
 import { KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { formatLocaleNumber, useI18n } from "@/lib/i18n";
 
@@ -648,6 +649,23 @@ export default function DocsPage() {
     history.replaceState(null, "", "#" + id);
   }
 
+  function handleLangTabKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!availableLangs.length) return;
+    const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    const idx = Math.max(0, availableLangs.findIndex((entry) => entry.id === activeLang));
+    let nextIdx = idx;
+    if (event.key === "ArrowRight") nextIdx = (idx + 1) % availableLangs.length;
+    else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + availableLangs.length) % availableLangs.length;
+    else if (event.key === "Home") nextIdx = 0;
+    else if (event.key === "End") nextIdx = availableLangs.length - 1;
+    const nextLang = availableLangs[nextIdx].id;
+    setSnippetLang(nextLang);
+    const btn = event.currentTarget.querySelector<HTMLButtonElement>(`#lang-tab-${item.id}-${nextLang}`);
+    btn?.focus();
+  }
+
   function handleStatusTabKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (!item.responses.length) return;
     const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
@@ -721,7 +739,12 @@ export default function DocsPage() {
           >
             <i>Base URL</i>
             <code>{origin}</code>
-            <span>{copied === "base" ? t("已复制") : t("复制")}</span>
+            <span className="api-meta-copy">
+              <span className="api-copy-icon" aria-hidden="true">
+                <Icon name={copied === "base" ? "check" : "copy"} width={13} height={13} />
+              </span>
+              <span>{copied === "base" ? t("已复制") : t("复制")}</span>
+            </span>
           </button>
           <span className="api-meta-chip is-static">
             <i>{t("频率")}</i>
@@ -784,8 +807,16 @@ export default function DocsPage() {
             <div className="api-url">
               <b className={"verb-pill " + (item.method || "").toLowerCase()}>{item.method}</b>
               <code>{item.path}</code>
-              <button type="button" data-copied={copied === "path" ? "1" : "0"} onClick={() => copyText(item.path || "").then((ok) => ok && flash("path"))}>
-                {copied === "path" ? t("已复制") : t("复制路径")}
+              <button
+                type="button"
+                className="api-copy-btn"
+                data-copied={copied === "path" ? "1" : "0"}
+                onClick={() => copyText(item.path || "").then((ok) => ok && flash("path"))}
+              >
+                <span className="api-copy-icon" aria-hidden="true">
+                  <Icon name={copied === "path" ? "check" : "copy"} width={14} height={14} />
+                </span>
+                <span>{copied === "path" ? t("已复制") : t("复制路径")}</span>
               </button>
             </div>
           ) : null}
@@ -863,24 +894,6 @@ export default function DocsPage() {
             <section>
               <div className="api-block-head api-snippet-head">
                 <h3>{t("调用示例")}</h3>
-                <div className="api-snippet-controls">
-                  <div className="api-lang-tabs" role="tablist" aria-label={t("示例代码语言")}>
-                    {availableLangs.map((entry) => (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={activeLang === entry.id}
-                        onClick={() => setSnippetLang(entry.id)}
-                      >
-                        {entry.label}
-                      </button>
-                    ))}
-                  </div>
-                  <button type="button" data-copied={copied === "req" ? "1" : "0"} onClick={() => copyText(snippetCode).then((ok) => ok && flash("req"))}>
-                    {copied === "req" ? t("已复制") : t("复制")}
-                  </button>
-                </div>
               </div>
               {item.id === "create" ? (
                 <div className="api-preset-bar" role="group" aria-label={t("快捷场景预设")}>
@@ -898,7 +911,42 @@ export default function DocsPage() {
                   ))}
                 </div>
               ) : null}
-              <pre>{snippetCode}</pre>
+              <div className="api-code-frame">
+                <div className="api-code-bar">
+                  <div
+                    className="api-lang-tabs"
+                    role="tablist"
+                    aria-label={t("示例代码语言")}
+                    onKeyDown={handleLangTabKeyDown}
+                  >
+                    {availableLangs.map((entry) => (
+                      <button
+                        key={entry.id}
+                        id={`lang-tab-${item.id}-${entry.id}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeLang === entry.id}
+                        tabIndex={activeLang === entry.id ? 0 : -1}
+                        onClick={() => setSnippetLang(entry.id)}
+                      >
+                        {entry.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="api-copy-btn api-code-copy"
+                    data-copied={copied === "req" ? "1" : "0"}
+                    onClick={() => copyText(snippetCode).then((ok) => ok && flash("req"))}
+                  >
+                    <span className="api-copy-icon" aria-hidden="true">
+                      <Icon name={copied === "req" ? "check" : "copy"} width={14} height={14} />
+                    </span>
+                    <span>{copied === "req" ? t("已复制") : t("复制")}</span>
+                  </button>
+                </div>
+                <pre>{snippetCode}</pre>
+              </div>
             </section>
           ) : null}
           {item.responses.length ? (
@@ -951,11 +999,29 @@ export default function DocsPage() {
                   </div>
                   <div className="api-block-head">
                     <h3>{t("示例")}</h3>
-                    <button type="button" data-copied={copied === "res" ? "1" : "0"} onClick={() => copyText(resp.example).then((ok) => ok && flash("res"))}>
-                      {copied === "res" ? t("已复制") : t("复制")}
-                    </button>
                   </div>
-                  <pre>{resp.example}</pre>
+                  <div className="api-code-frame">
+                    <div className="api-code-bar">
+                      <span className="api-code-lang">
+                        <i className={resp.code.startsWith("2") ? "is-ok" : "is-bad"} aria-hidden="true" />
+                        <span>{resp.code}</span>
+                        <span className="api-code-sep" aria-hidden="true">·</span>
+                        <span>{item.id === "badge" && resp.code === "200" ? "SVG" : "JSON"}</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="api-copy-btn api-code-copy"
+                        data-copied={copied === "res" ? "1" : "0"}
+                        onClick={() => copyText(resp.example).then((ok) => ok && flash("res"))}
+                      >
+                        <span className="api-copy-icon" aria-hidden="true">
+                          <Icon name={copied === "res" ? "check" : "copy"} width={14} height={14} />
+                        </span>
+                        <span>{copied === "res" ? t("已复制") : t("复制")}</span>
+                      </button>
+                    </div>
+                    <pre>{resp.example}</pre>
+                  </div>
                 </div>
               ) : null}
             </section>

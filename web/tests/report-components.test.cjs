@@ -348,12 +348,33 @@ test("history/page.tsx renders boot and index loading states without throwing", 
         ...H_DEFAULT,
         [
           { report_id: "b2".repeat(16), id: 7, created_at: "2026-11-27T12:30:00Z", model: "claude-opus-4-6", iq_score: 95, total_score: 96, family: "claude", thinking_pass: true },
-          { report_id: "c3".repeat(16), id: 8, created_at: "2026-11-27T12:35:00Z", model: "gpt-5.4", iq_score: 92, total_score: 94, family: "gpt", thinking_pass: null },
+          { report_id: "c3".repeat(16), id: 8, created_at: "2026-11-27T12:35:00Z", model: "gpt-5.4", iq_score: 74, total_score: 74, family: "gpt", thinking_pass: null },
+          { report_id: "d4".repeat(16), id: 9, created_at: "2026-11-27T12:40:00Z", model: "deepseek-r1", iq_score: 52, total_score: 52, family: "deepseek", thinking_pass: false },
+          { report_id: "e5".repeat(16), id: 10, created_at: "2026-11-27T12:45:00Z", model: "kimi-k2", iq_score: 90, total_score: 90, family: "kimi", anticheat_detected: true },
         ],
         "",
         0,
       ],
-      check: /class="pk-toolbar"[\s\S]*href="\/history\?id=b2b2[\s\S]*claude-opus-4-6/,
+      check: /class="report-index-filter"[\s\S]*class="pk-toolbar"[\s\S]*href="\/history\?id=b2b2[\s\S]*class="report-index-score is-pill" data-tone="ok">96<[\s\S]*claude-opus-4-6[\s\S]*class="report-index-score is-pill" data-tone="warn">74<[\s\S]*class="report-index-score is-pill" data-tone="bad">52<[\s\S]*class="report-index-score is-pill" data-tone="bad">90</,
+    },
+    {
+      name: "filtered-empty",
+      states: [
+        ...H_DEFAULT,
+        [
+          { report_id: "b2".repeat(16), id: 7, created_at: "2026-11-27T12:30:00Z", model: "claude-opus-4-6", iq_score: 95, total_score: 96, family: "claude", thinking_pass: true },
+        ],
+        "",
+        0,
+        {},
+        [],
+        false,
+        false,
+        "",
+        null,
+        "nonexistent-model-xyz",
+      ],
+      check: /class="report-index-filter-count">0 \/ 1<[\s\S]*class="report-index-empty is-filter-empty"[\s\S]*No matching audits[\s\S]*>Clear filter<\/button>/,
     },
     {
       name: "detail-export",
@@ -381,7 +402,8 @@ test("history/page.tsx renders boot and index loading states without throwing", 
         null,
         "",
       ],
-      check: /class="report-header-alias is-pill">Relay-A<[\s\S]*class="btn-primary report-cert-primary"[\s\S]*class="report-actions"[\s\S]*>Export report<\/span>/,
+      check: /class="hero-card is-report-loaded"[\s\S]*class="report-lookup-bar"[\s\S]*class="report-lookup is-compact"[\s\S]*class="report-header-alias is-pill">Relay-A<[\s\S]*class="btn-primary report-cert-primary"[\s\S]*class="btn-secondary report-export-json"/,
+      forbid: /class="report-actions"/,
     },
   ];
 
@@ -408,6 +430,9 @@ test("history/page.tsx renders boot and index loading states without throwing", 
     }).default;
     const out = renderToStaticMarkup(React.createElement(HistoryScenario));
     assert.match(out, scenario.check, `Scenario ${scenario.name} failed`);
+    if (scenario.forbid) {
+      assert.doesNotMatch(out, scenario.forbid, `Scenario ${scenario.name} matched forbidden pattern`);
+    }
     assert.doesNotMatch(out, /Retry failed/, `Scenario ${scenario.name} must not expose Retry`);
   }
 });
@@ -608,6 +633,25 @@ test("ReportShare with expiresAt=0 does not render literal 0, and report.css con
   assert.match(reportCss, /\.provenance-banner\.is-verified/);
   assert.match(reportCss, /\.cert-modal-backdrop/);
   assert.match(reportCss, /\.pk-table/);
+  assert.doesNotMatch(reportCss, /var\(--ink-muted\)/, "report.css must not reference undefined --ink-muted");
+  assert.doesNotMatch(reportCss, /var\(--shadow-lg/, "report.css must not reference undefined --shadow-lg");
+  assert.doesNotMatch(reportCss, /#0b0e14/i, "report.css must not hardcode #0b0e14 modal backdrop");
+  assert.match(reportCss, /\.cert-modal-backdrop,\s*\.pk-modal-backdrop\s*\{[\s\S]*z-index:\s*var\(--z-dialog\);[\s\S]*report-backdrop-in 160ms ease-out/);
+  assert.match(reportCss, /\.cert-modal,\s*\.pk-modal\s*\{[\s\S]*box-shadow:\s*var\(--shadow-popover\);[\s\S]*transform-origin:\s*center;[\s\S]*report-dialog-in 200ms var\(--ease-out\)/);
+  assert.match(reportCss, /html\[data-mode="dark"\] \.sh-arc-track,\s*html\[data-mode="dark"\] \.sh-arc-ticks\s*\{[\s\S]*color-mix\(in srgb, var\(--line-strong\) 65%, transparent\)/);
+  assert.match(reportCss, /@media \(hover: hover\) and \(pointer: fine\)/);
+  assert.match(reportCss, /:active:not\(:disabled\)[\s\S]*transform:\s*scale\(0\.97\)/);
+  for (const sel of [
+    ".pk-select-btn:focus-visible",
+    ".site-alias-pill:focus-visible",
+    ".cert-modal-close:focus-visible",
+    ".cert-theme-toggle button:focus-visible",
+    ".conv-detail-close:focus-visible",
+    ".report-index a:focus-visible",
+    ".sh-part:focus-visible",
+  ]) {
+    assert.ok(reportCss.includes(sel), `report.css missing focus-visible rule for ${sel}`);
+  }
 });
 
 test("ProvenanceBanner renders verified, tampered, loading, and error states in en", () => {

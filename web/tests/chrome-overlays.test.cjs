@@ -106,8 +106,85 @@ test("LanguageMenu uses valid listbox/option ARIA and nextOptionIndex wraps clea
   assert.doesNotMatch(source, /aria-pressed/);
 });
 
-test("ThemeMenu renders trigger and popover controls cleanly", () => {
-  const ThemeMenu = appRequire("@/components/ThemeMenu").default;
+test("ThemeMenu and themes.ts support all 8 accents, Light/Dark/System mode, pre-paint bootstrap, and radiogroup keyboard nav", () => {
+  const {
+    ACCENT_IDS,
+    THEMES,
+    parseAccent,
+    parseModePref,
+    resolveThemeMode,
+    THEME_PRE_PAINT_SNIPPET,
+  } = appRequire("@/lib/themes");
+  const { default: ThemeMenu, nextThemeSwatchIndex } = appRequire("@/components/ThemeMenu");
+  const { rows } = appRequire("@/lib/i18n-rows");
+
+  assert.deepEqual(Array.from(ACCENT_IDS), [
+    "mono",
+    "cobalt",
+    "mint",
+    "orange",
+    "brass",
+    "fjord",
+    "rosewood",
+    "indigo",
+  ]);
+  assert.equal(THEMES.length, 8);
+  for (const item of THEMES) {
+    assert.equal(item.swatchLight.length, 3);
+    assert.equal(item.swatchDark.length, 3);
+    assert.equal(parseAccent(item.id), item.id);
+  }
+  assert.equal(parseAccent("unknown"), "mono");
+  assert.equal(parseAccent(undefined), "mono");
+  assert.equal(parseModePref("light"), "light");
+  assert.equal(parseModePref("dark"), "dark");
+  assert.equal(parseModePref("system"), "system");
+  assert.equal(parseModePref("invalid"), "system");
+  assert.equal(resolveThemeMode("system", true), "dark");
+  assert.equal(resolveThemeMode("system", false), "light");
+  assert.equal(resolveThemeMode("light", true), "light");
+
+  // Verify pre-paint snippet handles defaults, legacy storage, all 8 accents, and system dark mode
+  function runPrePaint(stored, prefersDark) {
+    const dataset = {};
+    const style = {};
+    const sandbox = {
+      document: { documentElement: { dataset, style } },
+      localStorage: { getItem: () => stored },
+      window: { matchMedia: () => ({ matches: prefersDark }) },
+    };
+    vm.runInNewContext(THEME_PRE_PAINT_SNIPPET, sandbox);
+    return { dataset, style };
+  }
+  const sysDark = runPrePaint(null, true);
+  assert.equal(sysDark.dataset.accent, "mono");
+  assert.equal(sysDark.dataset.mode, "dark");
+  assert.equal(sysDark.dataset.modePref, "system");
+  assert.equal(sysDark.style.colorScheme, "dark");
+
+  const legacyOrange = runPrePaint(JSON.stringify({ accent: "orange", mode: "dark" }), false);
+  assert.equal(legacyOrange.dataset.accent, "orange");
+  assert.equal(legacyOrange.dataset.mode, "dark");
+  assert.equal(legacyOrange.dataset.modePref, "dark");
+
+  const cobaltSys = runPrePaint(JSON.stringify({ accent: "cobalt", mode: "system" }), false);
+  assert.equal(cobaltSys.dataset.accent, "cobalt");
+  assert.equal(cobaltSys.dataset.mode, "light");
+  assert.equal(cobaltSys.dataset.modePref, "system");
+
+  const fallbackAccent = runPrePaint(JSON.stringify({ accent: "neon-purple", mode: "light" }), true);
+  assert.equal(fallbackAccent.dataset.accent, "mono");
+  assert.equal(fallbackAccent.dataset.mode, "light");
+
+  // Verify 2-column radiogroup keyboard navigation wraps cleanly
+  assert.equal(nextThemeSwatchIndex(0, "ArrowRight", 8, 2), 1);
+  assert.equal(nextThemeSwatchIndex(0, "ArrowLeft", 8, 2), 7);
+  assert.equal(nextThemeSwatchIndex(1, "ArrowDown", 8, 2), 3);
+  assert.equal(nextThemeSwatchIndex(1, "ArrowUp", 8, 2), 7);
+  assert.equal(nextThemeSwatchIndex(5, "Home", 8, 2), 0);
+  assert.equal(nextThemeSwatchIndex(2, "End", 8, 2), 7);
+
+  // Verify SSR trigger markup and source wiring
   const html = renderToStaticMarkup(React.createElement(ThemeMenu));
   assert.match(html, /class="theme-menu"/);
   assert.match(html, /class="theme-trigger"/);
@@ -115,9 +192,32 @@ test("ThemeMenu renders trigger and popover controls cleanly", () => {
   assert.match(html, /外观/);
   const source = fs.readFileSync(path.join(__dirname, "../components/ThemeMenu.tsx"), "utf8");
   assert.match(source, /pointerdown/);
-  assert.match(source, /暖橙/);
-  assert.match(source, /薄荷绿/);
-  assert.match(source, /黑白灰/);
+  assert.match(source, /role="radiogroup"/);
+  assert.match(source, /role="radio"/);
+  assert.match(source, /aria-checked=/);
+  assert.match(source, /prefers-color-scheme: dark/);
+  assert.match(source, /addEventListener\("storage"/);
+  assert.match(source, /"monitor"/);
+  assert.match(source, /"自动"/);
+  assert.match(source, /"日间"/);
+  assert.match(source, /"夜间"/);
+
+  // Verify all 8 new theme labels + 自动 + legacy fallback keys resolve across all 6 locales
+  const rowMap = new Map(rows.map((r) => [r[0], r]));
+  for (const key of [
+    ...THEMES.map((item) => item.labelKey),
+    "自动",
+    "黑白灰",
+    "暖橙",
+    "薄荷绿",
+  ]) {
+    const row = rowMap.get(key);
+    assert.ok(row, `Missing i18n row for theme key "${key}"`);
+    assert.equal(row.length, 6);
+    for (let i = 0; i < 6; i++) {
+      assert.ok(typeof row[i] === "string" && row[i].length > 0);
+    }
+  }
 });
 
 test("Feedback links directly to GitHub Issues in a new tab", () => {
@@ -182,14 +282,27 @@ test("TopBar marks the active navigation item with aria-current=page", () => {
   assert.match(html, /href="\/docs"[^>]*aria-current="page"/);
 });
 
-test("M1 CSS tokens, squircle exclusions, layout imports, pure-vector icon, and dead file removal", () => {
+test("M1 CSS tokens, 16-theme selectors, squircle exclusions, layout imports, pure-vector icon, and dead file removal", () => {
   const css = fs.readFileSync(path.join(__dirname, "../app/globals.css"), "utf8");
-  assert.match(css, /html\[data-accent="orange"\]\[data-mode="light"\]/);
-  assert.match(css, /html\[data-accent="orange"\]\[data-mode="dark"\]/);
-  assert.match(css, /html\[data-accent="mint"\]\[data-mode="light"\]/);
-  assert.match(css, /html\[data-accent="mint"\]\[data-mode="dark"\]/);
-  assert.match(css, /html\[data-accent="mono"\]\[data-mode="light"\]/);
-  assert.match(css, /html\[data-accent="mono"\]\[data-mode="dark"\]/);
+  for (const accent of ["mono", "cobalt", "mint", "orange", "brass", "fjord", "rosewood", "indigo"]) {
+    assert.match(css, new RegExp(`html\\[data-accent="${accent}"\\]\\[data-mode="light"\\]`));
+    assert.match(css, new RegExp(`html\\[data-accent="${accent}"\\]\\[data-mode="dark"\\]`));
+  }
+  assert.match(css, /html\[data-mode="dark"\],\s*html\[data-accent="mono"\]\[data-mode="dark"\]/);
+  assert.doesNotMatch(css, /html\[data-mode="dark"\],\s*html\[data-accent="orange"\]\[data-mode="dark"\]/);
+  assert.match(css, /--bg-glow-1:/);
+  assert.match(css, /--bg-glow-2:/);
+  assert.match(css, /--accent-ring:/);
+  assert.match(css, /--faint:/);
+  assert.match(css, /--shadow-lg:\s*var\(--shadow-popover\)/);
+  assert.match(css, /--sidebar-ok-ink:/);
+  assert.match(css, /--sidebar-warn-ink:/);
+  assert.match(css, /--sidebar-bad-ink:/);
+  assert.match(css, /accent-color:\s*var\(--accent\)/);
+  assert.match(css, /::selection\s*\{[^}]*background:\s*var\(--accent-soft\)/);
+  assert.doesNotMatch(css, /\.field input:focus,\s*\.field textarea:focus,\s*\.report-lookup > input:focus\s*\{[^}]*translateY\(-1px\)/);
+  assert.doesNotMatch(css, /\.admin-progress-bar > i\s*\{[^}]*transition:\s*width/);
+  assert.doesNotMatch(css, /#17191c|#eceae6|#ffb2a8|#a9d9bc/);
   assert.match(css, /--z-tooltip:\s*250/);
   assert.match(css, /@supports \(corner-shape: squircle\)/);
   assert.match(css, /corner-shape: inherit/);
@@ -203,6 +316,7 @@ test("M1 CSS tokens, squircle exclusions, layout imports, pure-vector icon, and 
 
   const layout = fs.readFileSync(path.join(__dirname, "../app/layout.tsx"), "utf8");
   assert.match(layout, /import "\.\/globals\.css";\s*import "\.\/styles\/home\.css";\s*import "\.\/styles\/report\.css";\s*import "\.\/styles\/docs-admin\.css";/);
+  assert.match(layout, /THEME_PRE_PAINT_SNIPPET/);
   assert.match(layout, /viewportFit:\s*"cover"/);
   assert.doesNotMatch(layout, /黑榜/);
 

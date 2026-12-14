@@ -5,6 +5,67 @@ import { filterModels, modelFamilyLabel } from "@/lib/model-picker";
 import ErrorFold from "@/components/ErrorFold";
 import Icon from "@/components/Icon";
 
+const QUICK_FAMILIES = ["Claude", "GPT", "DeepSeek", "Gemini", "Kimi"] as const;
+
+export function availableQuickFamilies(options: string[]): string[] {
+  const present = new Set<string>();
+  for (const item of options) {
+    present.add(modelFamilyLabel(item));
+  }
+  return QUICK_FAMILIES.filter((family) => present.has(family));
+}
+
+export function highlightMatchParts(
+  text: string,
+  query: string,
+): Array<{ text: string; hit: boolean }> {
+  const terms = Array.from(
+    new Set(
+      query
+        .trim()
+        .toLowerCase()
+        .split(/[\s/_.-]+/)
+        .filter(Boolean),
+    ),
+  );
+  if (!terms.length || !text) return [{ text, hit: false }];
+  const lower = text.toLowerCase();
+  const spans: Array<[number, number]> = [];
+  for (const term of terms) {
+    let from = 0;
+    while (from < lower.length) {
+      const idx = lower.indexOf(term, from);
+      if (idx < 0) break;
+      spans.push([idx, idx + term.length]);
+      from = idx + term.length;
+    }
+  }
+  if (!spans.length) return [{ text, hit: false }];
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1]) {
+      if (end > last[1]) last[1] = end;
+    } else {
+      merged.push([start, end]);
+    }
+  }
+  const parts: Array<{ text: string; hit: boolean }> = [];
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    if (start > cursor) {
+      parts.push({ text: text.slice(cursor, start), hit: false });
+    }
+    parts.push({ text: text.slice(start, end), hit: true });
+    cursor = end;
+  }
+  if (cursor < text.length) {
+    parts.push({ text: text.slice(cursor), hit: false });
+  }
+  return parts;
+}
+
 export type ModelPickerLayout = {
   placement: "top" | "bottom";
   maxHeight: number;
@@ -80,14 +141,28 @@ export default function ModelPicker({
   const list = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [familyFilter, setFamilyFilter] = useState("");
   const [active, setActive] = useState(-1);
   const [layout, setLayout] = useState<ModelPickerLayout>({
     placement: "bottom",
     maxHeight: 420,
   });
+  const quickFamilies = useMemo(
+    () => availableQuickFamilies(options),
+    [options],
+  );
+  const effectiveFamily =
+    familyFilter && quickFamilies.includes(familyFilter) ? familyFilter : "";
+  const familyOptions = useMemo(
+    () =>
+      effectiveFamily
+        ? options.filter((item) => modelFamilyLabel(item) === effectiveFamily)
+        : options,
+    [options, effectiveFamily],
+  );
   const visible = useMemo(
-    () => filterModels(options, query),
-    [options, query],
+    () => filterModels(familyOptions, query),
+    [familyOptions, query],
   );
   const activeIndex = active >= 0 && active < visible.length ? active : -1;
   const current = value.trim();
@@ -108,6 +183,7 @@ export default function ModelPicker({
   function close() {
     setOpen(false);
     setQuery("");
+    setFamilyFilter("");
     setActive(-1);
   }
 
@@ -116,6 +192,7 @@ export default function ModelPicker({
     updateLayout();
     setOpen(true);
     setQuery(nextQuery);
+    setFamilyFilter("");
     setActive(
       nextQuery
         ? nextVisible.length
@@ -238,7 +315,7 @@ export default function ModelPicker({
           onChange={(event) => {
             const next = event.target.value;
             onChange(next);
-            const nextVisible = filterModels(options, next);
+            const nextVisible = filterModels(familyOptions, next);
             if (!open) updateLayout();
             setOpen(true);
             setQuery(next);
@@ -266,6 +343,7 @@ export default function ModelPicker({
                 );
               }
             } else if (event.key === "Enter") {
+              if (event.metaKey || event.ctrlKey) return;
               if (!open) return;
               event.preventDefault();
               if (activeIndex >= 0) choose(visible[activeIndex]);
@@ -345,12 +423,56 @@ export default function ModelPicker({
                   </span>
                 )}
                 <span className="model-popover-count">
-                  {query.trim()
+                  {query.trim() || effectiveFamily
                     ? `${visible.length} / ${options.length}`
                     : tr("{n} 个可测模型", { n: options.length })}
                 </span>
               </span>
             </div>
+            {quickFamilies.length >= 2 && (
+              <div
+                className="model-family-bar"
+                role="group"
+                aria-label={tr("按模型家族筛选")}
+              >
+                <button
+                  type="button"
+                  className={
+                    "model-family-pill is-pill" +
+                    (effectiveFamily === "" ? " is-active" : "")
+                  }
+                  aria-pressed={effectiveFamily === ""}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    setFamilyFilter("");
+                    setActive(0);
+                  }}
+                >
+                  {tr("全部")}
+                </button>
+                {quickFamilies.map((family) => {
+                  const isActive = effectiveFamily === family;
+                  return (
+                    <button
+                      key={family}
+                      type="button"
+                      className={
+                        "model-family-pill is-pill" +
+                        (isActive ? " is-active" : "")
+                      }
+                      aria-pressed={isActive}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        setFamilyFilter(isActive ? "" : family);
+                        setActive(0);
+                      }}
+                    >
+                      {family}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <div
               id={listId}
               ref={list}
@@ -384,7 +506,19 @@ export default function ModelPicker({
                       <span className="model-family">
                         {modelFamilyLabel(item)}
                       </span>
-                      <span className="model-option-name">{item}</span>
+                      <span className="model-option-name">
+                        {query.trim()
+                          ? highlightMatchParts(item, query).map((part, i) =>
+                              part.hit ? (
+                                <mark key={i} className="model-match">
+                                  {part.text}
+                                </mark>
+                              ) : (
+                                part.text
+                              ),
+                            )
+                          : item}
+                      </span>
                       {selected && <Icon name="check" />}
                     </button>
                   );

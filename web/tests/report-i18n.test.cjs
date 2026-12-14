@@ -639,5 +639,19 @@ test("GPT official error-i18n templates translate cleanly across all non-zh loca
       assert.doesNotMatch(refusedReason, /[\u4e00-\u9fff]/, `Leaked CJK in refused reason (${lang}): ${refusedReason}`);
       assert.doesNotMatch(refusedMark, /[\u4e00-\u9fff]/, `Leaked CJK in refused mark (${lang}): ${refusedMark}`);
     }
+    for (const uiKey of [
+      "点击跳转至对应证据卡片",
+      "按模型名筛选",
+      "按模型名或站点备注筛选…",
+      "清除筛选",
+      "没有匹配的检测记录",
+      "当前已加载列表内未找到包含该关键词的模型",
+    ]) {
+      const uiOut = tr(uiKey);
+      assert.ok(uiOut && uiOut !== uiKey, `Missing ${lang} translation for "${uiKey}"`);
+      if (lang === "en" || lang === "ko" || lang === "ru") {
+        assert.doesNotMatch(uiOut, /[\u4e00-\u9fff]/, `Leaked CJK in ${lang} for "${uiKey}": ${uiOut}`);
+      }
+    }
   }
 });

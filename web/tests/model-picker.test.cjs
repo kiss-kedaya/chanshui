@@ -139,3 +139,56 @@ test("ModelPicker SSR renders quick-clear button and status feedback cleanly", (
   assert.match(multilineErrorHtml, /error-fold error-compact/);
   assert.match(multilineErrorHtml, /拉取模型失败/);
 });
+
+test("ModelPicker availableQuickFamilies and highlightMatchParts support multi-family pills and query highlighting", () => {
+  const { availableQuickFamilies, highlightMatchParts } = appRequire("@/components/ModelPicker");
+
+  // Single family stays below the >=2 threshold
+  assert.deepEqual(
+    Array.from(availableQuickFamilies(["claude-sonnet-5-5", "claude-opus-5"])),
+    ["Claude"],
+  );
+
+  // Multiple families return in canonical display order
+  assert.deepEqual(
+    Array.from(
+      availableQuickFamilies([
+        "kimi-k2",
+        "openai/gpt-5.6-luna",
+        "deepseek-v4.1-flash",
+        "claude-sonnet-5-5",
+        "google/gemini-3.1-pro-preview",
+        "custom-local-model",
+      ]),
+    ),
+    ["Claude", "GPT", "DeepSeek", "Gemini", "Kimi"],
+  );
+
+  // Empty query leaves text unhighlighted
+  assert.deepEqual(
+    Array.from(highlightMatchParts("claude-sonnet-5-5", ""), (p) => ({ ...p })),
+    [{ text: "claude-sonnet-5-5", hit: false }],
+  );
+
+  // Multi-term query highlights matched substrings case-insensitively and preserves full text
+  const parts = Array.from(highlightMatchParts("claude-opus-5-5", "CLAUDE opus"), (p) => ({ ...p }));
+  assert.equal(parts.map((p) => p.text).join(""), "claude-opus-5-5");
+  assert.deepEqual(
+    parts.filter((p) => p.hit).map((p) => p.text),
+    ["claude", "opus"],
+  );
+
+  // Overlapping terms merge cleanly into a single highlighted run
+  const merged = Array.from(highlightMatchParts("deepseek-v4.1-flash", "deep seek"), (p) => ({ ...p }));
+  assert.equal(merged.map((p) => p.text).join(""), "deepseek-v4.1-flash");
+  assert.deepEqual(
+    merged.filter((p) => p.hit).map((p) => p.text),
+    ["deepseek"],
+  );
+
+  const pickerSrc = fs.readFileSync(path.join(__dirname, "../components/ModelPicker.tsx"), "utf8");
+  assert.match(pickerSrc, /className="model-family-bar"/);
+  assert.match(pickerSrc, /quickFamilies\.length >= 2/);
+  assert.match(pickerSrc, /<mark key=\{i\} className="model-match">/);
+  assert.match(pickerSrc, /if \(event\.metaKey \|\| event\.ctrlKey\) return;/);
+});

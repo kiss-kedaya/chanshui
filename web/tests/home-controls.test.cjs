@@ -236,6 +236,8 @@ test("DetectPage renders 3 calibrated presets, collapsible custom options, hones
   assert.match(src, /id="effort"[\s\S]*?disabled=\{busy \|\| asking\}/);
   assert.match(src, /id="question"[\s\S]*?disabled=\{busy \|\| asking\}/);
   assert.match(src, /type="button"[\s\S]*?aria-busy=\{asking\}/);
+  // Audit form supports Cmd/Ctrl + Enter quick submit
+  assert.match(src, /<form[\s\S]*?\(e\.metaKey \|\| e\.ctrlKey\) && e\.key === "Enter" && canRun/);
 });
 
 test("keyvault defaults to memory-only helper without writing browser storage", async () => {
@@ -274,6 +276,13 @@ test("home.css establishes non-trapping stacking clearance, wrapped ModelPicker 
   // Mobile first-fold rescue & desktop duplicate-counter cleanup
   assert.match(css, /@media \(min-width: 761px\)\s*\{[\s\S]*?\.hero-stats\s*\{\s*display:\s*none;/);
   assert.match(css, /@media \(max-width: 760px\)\s*\{[\s\S]*?\.opening\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-direction:\s*column;[\s\S]*?\.opening > \.connection-card\s*\{[\s\S]*?order:\s*-1;/);
+  // No undefined surface/radius vars, full multi-line preset desc without ellipsis clipping, and soft disabled CTA surface
+  assert.doesNotMatch(css, /var\(--surface\)|var\(--surface-2\)|var\(--r-ctl\)/);
+  assert.match(css, /\.preset-desc\s*\{[^}]*white-space:\s*normal;/);
+  assert.doesNotMatch(css, /\.preset-desc\s*\{[^}]*(?:-webkit-line-clamp|text-overflow:\s*ellipsis|white-space:\s*nowrap)/);
+  assert.match(css, /\.form-bottom \.detect-button:disabled\s*\{[^}]*background:\s*var\(--surface-active\)/);
+  assert.match(css, /\.seo-overview\s*\{[^}]*background:\s*var\(--card\)/);
+  assert.match(css, /\.seo-pillar\s*\{[^}]*border-radius:\s*var\(--r-ctrl\);[^}]*background:\s*var\(--surface-inset\)/);
 });
 
 test("M2 i18n keys resolve across all 6 locales with zero duplicates", () => {

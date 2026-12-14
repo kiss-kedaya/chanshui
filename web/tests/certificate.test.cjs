@@ -983,3 +983,98 @@ test("renderCertificateCanvas draws both light and dark themes cleanly at 2x HiD
     assert.ok(drawnTexts.some((t) => t.includes("模型能力实测")));
   }
 });
+
+test("certificate palette enforces WCAG AA contrast and syncs all 8 heraldic accents", () => {
+  function parseHex(hex) {
+    const clean = hex.replace(/^#/, "");
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  function blendRgba(rgba, bgHex) {
+    const m = rgba.match(/^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([0-9.]+)\s*\)$/);
+    assert.ok(m, `Expected rgba string, got ${rgba}`);
+    const [br, bg, bb] = parseHex(bgHex);
+    const a = Number(m[4]);
+    return [
+      Math.round(Number(m[1]) * a + br * (1 - a)),
+      Math.round(Number(m[2]) * a + bg * (1 - a)),
+      Math.round(Number(m[3]) * a + bb * (1 - a)),
+    ];
+  }
+  function relLum([r, g, b]) {
+    const lin = [r, g, b].map((c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  }
+  function contrast(fgRgb, bgRgb) {
+    const l1 = relLum(fgRgb);
+    const l2 = relLum(bgRgb);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  // Default normalization falls back cleanly to brass
+  assert.equal(cert.normalizeCertificateAccent(undefined), "brass");
+  assert.equal(cert.normalizeCertificateAccent("unknown-accent"), "brass");
+  assert.equal(cert.normalizeCertificateAccent(" COBALT "), "cobalt");
+
+  const expectedAccents = {
+    mono: { light: "#3F4450", dark: "#C8CDD8" },
+    cobalt: { light: "#1C54B8", dark: "#76ABFF" },
+    mint: { light: "#0E6E64", dark: "#5ECBB9" },
+    orange: { light: "#A63D16", dark: "#EF9464" },
+    brass: { light: "#7C530E", dark: "#DEB862" },
+    fjord: { light: "#0F6482", dark: "#66C2E0" },
+    rosewood: { light: "#9E2954", dark: "#EB88AB" },
+    indigo: { light: "#384699", dark: "#91A2F0" },
+  };
+
+  // Base Light AA contrast fixes
+  const lightDefault = cert.resolveCertificatePalette("light");
+  assert.equal(lightDefault.accent, "#7C530E");
+  assert.equal(lightDefault.inkSub, "#414855");
+  assert.equal(lightDefault.inkMuted, "#596170");
+  assert.equal(lightDefault.status.warn.fg, "#945005");
+  assert.equal(lightDefault.status.skip.fg, "#555C69");
+  assert.ok(contrast(parseHex(lightDefault.inkMuted), parseHex(lightDefault.paper)) >= 4.5);
+  assert.ok(contrast(parseHex(lightDefault.inkMuted), parseHex(lightDefault.card)) >= 4.5);
+  assert.ok(contrast(parseHex(lightDefault.inkSub), parseHex(lightDefault.paper)) >= 4.5);
+  assert.ok(contrast(parseHex(lightDefault.status.warn.fg), parseHex(lightDefault.status.warn.bg)) >= 4.5);
+  assert.ok(contrast(parseHex(lightDefault.status.skip.fg), parseHex(lightDefault.status.skip.bg)) >= 4.5);
+
+  // Base Dark inkMuted fix
+  const darkDefault = cert.resolveCertificatePalette("dark");
+  assert.equal(darkDefault.accent, "#DEB862");
+  assert.equal(darkDefault.inkMuted, "#8D98AA");
+  assert.ok(contrast(parseHex(darkDefault.inkMuted), parseHex(darkDefault.paper)) >= 4.5);
+  assert.ok(contrast(parseHex(darkDefault.inkMuted), parseHex(darkDefault.card)) >= 4.5);
+
+  // All 8 accents across light & dark meet >= 4.5:1 AA on paper, card, and soft pill
+  for (const [id, hexes] of Object.entries(expectedAccents)) {
+    const lp = cert.resolveCertificatePalette("light", id);
+    const dp = cert.resolveCertificatePalette("dark", id);
+    assert.equal(lp.accent, hexes.light, `light ${id} accent mismatch`);
+    assert.equal(dp.accent, hexes.dark, `dark ${id} accent mismatch`);
+
+    assert.ok(
+      contrast(parseHex(lp.accent), parseHex(lp.paper)) >= 4.5,
+      `light ${id} accent on paper failed AA`,
+    );
+    assert.ok(
+      contrast(parseHex(lp.accent), blendRgba(lp.accentSoft, lp.paper)) >= 4.5,
+      `light ${id} accent on accentSoft failed AA`,
+    );
+    assert.ok(
+      contrast(parseHex(dp.accent), parseHex(dp.card)) >= 4.5,
+      `dark ${id} accent on card failed AA`,
+    );
+    assert.ok(
+      contrast(parseHex(dp.accent), blendRgba(dp.accentSoft, dp.paper)) >= 4.5,
+      `dark ${id} accent on accentSoft failed AA`,
+    );
+  }
+});

@@ -490,6 +490,12 @@ export default function DetectPage() {
             e.preventDefault();
             if (canRun) void run();
           }}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canRun) {
+              e.preventDefault();
+              void run();
+            }
+          }}
         >
           <div className="connection-grid">
             <div className="field">
@@ -1087,7 +1093,7 @@ export default function DetectPage() {
             placeholder={tr("输入问题，Ctrl + Enter 发送")}
             onKeyDown={(e) => {
               if (
-                e.ctrlKey &&
+                (e.metaKey || e.ctrlKey) &&
                 e.key === "Enter" &&
                 !asking &&
                 canRun &&

@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.117",
+    title: "掺水？ v0.1.117",
+    published_at: "2026-12-14T14:10:00Z",
+    date: "2026-12-14",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.117",
+    items: [
+      "全新 8 主题 × 明暗（16 套）编辑仪器色板与可视化色卡面板：拓展玄墨灰/钴蓝仪/青瓷绿/赤陶橙/宣纸金/冰川青/绯檀红/黛青靛，全线通过 WCAG AA 校验；ThemeMenu 升级日/夜/自动三段开关 + 2×4 悬停预览色卡，证书导出同步 8 主题纹章箔色",
+      "全站 UI/UX 与交互打磨：修复 SiteOverview/FAQ 未定义变量直角破相与证书弹窗 z-index 倒挂，解除三档方案说明截断并增 ModelPicker 家族快筛/快捷键提交，收敛报告首屏直出 ScoreHero 与点击钻取、历史列表语义色分胶囊+即时筛选，补齐 Docs 复制反馈、Admin GPU 进度条与触屏 hover/按压手感",
+    ],
+  },
+  {
     tag: "v0.1.116",
     title: "掺水？ v0.1.116",
     published_at: "2026-12-14T12:15:00Z",
@@ -262,6 +273,10 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.117": [
+    "Redesigned & expanded 8 Light/Dark editorial instrument themes (16 WCAG AA palettes: Obsidian, Cobalt Lab, Celadon, Burnt Copper, Archival Brass, Nordic Fjord, Rosewood, Prussian Ink) with upgraded Light/Dark/System ThemeMenu 2x4 hover-preview swatches & 8-theme certificate foil accents",
+    "Full-site UI/UX & interaction overhaul: fixed broken SiteOverview/FAQ CSS vars and modal z-index stacking, untruncated preset descriptions, added ModelPicker family pills & Cmd/Ctrl+Enter submit, compacted report header with clickable ScoreHero drilldown & History semantic score pills/live filter, plus Docs copy check icons, Admin GPU scaleX progress & tactile hover/press guards",
+  ],
   "v0.1.116": [
     "Fixed DeepSeek numeric fingerprint forcing reasoning_effort=\"none\" which triggered 5,400-number runaway loops and dropped attribution confidence to ~50%: aligns probes with upstream lm-detector & local baselines, cutting audit latency from 315s to 20-45s and restoring 90%+ confidence on 1214 & 1017",
   ],

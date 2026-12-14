@@ -53,7 +53,12 @@
   color: var(--ink-soft);
   font-size: 12px;
   text-decoration: none;
-  transition: border-color var(--t-fast) ease, background var(--t-fast) ease, color var(--t-fast) ease;
+  transition:
+    border-color var(--t-fast) ease,
+    background var(--t-fast) ease,
+    color var(--t-fast) ease,
+    box-shadow var(--t-fast) ease,
+    transform var(--t-fast) var(--ease-out);
 }
 
 .api-doc .api-meta-chip > i {
@@ -76,9 +81,12 @@
 }
 
 .api-doc .api-meta-chip > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
-  color: var(--accent);
-  font-weight: 550;
+  color: color-mix(in srgb, var(--accent) 76%, var(--ink));
+  font-weight: 560;
   white-space: nowrap;
 }
 
@@ -87,10 +95,16 @@
   cursor: pointer;
 }
 
-.api-doc button.api-meta-chip:hover,
-.api-doc a.api-meta-chip:hover {
-  border-color: var(--accent);
-  background: var(--accent-light);
+.api-doc button.api-meta-chip:active:not(:disabled),
+.api-doc a.api-meta-chip:active {
+  transform: scale(0.97);
+  transition-duration: var(--t-press, 90ms);
+}
+
+.api-doc button.api-meta-chip:focus-visible,
+.api-doc a.api-meta-chip:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
+  outline-offset: 2px;
 }
 
 .api-doc button.api-meta-chip[data-copied="1"] {
@@ -100,6 +114,28 @@
 
 .api-doc button.api-meta-chip[data-copied="1"] > span {
   color: var(--ok);
+}
+
+.api-doc .api-copy-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.api-doc [data-copied="1"] .api-copy-icon {
+  animation: api-copy-pop 200ms var(--ease-out);
+}
+
+@keyframes api-copy-pop {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.76);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .api-doc .api-flow-steps {
@@ -163,6 +199,16 @@
   padding: 7px 14px;
 }
 
+.api-doc .agent-onboard:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--t-press, 90ms);
+}
+
+.api-doc .agent-onboard:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
+  outline-offset: 2px;
+}
+
 .api-doc .agent-onboard-tip {
   top: calc(100% + 8px);
   bottom: auto;
@@ -175,15 +221,22 @@
   transform: translateX(-50%) translateY(-4px);
 }
 
-.api-doc .agent-onboard:hover .agent-onboard-tip,
 .api-doc .agent-onboard:focus-visible .agent-onboard-tip {
   transform: translateX(-50%) translateY(0);
 }
 
 @media (hover: none) {
+  .api-doc .agent-onboard:hover {
+    transform: none;
+    box-shadow: var(--shadow-sm);
+  }
   .api-doc .agent-onboard:hover .agent-onboard-tip {
     opacity: 0;
     transform: translateX(-50%) translateY(-4px);
+  }
+  .api-doc .api-tree button:hover,
+  .api-doc .api-status-tabs button:hover {
+    transform: none;
   }
 }
 
@@ -230,11 +283,16 @@
 
 .api-doc .api-tree button {
   color: var(--ink);
+  transition:
+    background var(--t-fast) ease,
+    color var(--t-fast) ease,
+    transform var(--t-fast) var(--ease-out),
+    box-shadow var(--t-fast) ease;
 }
 
-.api-doc .api-tree button:hover {
-  background: var(--surface-hover);
-  color: var(--ink);
+.api-doc .api-tree button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--t-press, 90ms);
 }
 
 .api-doc .api-tree button[aria-current="page"],
@@ -247,8 +305,8 @@
 }
 
 .api-doc .api-tree button:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
+  outline-offset: 2px;
 }
 
 .api-doc .api-tree .verb {
@@ -300,6 +358,10 @@
 
 .api-doc .api-url button,
 .api-doc .api-block-head button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   flex-shrink: 0;
   white-space: nowrap;
   min-height: 30px;
@@ -310,25 +372,32 @@
   color: var(--ink-soft);
   font-size: 12px;
   font-weight: 500;
+  transition:
+    border-color var(--t-fast) ease,
+    background var(--t-fast) ease,
+    color var(--t-fast) ease,
+    transform var(--t-fast) var(--ease-out);
 }
 
-.api-doc .api-url button:hover,
-.api-doc .api-block-head button:hover {
-  border-color: var(--accent);
-  background: var(--accent-light);
-  color: var(--accent);
+.api-doc .api-url button:active:not(:disabled),
+.api-doc .api-block-head button:active:not(:disabled),
+.api-doc .api-code-copy:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--t-press, 90ms);
 }
 
 .api-doc .api-url button[data-copied="1"],
-.api-doc .api-block-head button[data-copied="1"] {
+.api-doc .api-block-head button[data-copied="1"],
+.api-doc .api-code-copy[data-copied="1"] {
   border-color: var(--ok-border);
   background: var(--ok-bg);
   color: var(--ok);
 }
 
 .api-doc .api-url button:focus-visible,
-.api-doc .api-block-head button:focus-visible {
-  outline: 2px solid var(--focus-ring);
+.api-doc .api-block-head button:focus-visible,
+.api-doc .api-code-copy:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
   outline-offset: 2px;
 }
 
@@ -433,7 +502,7 @@
 .api-doc .api-lang-tabs button {
   min-height: 26px;
   padding: 3px 9px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: calc(var(--r-sm) - 2px);
   background: transparent;
   color: var(--muted);
@@ -441,20 +510,168 @@
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color var(--t-fast) ease,
+    background var(--t-fast) ease,
+    border-color var(--t-fast) ease,
+    transform var(--t-fast) var(--ease-out);
 }
 
-.api-doc .api-lang-tabs button:hover {
-  color: var(--ink);
-  background: var(--surface-hover);
-  border-color: transparent;
+.api-doc .api-lang-tabs button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--t-press, 90ms);
+}
+
+.api-doc .api-lang-tabs button:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
+  outline-offset: 2px;
 }
 
 .api-doc .api-lang-tabs button[aria-selected="true"] {
   background: var(--card);
   color: var(--ink);
   font-weight: 600;
-  border: 1px solid var(--border-subtle);
+  border-color: var(--border-subtle);
   box-shadow: var(--shadow-sm);
+}
+
+.api-doc .api-code-frame {
+  border: 1px solid var(--sidebar-border);
+  border-radius: var(--r-ctrl);
+  background: var(--sidebar);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+
+.api-doc .api-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 42px;
+  padding: 6px 10px 6px 12px;
+  background: color-mix(in srgb, var(--sidebar-hover) 72%, var(--sidebar));
+  border-bottom: 1px solid var(--sidebar-border);
+  color: var(--sidebar-ink);
+}
+
+.api-doc .api-code-bar .api-lang-tabs {
+  background: color-mix(in srgb, var(--sidebar) 76%, transparent);
+  border-color: var(--sidebar-border);
+}
+
+.api-doc .api-code-bar .api-lang-tabs button {
+  color: var(--sidebar-muted);
+}
+
+.api-doc .api-code-bar .api-lang-tabs button[aria-selected="true"] {
+  background: var(--sidebar-active-bg);
+  color: var(--sidebar-active-ink);
+  border-color: var(--sidebar-active-border);
+  box-shadow: none;
+}
+
+.api-doc .api-code-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--sidebar-ink);
+}
+
+.api-doc .api-code-lang > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--sidebar-punct);
+}
+
+.api-doc .api-code-lang > i.is-ok {
+  background: var(--ok);
+}
+
+.api-doc .api-code-lang > i.is-bad {
+  background: var(--bad);
+}
+
+.api-doc .api-code-sep {
+  color: var(--sidebar-muted);
+}
+
+.api-doc .api-code-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  min-height: 28px;
+  padding: 4px 10px;
+  margin-left: auto;
+  border: 1px solid var(--sidebar-border);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--sidebar-hover) 58%, var(--sidebar));
+  color: var(--sidebar-ink);
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    border-color var(--t-fast) ease,
+    background var(--t-fast) ease,
+    color var(--t-fast) ease,
+    transform var(--t-fast) var(--ease-out);
+}
+
+html[data-mode="dark"] .api-doc .api-code-frame {
+  border-color: var(--line);
+  background: var(--surface-inset);
+}
+
+html[data-mode="dark"] .api-doc .api-code-bar {
+  background: var(--surface-subtle);
+  border-bottom-color: var(--line);
+  color: var(--ink-soft);
+}
+
+html[data-mode="dark"] .api-doc .api-code-bar .api-lang-tabs {
+  background: var(--surface-inset);
+  border-color: var(--border-subtle);
+}
+
+html[data-mode="dark"] .api-doc .api-code-bar .api-lang-tabs button {
+  color: var(--muted);
+}
+
+html[data-mode="dark"] .api-doc .api-code-bar .api-lang-tabs button[aria-selected="true"] {
+  background: var(--card);
+  color: var(--ink);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+html[data-mode="dark"] .api-doc .api-code-lang {
+  color: var(--ink-soft);
+}
+
+html[data-mode="dark"] .api-doc .api-code-sep {
+  color: var(--muted);
+}
+
+html[data-mode="dark"] .api-doc .api-code-copy {
+  border-color: var(--border-subtle);
+  background: var(--card);
+  color: var(--ink-soft);
+}
+
+html[data-mode="dark"] .api-doc .api-code-copy[data-copied="1"] {
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+  color: var(--ok);
 }
 
 .api-doc .api-preset-bar {
@@ -481,12 +698,21 @@
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color var(--t-fast) ease, background var(--t-fast) ease, color var(--t-fast) ease;
+  transition:
+    border-color var(--t-fast) ease,
+    background var(--t-fast) ease,
+    color var(--t-fast) ease,
+    transform var(--t-fast) var(--ease-out);
 }
 
-.api-doc .api-preset-bar button:hover {
-  border-color: var(--accent);
-  color: var(--ink);
+.api-doc .api-preset-bar button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--t-press, 90ms);
+}
+
+.api-doc .api-preset-bar button:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
+  outline-offset: 2px;
 }
 
 .api-doc .api-preset-bar button[aria-pressed="true"] {
@@ -494,6 +720,25 @@
   background: var(--accent-light);
   color: color-mix(in srgb, var(--accent) 72%, var(--ink));
   font-weight: 600;
+}
+
+.api-doc .api-table-wrap {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink) 22%, transparent) transparent;
+}
+
+.api-doc .api-table-wrap::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+
+.api-doc .api-table-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.api-doc .api-table-wrap::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+  border-radius: var(--r-chip);
 }
 
 .api-doc .api-table {
@@ -525,6 +770,17 @@
   padding: 6px 12px;
   background: var(--surface-inset);
   color: var(--ink-soft);
+  transition:
+    border-color var(--t-fast) ease,
+    background var(--t-fast) ease,
+    color var(--t-fast) ease,
+    box-shadow var(--t-fast) ease,
+    transform var(--t-fast) var(--ease-out);
+}
+
+.api-doc .api-status-tabs button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--t-press, 90ms);
 }
 
 .api-doc .api-status-tabs button[aria-selected="true"] {
@@ -536,7 +792,16 @@
 }
 
 .api-doc .api-status-tabs button:focus-visible {
-  outline: 2px solid var(--focus-ring);
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
+  outline-offset: 2px;
+}
+
+.api-doc .api-spec-link a {
+  border-radius: 4px;
+}
+
+.api-doc .api-spec-link a:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
   outline-offset: 2px;
 }
 
@@ -546,12 +811,45 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-ctrl);
   max-height: 460px;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--sidebar-ink) 28%, transparent) transparent;
+}
+
+.api-doc .api-code-frame > pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.api-doc .api-detail pre::-webkit-scrollbar {
+  height: 7px;
+  width: 7px;
+}
+
+.api-doc .api-detail pre::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.api-doc .api-detail pre::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--sidebar-ink) 26%, transparent);
+  border-radius: var(--r-chip);
 }
 
 html[data-mode="dark"] .api-doc .api-detail pre {
   background: var(--surface-inset);
   color: var(--ink);
   border-color: var(--line);
+  scrollbar-color: color-mix(in srgb, var(--ink) 24%, transparent) transparent;
+}
+
+html[data-mode="dark"] .api-doc .api-detail pre::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink) 22%, transparent);
 }
 
 @media (max-width: 760px) {
@@ -582,7 +880,7 @@ html[data-mode="dark"] .api-doc .api-detail pre {
     flex-wrap: wrap;
     align-items: baseline;
     gap: 6px 10px;
-    padding: 12px 14px;
+    padding: 13px 14px;
     border-bottom: 1px solid var(--line);
   }
   .api-doc .api-table tr:last-child {
@@ -602,7 +900,9 @@ html[data-mode="dark"] .api-doc .api-detail pre {
   }
   .api-doc .api-table td:last-child {
     flex: 1 0 100%;
+    margin-top: 2px;
     color: var(--ink-soft);
+    font-size: 12.5px;
     line-height: 1.6;
   }
 }
@@ -611,6 +911,41 @@ html[data-mode="dark"] .api-doc .api-detail pre {
   .api-doc .agent-onboard {
     font-size: 13.5px;
     padding: 6px 12px;
+  }
+  .api-doc .api-meta-chip {
+    padding: 5px 10px;
+    gap: 6px;
+  }
+  .api-doc .api-flow-steps > li {
+    padding: 11px 13px;
+    gap: 10px;
+  }
+  .api-doc .api-detail {
+    padding: 16px 14px;
+  }
+  .api-doc .api-url {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .api-doc .api-code-bar {
+    padding: 7px 9px;
+    gap: 6px 8px;
+  }
+  .api-doc .api-code-bar .api-lang-tabs {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .api-doc .api-detail pre {
+    padding: 12px 13px;
+    font-size: 12px;
+  }
+  .api-doc .api-table tr {
+    padding: 12px;
+    gap: 5px 8px;
+  }
+  .api-doc .api-sections.api-sections-grid > li {
+    padding: 10px 12px;
   }
 }
 
@@ -716,17 +1051,17 @@ html[data-mode="dark"] .api-doc .api-detail pre {
     background var(--t-fast) ease,
     border-color var(--t-fast) ease,
     box-shadow var(--t-fast) ease,
-    transform var(--t-base) var(--ease-out);
-}
-
-.admin-shell .admin-button.ghost:hover:not(:disabled) {
-  background: var(--surface-hover);
-  border-color: var(--line-strong);
+    transform var(--t-fast) var(--ease-out);
 }
 
 .admin-shell .admin-button:active:not(:disabled) {
-  transform: translateY(1px) scale(var(--press));
-  transition-duration: var(--t-press);
+  transform: scale(0.97);
+  transition-duration: var(--t-press, 90ms);
+}
+
+.admin-shell .admin-button:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
+  outline-offset: 2px;
 }
 
 .admin-shell .admin-button.danger {
@@ -735,18 +1070,26 @@ html[data-mode="dark"] .api-doc .api-detail pre {
   color: var(--bad);
 }
 
-.admin-shell .admin-button.danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--bad) 16%, var(--bad-bg));
-  border-color: var(--bad);
-}
-
 .admin-shell .admin-tabs {
   max-width: 100%;
   flex-wrap: wrap;
 }
 
+.admin-shell .admin-tabs [role="tab"] {
+  transition:
+    background var(--t-fast) ease,
+    color var(--t-fast) ease,
+    box-shadow var(--t-fast) ease,
+    transform var(--t-fast) var(--ease-out);
+}
+
+.admin-shell .admin-tabs [role="tab"]:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--t-press, 90ms);
+}
+
 .admin-shell .admin-tabs [role="tab"]:focus-visible {
-  outline: 2px solid var(--focus-ring);
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
   outline-offset: 2px;
 }
 
@@ -755,6 +1098,40 @@ html[data-mode="dark"] .api-doc .api-detail pre {
   color: color-mix(in srgb, var(--accent) 66%, var(--ink));
   font-weight: 600;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.admin-shell .admin-capture-form .custom-select > button:focus-visible,
+.admin-shell .admin-model-actions .model-action:focus-visible,
+.admin-shell .input-action > button:focus-visible,
+.admin-shell .model-option:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
+  outline-offset: 2px;
+}
+
+.admin-shell .admin-capture-form .custom-select > button {
+  transition:
+    border-color var(--t-fast) ease,
+    background var(--t-fast) ease,
+    transform var(--t-fast) var(--ease-out);
+}
+
+.admin-shell .admin-capture-form .custom-select > button:active:not(:disabled) {
+  transform: scale(0.985);
+  transition-duration: var(--t-press, 90ms);
+}
+
+.admin-shell .admin-model-actions .model-action,
+.admin-shell .input-action > button {
+  transition:
+    color var(--t-fast) ease,
+    background var(--t-fast) ease,
+    transform var(--t-fast) var(--ease-out);
+}
+
+.admin-shell .admin-model-actions .model-action:active:not(:disabled),
+.admin-shell .input-action > button:active:not(:disabled) {
+  transform: scale(0.95);
+  transition-duration: var(--t-press, 90ms);
 }
 
 .admin-shell .admin-card:has(.custom-select > button[aria-expanded="true"], .admin-model-combobox[data-open="true"]) {
@@ -802,6 +1179,11 @@ html[data-mode="dark"] .api-doc .api-detail pre {
 
 .admin-shell .admin-model-combobox > input:focus {
   transform: none;
+}
+
+.admin-shell .admin-model-combobox > input:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
+  outline-offset: 2px;
 }
 
 .admin-shell .admin-model-combobox[data-open="true"] > input {
@@ -898,6 +1280,19 @@ html[data-mode="dark"] .api-doc .api-detail pre {
 .admin-shell .admin-progress-bar {
   height: 7px;
   margin: 2px 0;
+  overflow: hidden;
+  border-radius: var(--r-chip);
+  background: var(--surface-inset);
+}
+
+.admin-shell .admin-progress-bar > i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  transform-origin: left center;
+  will-change: transform;
+  transition: transform 240ms var(--ease-out), background var(--t-fast) ease;
 }
 
 .admin-shell .admin-progress.running .admin-progress-ring-arc,
@@ -1046,6 +1441,7 @@ html[data-mode="dark"] .api-doc .api-detail pre {
 .admin-shell .admin-ref-list article {
   flex-wrap: wrap;
   gap: 10px 12px;
+  transition: border-color var(--t-fast) ease;
 }
 
 .admin-shell .admin-ref-list article > div:first-child {
@@ -1104,6 +1500,35 @@ html[data-mode="dark"] .api-doc .api-detail pre {
   }
 }
 
+@media (max-width: 480px) {
+  .admin-shell .admin-tabs {
+    width: 100%;
+  }
+  .admin-shell .admin-tabs [role="tab"] {
+    flex: 1 1 0;
+    justify-content: center;
+  }
+  .admin-shell .admin-card {
+    padding: 16px 14px;
+  }
+  .admin-shell .admin-progress {
+    padding: 13px 12px;
+    gap: 9px;
+  }
+  .admin-shell .admin-progress-head {
+    flex-wrap: wrap;
+    gap: 8px 10px;
+  }
+  .admin-shell .admin-capture-groups li {
+    padding: 8px 10px;
+    gap: 6px 8px;
+  }
+  .admin-shell .admin-ref-list article {
+    padding: 11px 12px;
+    gap: 9px 10px;
+  }
+}
+
 @media (max-width: 420px) {
   .admin-shell .admin-model-field-row {
     flex-wrap: wrap;
@@ -1120,20 +1545,182 @@ html[data-mode="dark"] .api-doc .api-detail pre {
 }
 
 /* ==========================================================================
-   Section 3: Reduced Motion & Continuous-Curvature Squircle Registration
+   Section 3: Dark-Mode Specular Hairlines & Pointer-Only Hover Guard
+   ========================================================================== */
+
+html[data-mode="dark"] .api-doc .api-flow-steps > li,
+html[data-mode="dark"] .api-doc .api-tree,
+html[data-mode="dark"] .api-doc .api-code-frame,
+html[data-mode="dark"] .admin-shell .admin-progress,
+html[data-mode="dark"] .admin-shell .admin-tabs {
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ink) 8%, transparent),
+    var(--shadow-sm);
+}
+
+html[data-mode="dark"] .api-doc .api-detail,
+html[data-mode="dark"] .admin-shell .admin-card {
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ink) 9%, transparent),
+    var(--shadow-card);
+}
+
+html[data-mode="dark"] .api-doc .api-sections.api-sections-grid > li,
+html[data-mode="dark"] .admin-shell .admin-ref-list article,
+html[data-mode="dark"] .admin-shell .admin-capture-groups li {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .api-doc button.api-meta-chip:hover:not([data-copied="1"]),
+  .api-doc a.api-meta-chip:hover {
+    border-color: var(--accent);
+    background: var(--accent-light);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .api-doc .agent-onboard:hover:not(:active) {
+    border-color: var(--line-strong);
+    background: var(--surface-hover);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-card);
+  }
+
+  .api-doc .agent-onboard:hover .agent-onboard-tip {
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .api-doc .api-tree button:hover:not([aria-current="page"]):not(:active) {
+    background: var(--surface-hover);
+    color: var(--ink);
+    transform: translateX(2px);
+  }
+
+  .api-doc .api-url button:hover:not([data-copied="1"]),
+  .api-doc .api-block-head button:hover:not([data-copied="1"]) {
+    border-color: var(--accent);
+    background: var(--accent-light);
+    color: color-mix(in srgb, var(--accent) 66%, var(--ink));
+  }
+
+  .api-doc .api-code-copy:hover:not([data-copied="1"]) {
+    border-color: var(--sidebar-active-border);
+    background: var(--sidebar-hover);
+    color: var(--sidebar-active-ink);
+  }
+
+  html[data-mode="dark"] .api-doc .api-code-copy:hover:not([data-copied="1"]) {
+    border-color: var(--accent);
+    background: var(--accent-light);
+    color: color-mix(in srgb, var(--accent) 66%, var(--ink));
+  }
+
+  .api-doc .api-lang-tabs button:hover:not([aria-selected="true"]) {
+    color: var(--ink);
+    background: var(--surface-hover);
+    border-color: transparent;
+  }
+
+  .api-doc .api-code-bar .api-lang-tabs button:hover:not([aria-selected="true"]) {
+    color: var(--sidebar-ink);
+    background: var(--sidebar-hover);
+  }
+
+  html[data-mode="dark"] .api-doc .api-code-bar .api-lang-tabs button:hover:not([aria-selected="true"]) {
+    color: var(--ink);
+    background: var(--surface-hover);
+  }
+
+  .api-doc .api-preset-bar button:hover:not([aria-pressed="true"]) {
+    border-color: var(--accent);
+    color: var(--ink);
+  }
+
+  .api-doc .api-status-tabs button:hover:not([aria-selected="true"]):not(:active) {
+    border-color: var(--line-strong);
+    background: var(--surface-hover);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .api-doc .api-spec-link a:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .admin-shell .admin-button.primary:hover:not(:disabled):not(:active) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-card);
+  }
+
+  .admin-shell .admin-button.ghost:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: var(--line-strong);
+  }
+
+  .admin-shell .admin-button.danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--bad) 16%, var(--bad-bg));
+    border-color: var(--bad);
+  }
+
+  .admin-shell .admin-tabs [role="tab"]:hover:not([aria-selected="true"]) {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+
+  .admin-shell .admin-capture-form .custom-select > button:hover:not(:disabled) {
+    border-color: var(--line-strong);
+  }
+
+  .admin-shell .admin-ref-list article:hover {
+    border-color: var(--line-strong);
+  }
+}
+
+/* ==========================================================================
+   Section 4: Reduced Motion & Continuous-Curvature Squircle Registration
    ========================================================================== */
 
 @media (prefers-reduced-motion: reduce) {
   .api-doc .api-doc-count-skeleton::after {
     display: none;
   }
-  .admin-shell .admin-progress-ring-arc {
+  .api-doc [data-copied="1"] .api-copy-icon {
+    animation: none;
+  }
+  .admin-shell .admin-progress-ring-arc,
+  .admin-shell .admin-progress-bar > i {
     transition: none;
+  }
+  .api-doc button.api-meta-chip:active:not(:disabled),
+  .api-doc a.api-meta-chip:active,
+  .api-doc .agent-onboard:active:not(:disabled),
+  .api-doc .api-tree button:active:not(:disabled),
+  .api-doc .api-url button:active:not(:disabled),
+  .api-doc .api-block-head button:active:not(:disabled),
+  .api-doc .api-code-copy:active:not(:disabled),
+  .api-doc .api-lang-tabs button:active:not(:disabled),
+  .api-doc .api-preset-bar button:active:not(:disabled),
+  .api-doc .api-status-tabs button:active:not(:disabled),
+  .admin-shell .admin-button:active:not(:disabled),
+  .admin-shell .admin-tabs [role="tab"]:active:not(:disabled),
+  .admin-shell .admin-capture-form .custom-select > button:active:not(:disabled),
+  .admin-shell .admin-model-actions .model-action:active:not(:disabled),
+  .admin-shell .input-action > button:active:not(:disabled) {
+    transform: none;
   }
 }
 
 @supports (corner-shape: squircle) {
   .api-doc .api-detail,
+  .api-doc .api-flow-steps > li,
+  .api-doc .api-meta-chip,
+  .api-doc .api-code-frame,
+  .api-doc .api-code-copy,
+  .api-doc .api-lang-tabs,
+  .api-doc .api-sections.api-sections-grid > li,
   .api-doc .api-url button,
   .api-doc .api-block-head button,
   .api-doc .api-table code,

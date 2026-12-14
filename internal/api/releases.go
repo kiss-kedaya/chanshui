@@ -63,6 +63,14 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.117", Title: "掺水？ v0.1.117", PublishedAt: "2026-12-14T14:10:00Z", Date: "2026-12-14",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.117",
+		Items: []string{
+			"全新 8 主题 × 明暗（16 套）编辑仪器色板与可视化色卡面板：拓展玄墨灰/钴蓝仪/青瓷绿/赤陶橙/宣纸金/冰川青/绯檀红/黛青靛，全线通过 WCAG AA 校验；ThemeMenu 升级日/夜/自动三段开关 + 2×4 悬停预览色卡，证书导出同步 8 主题纹章箔色",
+			"全站 UI/UX 与交互打磨：修复 SiteOverview/FAQ 未定义变量直角破相与证书弹窗 z-index 倒挂，解除三档方案说明截断并增 ModelPicker 家族快筛/快捷键提交，收敛报告首屏直出 ScoreHero 与点击钻取、历史列表语义色分胶囊+即时筛选，补齐 Docs 复制反馈、Admin GPU 进度条与触屏 hover/按压手感",
+		},
+	},
+	{
 		Tag: "v0.1.116", Title: "掺水？ v0.1.116", PublishedAt: "2026-12-14T12:15:00Z", Date: "2026-12-14",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.116",
 		Items: []string{

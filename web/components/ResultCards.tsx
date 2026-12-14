@@ -525,6 +525,7 @@ export default function ResultCards({
   cert,
   siteAlias,
   onOpenCertModal,
+  compactQuickActions = false,
 }: {
   verdict: DetectVerdict;
   model?: string;
@@ -537,6 +538,7 @@ export default function ResultCards({
   cert?: CertMeta | null;
   siteAlias?: string;
   onOpenCertModal?: () => void;
+  compactQuickActions?: boolean;
 }) {
   const { t: tr, lang, locale } = useI18n();
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -682,6 +684,7 @@ export default function ResultCards({
         cert={cert}
         siteAlias={siteAlias}
         onOpenCertModal={onOpenCertModal}
+        compactQuickActions={compactQuickActions}
       />
       {!loading && (showIdentityGroup || showAbilityGroup) && (
         <div className="results-disclosure-bar">
@@ -697,7 +700,7 @@ export default function ResultCards({
         </div>
       )}
       {anticheat?.detected && (anticheat.signals?.length ?? 0) > 0 && (
-        <section className="result-card anticheat-card" aria-labelledby="anticheat-title">
+        <section id="card-anticheat" className="result-card anticheat-card" aria-labelledby="anticheat-title">
           <div className="rc-head">
             <div className="rc-title">
               <h3 id="anticheat-title">{tr("反作弊实锤证据")}</h3>
@@ -721,7 +724,7 @@ export default function ResultCards({
       {showIdentityGroup && (
       <Group id="group-identity" title="身份与渠道">
       {showFingerprint && (
-      <section className={"result-card" + (diluted ? " fingerprint-bad" : "")}>
+      <section id="card-fingerprint" className={"result-card" + (diluted ? " fingerprint-bad" : "")}>
         <div className="rc-head">
           <CardTitle title="模型指纹归因" label="指纹归因说明" text={trNote(f?.note, tr)} />
           <span className="rc-score">
@@ -846,7 +849,7 @@ export default function ResultCards({
       </section>
       )}
       {showInjection && (
-      <section className="result-card">
+      <section id="card-injection" className="result-card">
         <div className="rc-head">
           <CardTitle
             title="注入大小"
@@ -1030,7 +1033,7 @@ export default function ResultCards({
       </section>
       )}
       {showIntegrity && integrity && (
-        <section className="result-card integrity-card">
+        <section id="card-integrity" className="result-card integrity-card">
           <div className="rc-head">
             <CardTitle title="接口完整性" label="接口完整性说明" text="只评价协议和证据链，不代表模型智力。未支持或缺字段会降低覆盖率，不会伪判为失败。" />
           </div>
@@ -1055,7 +1058,7 @@ export default function ResultCards({
         </section>
       )}
       {showThinking && (
-        <section className="result-card">
+        <section id="card-thinking" className="result-card">
           <div className="rc-head">
             <h3>{tr("思维链回传")}</h3>
             <span className="rc-score">
@@ -1174,7 +1177,7 @@ export default function ResultCards({
         </section>
       )}
       {claude && strictChecks.length > 0 && (
-        <section className="result-card">
+        <section id="card-strictness" className="result-card">
           <div className="rc-head">
             <CardTitle
               title="协议校验"
@@ -1214,7 +1217,7 @@ export default function ResultCards({
       {claude && v.claude_deep && (() => {
         const deepChecks = effectiveClaudeDeepChecks(v);
         return (
-        <section className="result-card">
+        <section id="card-deep" className="result-card">
           <div className="rc-head">
             <h3>{tr("Claude 深度体检")}</h3>
             <span className="rc-score">
@@ -1246,7 +1249,7 @@ export default function ResultCards({
         );
       })()}
       {showDeepSeekOfficial && (
-        <section className="result-card">
+        <section id="card-deepseek_official" className="result-card">
           <div className="rc-head">
             <CardTitle
               title="DeepSeek 原厂鉴定"
@@ -1357,7 +1360,7 @@ export default function ResultCards({
         </section>
       )}
       {showKimiKVV && (
-        <section className="result-card">
+        <section id="card-kimi_kvv" className="result-card">
           <div className="rc-head">
             <CardTitle
               title="Kimi KVV 校验"
@@ -1485,7 +1488,7 @@ export default function ResultCards({
         </section>
       )}
       {showGPTOfficial && (
-        <section className="result-card">
+        <section id="card-gpt_official" className="result-card">
           <div className="rc-head">
             <CardTitle
               title="GPT 官方协议"
@@ -1589,7 +1592,7 @@ export default function ResultCards({
         </section>
       )}
       {showTokenInflation && (
-        <section className="result-card inflation-card">
+        <section id="card-token_inflation" className="result-card inflation-card">
           <div className="rc-head">
             <CardTitle
               title="Token 膨胀检测"
@@ -1976,7 +1979,7 @@ export default function ResultCards({
       {showAbilityGroup && (
       <Group id="group-ability" title="能力表现">
       {showIQ && (
-      <section className={"result-card" + (v.conversation ? " conversation-wide" : "")}>
+      <section id="card-iq" className={"result-card" + (v.conversation ? " conversation-wide" : "")}>
         <div className="rc-head">
           <CardTitle title="推理表现" label="评分说明" text={trNote(q?.note, tr)} />
           <span className="rc-score">
@@ -2128,7 +2131,7 @@ export default function ResultCards({
         const isChannelMode = scored.total?.mode === "channel";
         const visionTags = (vision?.question?.tags ?? []).filter((tag) => !isInternalTag(tag));
         return (
-        <section className="result-card vision-card">
+        <section id="card-vision" className="result-card vision-card">
           <div className="rc-head">
             <CardTitle
               title="识图能力"
@@ -2215,7 +2218,7 @@ export default function ResultCards({
           ...(showWeb ? [[tr("联网检测"), v.web, "web"] as const] : []),
         ]
       ).map(([title, result, partKey]) => (
-        <section className="result-card" key={partKey}>
+        <section id={`card-${partKey}`} className="result-card" key={partKey}>
           <div className="rc-head">
             <h3>{title}</h3>
             <span className="rc-score">
@@ -2252,7 +2255,7 @@ export default function ResultCards({
         </section>
       ))}
       {showKnowledge && (
-      <section className="result-card knowledge-card">
+      <section id="card-knowledge" className="result-card knowledge-card">
         <div className="rc-head">
           <h3>{tr("知识截止日期")}</h3>
         </div>
@@ -2291,7 +2294,7 @@ export default function ResultCards({
       )}
       {(showCache || cache || (claude && v.force_cache)) && (
         <Group id="group-cache" title="缓存">
-      {(showCache || cache) && <section className="result-card cache-card">
+      {(showCache || cache) && <section id="card-cache" className="result-card cache-card">
         <div className="rc-head">
           <h3>{tr("缓存读写验证")}</h3>
           <span className="rc-score">
@@ -2415,7 +2418,7 @@ export default function ResultCards({
         )}
       </section>}
       {claude && v.force_cache && (
-        <section className="result-card">
+        <section id="card-forcecache" className="result-card">
           <div className="rc-head">
             <h3>{tr("强制缓存检测")}</h3>
             <span className="rc-score">

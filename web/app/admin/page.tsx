@@ -957,6 +957,7 @@ export default function AdminPage() {
         Math.min(100, Math.round((capture.completed / capture.total) * 100)),
       )
     : 0;
+  const progressScale = Math.max(0, Math.min(1, percent / 100));
   const ringOffset = RING_CIRCUMFERENCE * (1 - percent / 100);
   const captureActive =
     !!capture && ["running", "validating"].includes(capture.status);
@@ -1504,8 +1505,15 @@ export default function AdminPage() {
                       {capture.completed}/{capture.total}
                     </span>
                   </div>
-                  <div className="admin-progress-bar is-pill">
-                    <i style={{ width: `${percent}%` }} />
+                  <div
+                    className="admin-progress-bar is-pill"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={percent}
+                    aria-label={tr(captureLabels[capture.status] || capture.status)}
+                  >
+                    <i style={{ transform: `scaleX(${progressScale})` }} />
                   </div>
                   <div className="admin-progress-meta">
                     <span>
