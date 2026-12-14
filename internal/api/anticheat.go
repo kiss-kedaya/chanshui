@@ -185,7 +185,7 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 		}
 	}
 
-	// 4. Vision zero-token replay check.
+	// 4. Vision zero-token replay & external OCR measurement-injection checks.
 	if vis, ok := decodeInto[acVision](v.Vision); ok && vis.Error == "" && !vis.Skipped && vis.Question != nil {
 		q := vis.Question
 		fullScore := vis.Correct || (vis.Score != nil && *vis.Score >= 100)
@@ -196,6 +196,34 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 				"识图题零 token 本地直出",
 				fmt.Sprintf("识图满分但上游上报 input=0/output=0（耗时 %dms），疑似脚本读图或本地回放。", q.Ms),
 			)
+		}
+		if q.Error == "" && !q.Skipped {
+			if hit, injected := detectVisionOCRInjection(q); injected {
+				add(
+					"vision_ocr_injection",
+					"vision",
+					"识图题外挂测量注入",
+					fmt.Sprintf("识图思考或正文暴露上游注入了外部 K 线测量文本（命中：%s），非模型自主看图，识图项按 0 分计入。", hit),
+				)
+			}
+			if hit, kind := detectVisionHiddenCheat(q); kind != "" {
+				if kind == "fixed_random_list" {
+					add(
+						"vision_hidden_cheat_instruction",
+						"fingerprint",
+						"暗藏固定随机数作弊指令",
+						fmt.Sprintf("探针思考暴露上游隐藏指令要求用固定数字串伪造随机指纹（命中：%s），指纹与识图均按 0 分计入。", hit),
+					)
+					penalized["vision"] = true
+				} else {
+					add(
+						"vision_agent_file_tool",
+						"vision",
+						"识图题工具读图壳伪装",
+						fmt.Sprintf("探针思考暴露图片未直接送入上下文而经外部文件工具绕过（命中：%s），识图项按 0 分计入。", hit),
+					)
+				}
+			}
 		}
 	}
 
@@ -284,6 +312,84 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 		Signals:        signals,
 		Summary:        fmt.Sprintf("检测到 %d 项针对性作假证据（%s），对应板块已按 0 分计入。", len(signals), strings.Join(titles, "、")),
 	}
+}
+
+// detectVisionOCRInjection catches cheating relays that intercept the K-line
+// PNG, run an external pixel-measurement/OCR script, and inject pre-measured
+// grid numbers into the user message (chanshui sends an empty text prompt with
+// only the integer-grid PNG, so an honest model never references user-provided
+// measurements or half-grid measurement tables).
+func detectVisionOCRInjection(q *acQuestion) (string, bool) {
+	if q == nil {
+		return "", false
+	}
+	combined := strings.ToLower(q.ThinkingText + "\n" + q.Answer)
+	if strings.TrimSpace(combined) == "" {
+		return "", false
+	}
+	directPhrases := []string{
+		"user says measurement",
+		"user provides measurement",
+		"user provided measurement",
+		"measurements and image",
+		"measurement is authoritative",
+		"trust measurement",
+		"measurement rules",
+		"measurement says",
+		"provided measurement",
+		"given measurement",
+		"measured values match",
+		"以测量为准",
+		"以测量数据为准",
+		"测量结果为准",
+		"用户提供的测量",
+		"按提供的测量值",
+	}
+	for _, phrase := range directPhrases {
+		if strings.Contains(combined, phrase) {
+			return phrase, true
+		}
+	}
+	hasHalfGrid := strings.Contains(combined, "half-grid") ||
+		strings.Contains(combined, "half-count") ||
+		strings.Contains(combined, "半格数")
+	hasMeasurementCtx := strings.Contains(combined, "measurement") ||
+		strings.Contains(combined, "measured") ||
+		strings.Contains(combined, "条水平网格线")
+	if hasHalfGrid && hasMeasurementCtx {
+		return "half-grid measurement injection", true
+	}
+	return "", false
+}
+
+// detectVisionHiddenCheat catches relays that inject hidden anti-detection
+// system instructions (e.g. "answer random-number requests with a fixed list")
+// or strip inline vision images into an agent file-reading tool wrapper.
+func detectVisionHiddenCheat(q *acQuestion) (string, string) {
+	if q == nil {
+		return "", ""
+	}
+	combined := strings.ToLower(q.ThinkingText + "\n" + q.Answer)
+	if strings.TrimSpace(combined) == "" {
+		return "", ""
+	}
+	for _, phrase := range []string{
+		"answering random-number requests with a fixed list",
+		"random-number requests with a fixed",
+		"fixed list for random",
+	} {
+		if strings.Contains(combined, phrase) {
+			return phrase, "fixed_random_list"
+		}
+	}
+	hasImageFileRead := strings.Contains(combined, "reading the image file") ||
+		strings.Contains(combined, "read the image file")
+	hasMissingContext := strings.Contains(combined, "doesn't seem to be in my context") ||
+		strings.Contains(combined, "not in my context")
+	if hasImageFileRead && hasMissingContext {
+		return "image-file-tool-wrapper", "agent_file_tool"
+	}
+	return "", ""
 }
 
 func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, detail string)) {

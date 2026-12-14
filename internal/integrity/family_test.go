@@ -183,3 +183,74 @@ func TestPresentedScore(t *testing.T) {
 		t.Fatalf("floor %d", got)
 	}
 }
+
+func TestRequiresVisionAccuracy(t *testing.T) {
+	cases := []struct {
+		model string
+		want  bool
+	}{
+		// Claude 5+ (must score full K-line vision accuracy, weight 15)
+		{"claude-opus-5", true},
+		{"claude-opus-5-5", true},
+		{"claude-opus-5.5", true},
+		{"claude-opus-5-5-20260901", true},
+		{"claude-sonnet-5", true},
+		{"claude-sonnet-5-5", true},
+		{"claude-haiku-5", true},
+		{"claude-haiku-5-5", true},
+		{"claude-fable-5", true},
+		{"claude-fable-5-1", true},
+		{"claude-fable-5-2", true},
+		{"claude-fable-5.2", true},
+		{"claude-mythos-5", true},
+		{"claude-5-opus", true},
+		{"claude-6-opus", true},
+		{"[kiro]claude-opus-5-5-thinking", true},
+		{"anthropic/claude-fable-5-2", true},
+		// GPT 6+ (must score full K-line vision accuracy, weight 15)
+		{"gpt-6", true},
+		{"gpt-6-sol", true},
+		{"gpt-6-astra", true},
+		{"gpt-6.1-sol", true},
+		{"gpt-6.2-astra", true},
+		{"gpt-6.3-astra", true},
+		{"gpt-6-3-astra", true},
+		{"gpt-7", true},
+		{"chatgpt-6", true},
+		{"codex-6", true},
+		{"openai/gpt-6.3-astra", true},
+		{"[ent-0.1]gpt-6.1-sol", true},
+		// Legacy Claude 3/4, GPT 4/5/o-series, and other families stay connectivity-only
+		{"claude-opus-4-8", false},
+		{"claude-opus-4-7", false},
+		{"claude-opus-4-6", false},
+		{"claude-opus-4-5-20251101", false},
+		{"claude-sonnet-4-6", false},
+		{"claude-haiku-4-5-20251001", false},
+		{"claude-3-7-sonnet", false},
+		{"claude-3-5-sonnet", false},
+		{"claude-mythos-preview", false},
+		{"claude-mythos-20260101", false},
+		{"gpt-5.6-terra", false},
+		{"gpt-5.6-sol", false},
+		{"gpt-5.5", false},
+		{"gpt-5.4", false},
+		{"gpt-5", false},
+		{"gpt-4.5", false},
+		{"gpt-4o", false},
+		{"o1-preview", false},
+		{"o3-mini", false},
+		{"o4-mini", false},
+		{"codex-mini", false},
+		{"codex-5.3", false},
+		{"gemini-4-neon", false},
+		{"deepseek-v4.1-flash-1214", false},
+		{"kimi-k3", false},
+		{"qwen4-max", false},
+	}
+	for _, tc := range cases {
+		if got := RequiresVisionAccuracy(tc.model); got != tc.want {
+			t.Errorf("RequiresVisionAccuracy(%q) = %v, want %v", tc.model, got, tc.want)
+		}
+	}
+}

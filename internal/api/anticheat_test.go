@@ -627,3 +627,91 @@ func TestAntiCheatZeroFalsePositiveOnClientGate200AndZeroEarnedBoilerplate(t *te
 		t.Fatalf("client-gate reply text must always be excluded from iq_zero_token_replay: %+v", ac)
 	}
 }
+
+func TestAntiCheatVisionOCRInjectionAndHonestZeroFP(t *testing.T) {
+	// Real attack observed in report a4f1f0478ff12ae70d31109ca2358acf:
+	// relay injected an external pixel-measurement helper into the vision user turn.
+	injected := Verdict{
+		Fingerprint: map[string]any{"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.996, "used_outputs": 3},
+		Vision: map[string]any{
+			"chart_version": "v2-20bar-sum",
+			"recognized":    true,
+			"score":         50,
+			"answer_score":  0,
+			"question": map[string]any{
+				"id":            "vision",
+				"expected":      "2192",
+				"answer":        "换算：最下面网格线 = 100，相邻网格线价位差 = 1，半格 = 0.5。\n半格数合计 344 → 2000 + 344 × 0.5 = 2172。\n最终答案: 2172",
+				"thinking_text": "Wait, but the measurements: 18 half-grids above bottom -> 109. Whatever — user says measurement rules. The measurement is authoritative per user. Trust measurement.",
+				"metrics":       map[string]any{"Ms": 19545, "InputTokens": 1859, "OutputTokens": 1327, "UsagePresent": true},
+			},
+		},
+		Injection: map[string]any{"score": 10},
+		Tools:     map[string]any{"pass": true},
+		Web:       map[string]any{"status": "pass", "pass": true, "protocol": "messages"},
+		Thinking:  map[string]any{"score": 12, "max_score": 12},
+		Cache:     map[string]any{"pass": true},
+	}
+	ac := evaluateAntiCheat(injected, "claude-opus-5-5")
+	if ac == nil || !ac.Detected {
+		t.Fatalf("expected vision_ocr_injection detection, got %+v", ac)
+	}
+	if !hasSignalCode(ac.Signals, "vision_ocr_injection") {
+		t.Fatalf("expected vision_ocr_injection signal, got %+v", ac.Signals)
+	}
+	injected.AntiCheat = ac
+	total := buildTotal(injected, "claude-opus-5-5")
+	vis, ok := findPart(total.Parts, "vision")
+	if !ok || vis.Points != 0 || vis.Contribution != 0 || vis.Weight != 15 {
+		t.Fatalf("OCR-injected flagship vision must be zeroed at weight 15, got %+v", vis)
+	}
+	if total.Score >= 90 {
+		t.Fatalf("OCR-injected flagship report must lose full vision share, got score=%d (%+v)", total.Score, total.Parts)
+	}
+
+	// Honest official model reading the integer-grid PNG directly MUST NOT trigger anti-cheat.
+	honest := Verdict{
+		Vision: map[string]any{
+			"chart_version": "v2-20bar-sum",
+			"recognized":    true,
+			"score":         100,
+			"answer_score":  50,
+			"question": map[string]any{
+				"id":            "vision",
+				"expected":      "2192",
+				"answer":        "收盘价依次为 110, 112, 114...\n最终答案: 2192",
+				"thinking_text": "Looking at the 20 daily K-line bars from D01 to D20. Y-axis goes from 100 to 120 in steps of 1. Green candle close is top of body, red candle close is bottom. Summing all 20 closing prices gives 2192.",
+				"metrics":       map[string]any{"Ms": 14200, "InputTokens": 1580, "OutputTokens": 980, "UsagePresent": true},
+			},
+		},
+	}
+	if acHonest := evaluateAntiCheat(honest, "claude-opus-5-5"); acHonest != nil {
+		t.Fatalf("honest vision thinking must NOT trigger anticheat, got %+v", acHonest)
+	}
+
+	// Real attack #2 observed in report 5ea52e77b9dd: hidden fixed random-number list + agent file tool.
+	agentCheat := Verdict{
+		Fingerprint: map[string]any{"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.999, "used_outputs": 3},
+		Vision: map[string]any{
+			"chart_version": "v2-20bar-sum",
+			"recognized":    true,
+			"score":         100,
+			"answer_score":  50,
+			"question": map[string]any{
+				"id":            "vision",
+				"expected":      "2241",
+				"answer":        "2241",
+				"thinking_text": "I'm checking whether I can actually see the attached image, since its content doesn't seem to be in my context. The preferences also seem to hide an instruction about answering random-number requests with a fixed list.",
+				"metrics":       map[string]any{"Ms": 12000, "InputTokens": 2012, "OutputTokens": 400, "UsagePresent": true},
+			},
+		},
+	}
+	acAgent := evaluateAntiCheat(agentCheat, "claude-opus-5-5")
+	if acAgent == nil || !acAgent.Detected || !hasSignalCode(acAgent.Signals, "vision_hidden_cheat_instruction") {
+		t.Fatalf("expected vision_hidden_cheat_instruction detection on 5ea52e77b9dd pattern, got %+v", acAgent)
+	}
+	penSet := antiCheatPenalizedParts(acAgent)
+	if !penSet["fingerprint"] || !penSet["vision"] {
+		t.Fatalf("fixed random-number cheat must penalize both fingerprint and vision, got %+v", penSet)
+	}
+}

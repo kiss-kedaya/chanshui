@@ -409,9 +409,16 @@ func TestConfirmedFakeFingerprintDropsChannelScoreSharply(t *testing.T) {
 		Web:       map[string]any{"status": "pass", "pass": true, "protocol": "messages"},
 		Thinking:  map[string]any{"score": 12, "max_score": 12, "strictness": checks(10, 0, 0)},
 	}
+	// Flagship Claude 5+ restores full vision weight=15 (total raw weight 97 -> fp coeff 37),
+	// so confirmed fake drops sharply to 63 even if vision somehow passed, and <= 55 if K-line misses.
 	total := buildTotal(v, "claude-opus-5-5")
-	if total.Mode != "channel" || total.Score > 60 {
-		t.Fatalf("confirmed fake fingerprint must drop channel score <= 60, got score=%d mode=%q parts=%+v", total.Score, total.Mode, total.Parts)
+	if total.Mode != "channel" || total.Score > 65 {
+		t.Fatalf("confirmed fake fingerprint must drop flagship channel score sharply (<= 65), got score=%d mode=%q parts=%+v", total.Score, total.Mode, total.Parts)
+	}
+	vLegacy := v
+	totalLegacy := buildTotal(vLegacy, "claude-opus-4-6")
+	if totalLegacy.Mode != "channel" || totalLegacy.Score > 60 {
+		t.Fatalf("confirmed fake fingerprint must drop legacy channel score <= 60, got score=%d mode=%q parts=%+v", totalLegacy.Score, totalLegacy.Mode, totalLegacy.Parts)
 	}
 }
 
@@ -472,12 +479,85 @@ func TestChannelVisionConnectivityEdgeCases(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			total := buildTotal(Verdict{Vision: tc.vision}, "claude-opus-5-5")
-			vis, ok := findPart(total.Parts, "vision")
-			if !ok || vis.Points != tc.wantPt || vis.MaxPoints != 1 || vis.Weight != 8 {
-				t.Fatalf("vision part = %+v, want points=%d max=1 weight=8", vis, tc.wantPt)
+			// Legacy / non-flagship models (e.g. Claude 4.x, GPT 5.x) stay connectivity-only (max=1, weight=8).
+			for _, model := range []string{"claude-opus-4-6", "gpt-5.6-terra", "deepseek-v4.1-flash-1214"} {
+				total := buildTotal(Verdict{Vision: tc.vision}, model)
+				vis, ok := findPart(total.Parts, "vision")
+				if !ok || vis.Points != tc.wantPt || vis.MaxPoints != 1 || vis.Weight != 8 || vis.Label != "识图连通" {
+					t.Fatalf("model=%s vision part = %+v, want points=%d max=1 weight=8 label=识图连通", model, vis, tc.wantPt)
+				}
 			}
 		})
+	}
+}
+
+func TestChannelVisionAccuracyRestoredForFlagshipModels(t *testing.T) {
+	baseVerdict := func(vision map[string]any) Verdict {
+		return Verdict{
+			Fingerprint: map[string]any{"basis": "numeric", "family": "claude", "top_model": "claude-opus-5-5", "top_prob": 0.996, "used_outputs": 3},
+			IQ:          map[string]any{"complete": true, "score": 100},
+			Vision:      vision,
+			Injection:   map[string]any{"score": 10},
+			Tools:       map[string]any{"pass": true},
+			Web:         map[string]any{"status": "pass", "pass": true, "protocol": "messages"},
+			Thinking:    map[string]any{"score": 12, "max_score": 12},
+			Cache:       map[string]any{"pass": true},
+		}
+	}
+
+	// Flagship Claude 5+ (opus-5-5, fable-5-2) & GPT 6+ (gpt-6.3-astra) MUST pass K-line accuracy for 100/100.
+	for _, model := range []string{"claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-6.3-astra", "gpt-6.1-sol"} {
+		vFail := baseVerdict(map[string]any{
+			"chart_version": "v2-20bar-sum",
+			"recognized":    true,
+			"score":         50,
+			"answer_score":  0,
+			"question":      map[string]any{"expected": "2192", "answer": "最终答案: 2172", "earned": 0},
+		})
+		if strings.HasPrefix(model, "gpt-") {
+			vFail.Fingerprint = map[string]any{"basis": "numeric", "family": "gpt", "top_model": model, "top_prob": 0.995, "used_outputs": 3}
+			vFail.Thinking = nil
+		} else {
+			vFail.Fingerprint = map[string]any{"basis": "numeric", "family": "claude", "top_model": model, "top_prob": 0.995, "used_outputs": 3}
+		}
+		totalFail := buildTotal(vFail, model)
+		vis, ok := findPart(totalFail.Parts, "vision")
+		if !ok || vis.Label != "识图能力" || vis.Weight != 15 || vis.MaxPoints != 100 || vis.Points != 50 {
+			t.Fatalf("%s K-line fail vision part = %+v, want 识图能力 weight=15 points=50/100", model, vis)
+		}
+		if totalFail.Score >= 96 {
+			t.Fatalf("%s failing K-line accuracy must NOT get 100 (got %d, parts=%+v)", model, totalFail.Score, totalFail.Parts)
+		}
+
+		// Passing K-line accuracy restores 100/100.
+		vPass := baseVerdict(map[string]any{
+			"chart_version": "v2-20bar-sum",
+			"recognized":    true,
+			"score":         100,
+			"answer_score":  50,
+			"question":      map[string]any{"expected": "2192", "answer": "最终答案: 2192", "earned": 20},
+		})
+		vPass.Fingerprint = vFail.Fingerprint
+		vPass.Thinking = vFail.Thinking
+		totalPass := buildTotal(vPass, model)
+		if totalPass.Score != 100 {
+			t.Fatalf("%s passing K-line accuracy scored %d, want 100 (%+v)", model, totalPass.Score, totalPass.Parts)
+		}
+
+		// Blind out-of-range guess (42 on 2192 chart) still gets 0/100 on flagship models.
+		vBlind := baseVerdict(map[string]any{
+			"chart_version": "v2-20bar-sum",
+			"recognized":    true,
+			"score":         50,
+			"answer_score":  0,
+			"question":      map[string]any{"expected": "2192", "answer": "最终答案: 42", "earned": 0},
+		})
+		vBlind.Fingerprint = vFail.Fingerprint
+		vBlind.Thinking = vFail.Thinking
+		visBlind, _ := findPart(buildTotal(vBlind, model).Parts, "vision")
+		if visBlind.Points != 0 || visBlind.Contribution != 0 {
+			t.Fatalf("%s blind guess must get 0/100, got %+v", model, visBlind)
+		}
 	}
 }
 
@@ -543,7 +623,7 @@ func TestChannelVisionPlausibilityGuard(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			total := buildTotal(Verdict{Vision: tc.vision}, "claude-opus-5-5")
+			total := buildTotal(Verdict{Vision: tc.vision}, "claude-opus-4-6")
 			vis, ok := findPart(total.Parts, "vision")
 			if !ok || vis.Points != tc.wantPt || vis.MaxPoints != 1 {
 				t.Fatalf("vision part = %+v, want points=%d", vis, tc.wantPt)

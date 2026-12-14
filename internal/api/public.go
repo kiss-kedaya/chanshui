@@ -285,7 +285,7 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 		answers:   map[string]QuestionResult{},
 	}
 	t.Verdict.Protocol = q.Protocol
-	t.Verdict.ScoringVersion = "2026-12-13-v11-channel-split"
+	t.Verdict.ScoringVersion = currentScoringVersion
 	t.Verdict.Sections = orderedSections(selected)
 	names := map[string]string{
 		"fingerprint": "模型指纹归因", "injection": "注入大小", "cache": "缓存读写验证",
@@ -419,7 +419,7 @@ func publicOpenAPI() map[string]any {
 		"info": map[string]any{
 			"title":       "掺水？公共检测 API",
 			"version":     "v1",
-			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果持久化保存 30 天（重启不丢），可通过 report_url 在浏览器打开或验签，不进入全站公共历史流。支持 preset（fast / standard / deep）以及 claude_deep / force_cache / conversation / iq_vision_only 开关。省略 sections 且未设 preset 时跑全部板块。非 claude- 模型跳过 thinking；非 deepseek- 模型跳过 deepseek_official；非 kimi-/moonshot- 模型跳过 kimi_kvv；非 gpt-/o1/o3/o4/codex- 模型跳过 gpt_official。常规检测（total.mode=channel）总分只按渠道真实度板块（含识图连通，不含推理分）重算到 100，推理与识图精读单独返回在 verdict.capability；仅选推理/识图时（total.mode=ability）按能力分合成到 100。知识截止日期与 Token 膨胀检测不进总分。",
+			"description": "给 Agent 和接入方调用。POST /api/v1/audits 每个客户端 IP 每 60 秒 1 次。轮询不计数。结果持久化保存 30 天（重启不丢），可通过 report_url 在浏览器打开或验签，不进入全站公共历史流。支持 preset（fast / standard / deep）以及 claude_deep / force_cache / conversation / iq_vision_only 开关。省略 sections 且未设 preset 时跑全部板块。非 claude- 模型跳过 thinking；非 deepseek- 模型跳过 deepseek_official；非 kimi-/moonshot- 模型跳过 kimi_kvv；非 gpt-/o1/o3/o4/codex- 模型跳过 gpt_official。常规检测（total.mode=channel）总分按渠道真实度板块重算到 100（Claude 5+ 与 GPT 6+ 旗舰模型将 20 根 K 线识图能力 0–100 全额按权重 15 计入主分，其余模型主分仅计识图连通、不含推理分），推理与识图精读单独返回在 verdict.capability；仅选推理/识图时（total.mode=ability）按能力分合成到 100。知识截止日期与 Token 膨胀检测不进总分。",
 		},
 		"servers": []any{map[string]any{"url": "/"}},
 		"paths": map[string]any{

@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.118",
+    title: "掺水？ v0.1.118",
+    published_at: "2026-12-14T15:00:00Z",
+    date: "2026-12-14",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.118",
+    items: [
+      "Claude 5+（含 fable-5*）与 GPT 6+ 旗舰模型恢复 20 根 K 线识图能力全额主分权重（weight=15，0–100 计入主分，精读未过不再给满分并触发疑点预警；老代际及其他模型维持识图连通权重 8），已存历史报告同步纠偏",
+      "新增识图外挂测量注入（vision_ocr_injection）与暗藏固定随机数/读图壳作弊指令检测（1,000 份线上报告回测 4/4 命中、0 误报），命中即清零板块并直判针对性作假，同步全 6 语与鉴定证书",
+    ],
+  },
+  {
     tag: "v0.1.117",
     title: "掺水？ v0.1.117",
     published_at: "2026-12-14T14:10:00Z",
@@ -273,6 +284,10 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.118": [
+    "Restored full 20-bar K-line vision accuracy weight (weight 15, 0-100) into the main channel score for flagship Claude 5+ (incl. fable-5*) and GPT 6+ models (failing precision reading drops points & flags caution; legacy/other models keep connectivity-only weight 8), with automatic saved-report reconciliation",
+    "Added automatic vision OCR measurement-injection and hidden fixed-random-list / image-file-tool anti-cheat detectors (backtested 4/4 true positives, 0 false positives across 1,000 live reports), zeroing affected sections and flagging targeted cheating across all 6 locales & certificates",
+  ],
   "v0.1.117": [
     "Redesigned & expanded 8 Light/Dark editorial instrument themes (16 WCAG AA palettes: Obsidian, Cobalt Lab, Celadon, Burnt Copper, Archival Brass, Nordic Fjord, Rosewood, Prussian Ink) with upgraded Light/Dark/System ThemeMenu 2x4 hover-preview swatches & 8-theme certificate foil accents",
     "Full-site UI/UX & interaction overhaul: fixed broken SiteOverview/FAQ CSS vars and modal z-index stacking, untruncated preset descriptions, added ModelPicker family pills & Cmd/Ctrl+Enter submit, compacted report header with clickable ScoreHero drilldown & History semantic score pills/live filter, plus Docs copy check icons, Admin GPU scaleX progress & tactile hover/press guards",

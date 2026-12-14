@@ -12,6 +12,8 @@ import {
   VerifyReportResponse,
 } from "@/lib/api";
 import {
+  detectVisionHiddenCheat,
+  detectVisionOCRInjection,
   effectiveClaudeDeepChecks,
   effectiveInjection,
   getAllSiteAliases,
@@ -88,11 +90,21 @@ function summarizeReportForPK(
   const fp = resolveFingerprintState(rep.model || "", v.fingerprint);
   const effInj = effectiveInjection(v.injection);
   const presented = v.total
-    ? presentedTotal(v.total.score, v.total.parts, fp, v.anticheat, effInj)
+    ? presentedTotal(v.total.score, v.total.parts, fp, v.anticheat, effInj, {
+        model: rep.model || "",
+        vision: v.vision,
+        mode: v.total.mode,
+      })
     : null;
   const score = presented ? Math.round(presented.score) : null;
-  const rv = reportVerdict(v, fp);
-  const cheated = Boolean(v.anticheat?.detected || v.thinking?.sig_forged || v.thinking?.replay_confessed);
+  const rv = reportVerdict(v, fp, rep.model || "");
+  const cheated = Boolean(
+    v.anticheat?.detected ||
+      v.thinking?.sig_forged ||
+      v.thinking?.replay_confessed ||
+      detectVisionOCRInjection(v.vision) ||
+      detectVisionHiddenCheat(v.vision),
+  );
   const channelHeadline = cheated
     ? tr("检测到针对性作假")
     : !rv

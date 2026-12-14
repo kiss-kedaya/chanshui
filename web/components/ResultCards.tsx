@@ -614,7 +614,11 @@ export default function ResultCards({
         ...v,
         total: {
           ...v.total,
-          ...presentedTotal(v.total.score, v.total.parts, fpState, v.anticheat, effInj),
+          ...presentedTotal(v.total.score, v.total.parts, fpState, v.anticheat, effInj, {
+            model: model || "",
+            vision: v.vision,
+            mode: v.total.mode,
+          }),
         },
       }
     : v;

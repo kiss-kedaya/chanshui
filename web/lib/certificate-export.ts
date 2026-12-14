@@ -7,6 +7,8 @@ import { translateError } from "@/lib/error-i18n";
 import { drawQRToCanvas } from "@/lib/qr";
 import {
   channelChips,
+  detectVisionHiddenCheat,
+  detectVisionOCRInjection,
   effectiveClaudeDeepChecks,
   effectiveInjection,
   FingerprintState,
@@ -274,13 +276,17 @@ function resolveSummary(input: CertificateInput): ResolvedSummary {
   const effInj = effectiveInjection(v.injection);
   const total = v.total;
   const presented = total
-    ? presentedTotal(total.score, total.parts, input.fp, v.anticheat, effInj)
+    ? presentedTotal(total.score, total.parts, input.fp, v.anticheat, effInj, {
+        model: input.model,
+        vision: v.vision,
+        mode: total.mode,
+      })
     : { score: 0, parts: [] };
   const score = total ? Math.max(0, Math.min(total.max || 100, Math.round(presented.score))) : 0;
   const max = total?.max || 100;
   const isChannelMode = total?.mode === "channel";
 
-  const baseVerdict = reportVerdict(v, input.fp);
+  const baseVerdict = reportVerdict(v, input.fp, input.model);
   const findings: { tone: "bad" | "warn" | "note"; text: string }[] = [];
 
   if (baseVerdict) {
@@ -326,7 +332,9 @@ function resolveSummary(input: CertificateInput): ResolvedSummary {
   const cheated = Boolean(
     (v.anticheat?.detected && (v.anticheat.signals?.length ?? 0) > 0) ||
       v.thinking?.sig_forged ||
-      v.thinking?.replay_confessed,
+      v.thinking?.replay_confessed ||
+      detectVisionOCRInjection(v.vision) ||
+      detectVisionHiddenCheat(v.vision),
   );
 
   let level: VerdictLevel = baseVerdict?.level ?? (cheated ? "fake" : total ? "ok" : "unknown");
@@ -410,7 +418,11 @@ export function extractCertificateSections(input: CertificateInput): Certificate
   const effInj = effectiveInjection(v.injection);
   const isChannelMode = v.total?.mode === "channel";
   const presented = v.total
-    ? presentedTotal(v.total.score, v.total.parts, input.fp, v.anticheat, effInj)
+    ? presentedTotal(v.total.score, v.total.parts, input.fp, v.anticheat, effInj, {
+        model: input.model,
+        vision: v.vision,
+        mode: v.total.mode,
+      })
     : { score: 0, parts: [] };
   const partMap = new Map(presented.parts.map((p) => [p.key, p] as const));
 

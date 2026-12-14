@@ -741,7 +741,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			if v.Skipped {
 				e = nil
 			}
-			return visionResult(item, v, e), e
+			return visionResultFor(item, v, e, q.Model), e
 		})
 	}
 	wg.Wait()
@@ -1765,6 +1765,10 @@ func hasQuestionTag(tags []string, want string) bool {
 // visionResult scores the two dimensions separately: whether the image was
 // read at all (50) and whether the closing prices were summed correctly (50).
 func visionResult(item iq.Question, v QuestionResult, e error) map[string]any {
+	return visionResultFor(item, v, e, "")
+}
+
+func visionResultFor(item iq.Question, v QuestionResult, e error, model string) map[string]any {
 	v.Prompt = "" // 题面只在图上，报告里不再回显文字。
 	recognized := e == nil && v.Error == "" && !v.Skipped && iq.NumericAnswer(v.Answer)
 	seen := 0
@@ -1778,7 +1782,11 @@ func visionResult(item iq.Question, v QuestionResult, e error) map[string]any {
 	note := "识图 50 分看图片是否被接受并读出一个整数；答对 50 分按 40 根 K 线收盘价的个位数字之和判分，误差 ±2 记一半。"
 	isV2 := hasQuestionTag(item.Tags, "版式:v2-20bar-sum")
 	if isV2 {
-		note = "识图连通 50 分看图片是否被接受并读出整数；精读 50 分按 20 根 K 线收盘价之和判分（全对 50，误差 ≤2 记 40，≤5 记 25）。主分仅计识图连通性，精读归入能力实测。"
+		if integrity.RequiresVisionAccuracy(model) {
+			note = "识图连通 50 分看图片是否被接受并读出整数；精读 50 分按 20 根 K 线收盘价之和判分（全对 50，误差 ≤2 记 40，≤5 记 25）。Claude 5+ / GPT 6+ 旗舰模型两项合计（0–100）全额计入主分（权重 15）。"
+		} else {
+			note = "识图连通 50 分看图片是否被接受并读出整数；精读 50 分按 20 根 K 线收盘价之和判分（全对 50，误差 ≤2 记 40，≤5 记 25）。主分仅计识图连通性，精读归入能力实测。"
+		}
 	}
 	out := map[string]any{
 		"score": seen + answer, "max": 100,
@@ -1941,9 +1949,12 @@ func visionPlausible(m map[string]any) bool {
 }
 
 const (
-	channelTotalReason = "渠道真实度总分 100，仅计指纹、注入、工具、联网、思维链、识图连通及原厂/深度协议校验，不因模型原生推理或密图精度扣分；推理与识图精读单独展示在模型能力实测。"
-	abilityTotalReason = "本次仅检测识图与推理，按推理 62% 与识图 38% 合成能力分（满分 100）。"
-	capabilityNote     = "推理表现与 K 线精读反映模型原生能力，不计入渠道真实度总分；仅当缺少数字指纹核验且推理低于 40 分时触发异常预警。"
+	currentScoringVersion          = "2026-12-14-v12-flagship-vision"
+	channelTotalReason             = "渠道真实度总分 100，仅计指纹、注入、工具、联网、思维链、识图连通及原厂/深度协议校验，不因模型原生推理或密图精度扣分；推理与识图精读单独展示在模型能力实测。"
+	channelStrictVisionTotalReason = "渠道真实度总分 100，计入指纹、识图能力（含 K 线精读，Claude 5+ / GPT 6+ 必考）、注入、工具、联网、思维链及原厂/深度协议校验；推理表现单独展示在模型能力实测。"
+	abilityTotalReason             = "本次仅检测识图与推理，按推理 62% 与识图 38% 合成能力分（满分 100）。"
+	capabilityNote                 = "推理表现与 K 线精读反映模型原生能力，不计入渠道真实度总分；仅当缺少数字指纹核验且推理低于 40 分时触发异常预警。"
+	capabilityNoteStrictVision     = "推理表现反映模型原生能力，不计入渠道真实度总分（仅当缺少数字指纹核验且推理低于 40 分时触发异常预警）；Claude 5+ / GPT 6+ 旗舰模型的 K 线精读已计入渠道主分。"
 )
 
 // CapabilitySummary summarizes native model reasoning & chart-reading ability
@@ -2158,6 +2169,7 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 	}
 
 	var iqPart, visionPart integrity.Part
+	strictVision := integrity.RequiresVisionAccuracy(model)
 	if abilityOnly {
 		iqPart = integrity.Part{Key: "iq", Label: "推理表现", Applicable: want("iq"), Known: iqKnown, Points: iqPoints, MaxPoints: 100, Weight: 24}
 		visionPart = integrity.Part{Key: "vision", Label: "识图能力", Applicable: visionApply, Known: visionKnown, Points: visionPoints, MaxPoints: 100, Weight: 15}
@@ -2167,11 +2179,19 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 		} else {
 			iqPart = integrity.Part{Key: "iq", Label: "推理表现", Applicable: false, Known: false, Points: 0, MaxPoints: 100}
 		}
-		visionConnect := 0
-		if visionRecognized {
-			visionConnect = 1
+		if strictVision {
+			visionAcc := visionPoints
+			if !visionRecognized || penalized["vision"] {
+				visionAcc = 0
+			}
+			visionPart = integrity.Part{Key: "vision", Label: "识图能力", Applicable: visionApply, Known: visionKnown, Points: visionAcc, MaxPoints: 100, Weight: 15}
+		} else {
+			visionConnect := 0
+			if visionRecognized {
+				visionConnect = 1
+			}
+			visionPart = integrity.Part{Key: "vision", Label: "识图连通", Applicable: visionApply, Known: visionKnown, Points: visionConnect, MaxPoints: 1, Weight: 8}
 		}
-		visionPart = integrity.Part{Key: "vision", Label: "识图连通", Applicable: visionApply, Known: visionKnown, Points: visionConnect, MaxPoints: 1, Weight: 8}
 	}
 
 	parts := []integrity.Part{
@@ -2194,7 +2214,11 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 		total.Reason = abilityTotalReason
 	} else {
 		total.Mode = "channel"
-		total.Reason = channelTotalReason
+		if strictVision && visionApply {
+			total.Reason = channelStrictVisionTotalReason
+		} else {
+			total.Reason = channelTotalReason
+		}
 	}
 	return total
 }
@@ -2293,6 +2317,10 @@ func buildCapability(v Verdict, model string, selected map[string]bool) *Capabil
 		}
 	}
 	lowAlert := iqScore != nil && *iqScore < 40 && !iqErrored && !fpConfirmedMatch
+	capNote := capabilityNote
+	if integrity.RequiresVisionAccuracy(model) && visionScore != nil {
+		capNote = capabilityNoteStrictVision
+	}
 	return &CapabilitySummary{
 		Score:         score,
 		Max:           100,
@@ -2302,7 +2330,7 @@ func buildCapability(v Verdict, model string, selected map[string]bool) *Capabil
 		VisionRead:    visionRead,
 		VisionReadMax: visionReadMax,
 		LowAlert:      lowAlert,
-		Note:          capabilityNote,
+		Note:          capNote,
 	}
 }
 

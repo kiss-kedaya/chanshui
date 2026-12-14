@@ -8,7 +8,7 @@ import ResultSkeleton from "@/components/ResultSkeleton";
 import { CertMeta, DetectVerdict } from "@/lib/api";
 import { buildBattleReportMarkdown, downloadCertificatePNG } from "@/lib/certificate-export";
 import { translateError } from "@/lib/error-i18n";
-import { channelChips, deepseekChannelChips, FingerprintState, gptChannelChips, kimiChannelChips, reportVerdict } from "@/lib/report-view";
+import { channelChips, deepseekChannelChips, detectVisionHiddenCheat, detectVisionOCRInjection, FingerprintState, gptChannelChips, kimiChannelChips, reportVerdict } from "@/lib/report-view";
 import { formatLocaleNumber, useI18n } from "@/lib/i18n";
 import { formatTokenTotal } from "@/lib/token-usage";
 
@@ -91,7 +91,7 @@ export default function ScoreHero({
   }, []);
   const total = verdict.total;
   const usage = verdict.usage;
-  const result = reportVerdict(verdict, fp);
+  const result = reportVerdict(verdict, fp, model);
   if (!total || !result) {
     if (!loading) return null;
     // Keep the slot (no layout jump when the verdict lands) and show how far
@@ -230,7 +230,13 @@ export default function ScoreHero({
   const dsChips = verdict.deepseek_official ? deepseekChannelChips(verdict) : [];
   const kimiChips = verdict.kimi_kvv ? kimiChannelChips(verdict) : [];
   const gptChips = verdict.gpt_official ? gptChannelChips(verdict) : [];
-  const cheated = Boolean(verdict.anticheat?.detected || verdict.thinking?.sig_forged || verdict.thinking?.replay_confessed);
+  const cheated = Boolean(
+    verdict.anticheat?.detected ||
+      verdict.thinking?.sig_forged ||
+      verdict.thinking?.replay_confessed ||
+      detectVisionOCRInjection(verdict.vision) ||
+      detectVisionHiddenCheat(verdict.vision),
+  );
   const headlineText = cheated
     ? tr("检测到针对性作假")
     : tr(HEADLINE[result.level], { n: Math.max(1, real) });

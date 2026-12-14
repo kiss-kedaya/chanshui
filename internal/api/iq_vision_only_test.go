@@ -118,8 +118,8 @@ func TestIQVisionOnlyModeSchedulesAndScoresOnlyIQAndVision(t *testing.T) {
 	if total.Mode != "ability" {
 		t.Fatalf("iq_vision_only total.Mode = %q, want ability", total.Mode)
 	}
-	if final.Verdict.ScoringVersion != "2026-12-13-v11-channel-split" {
-		t.Fatalf("scoring_version = %q, want 2026-12-13-v11-channel-split", final.Verdict.ScoringVersion)
+	if final.Verdict.ScoringVersion != currentScoringVersion {
+		t.Fatalf("scoring_version = %q, want %s", final.Verdict.ScoringVersion, currentScoringVersion)
 	}
 	if final.Verdict.Capability == nil {
 		t.Fatalf("expected capability summary on iq_vision_only run")

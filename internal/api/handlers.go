@@ -456,7 +456,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	t := &Task{ID: id, ReportID: id, Status: "queued", BaseURL: q.BaseURL, Model: q.Model, CreatedAt: time.Now().UTC().Format(time.RFC3339), ExpiresAt: time.Now().Add(history.JobTTL).Unix(), controlHash: controlHash(token), visitorHash: visitorHashOf(r), answers: map[string]QuestionResult{}}
 	rng := mathrand.New(mathrand.NewSource(time.Now().UnixNano()))
 	t.Verdict.Protocol = q.Protocol
-	t.Verdict.ScoringVersion = "2026-12-13-v11-channel-split"
+	t.Verdict.ScoringVersion = currentScoringVersion
 	var selected map[string]bool
 	if q.IQVisionOnly {
 		q.Cache = false

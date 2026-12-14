@@ -968,12 +968,28 @@ export const docsAdminRows: [string, string, string, string, string, string][] =
     "Сумма закрытий 20 свечей: в балл канала идёт только приём изображения, точность — в «Возможности модели»",
   ],
   [
+    "20 根 K 线收盘价求和；Claude 5+ / GPT 6+ 旗舰模型两项全额计入主分（权重 15），其余模型主分仅计识图连通性",
+    "Sum of 20 K-line closing prices; flagship Claude 5+ / GPT 6+ models score full 0–100 in the main total (weight 15), others count connectivity only",
+    "20 根 K 線收盤價求和；Claude 5+ / GPT 6+ 旗艦模型兩項全額計入主分（權重 15），其餘模型主分僅計識圖連通性",
+    "20 本のローソク足終値合計。Claude 5+ / GPT 6+ フラッグシップは 0–100 全額を主点計上（重み 15）、その他は疎通のみ",
+    "20개 캔들 종가 합계. Claude 5+ / GPT 6+ 플래그십은 0–100 전액 주 점수 반영(가중치 15), 그 외 모델은 연동만 반영",
+    "Сумма закрытий 20 свечей: для флагманов Claude 5+ / GPT 6+ полные 0–100 входят в основной балл (вес 15), для остальных — только приём изображения",
+  ],
+  [
     "全量检测为渠道真实度总分（不含推理与识图精读，单列在 verdict.capability）；仅测 iq/vision 时返回能力分。知识截止日期与 Token 膨胀检测不进总分",
     "Full runs return Channel authenticity (reasoning and chart reading are separated into verdict.capability); iq/vision-only runs return an ability score. Knowledge cutoff and token inflation are never scored",
     "全量檢測為渠道真實度總分（不含推理與識圖精讀，單列在 verdict.capability）；僅測 iq/vision 時返回能力分。知識截止日期與 Token 膨脹檢測不進總分",
     "全量検査はチャネル真正性総点（推論と精読は verdict.capability に分離）、iq/vision のみの場合は能力点を返します。知識期限とトークン膨張は採点対象外",
     "전체 검사는 채널 진정성 총점(추론·차트 정독은 verdict.capability로 분리), iq/vision 단독 실행은 능력 점수를 반환합니다. 지식 기준일과 토큰 부풀림은 미채점",
     "Полный запуск возвращает балл подлинности канала (рассуждения и чтение графиков — в verdict.capability); при выборе только iq/vision — балл возможностей. Граница знаний и завышение токенов не оцениваются",
+  ],
+  [
+    "全量检测为渠道真实度总分（Claude 5+ / GPT 6+ 含 20 根 K 线识图能力权重 15，其余模型仅计识图连通；推理单列在 verdict.capability）；仅测 iq/vision 时返回能力分。知识截止日期与 Token 膨胀检测不进总分",
+    "Full runs return Channel authenticity (flagship Claude 5+ / GPT 6+ include 20-bar K-line vision accuracy at weight 15; others count connectivity only; reasoning appears in verdict.capability); iq/vision-only runs return an ability score. Knowledge cutoff and token inflation are never scored",
+    "全量檢測為渠道真實度總分（Claude 5+ / GPT 6+ 含 20 根 K 線識圖能力權重 15，其餘模型僅計識圖連通；推理單列在 verdict.capability）；僅測 iq/vision 時返回能力分。知識截止日期與 Token 膨脹檢測不進總分",
+    "全量検査はチャネル真正性総点（Claude 5+ / GPT 6+ は 20 本 K 線識図能力・重み 15 を含み、その他は疎通のみ、推論は verdict.capability に分離）、iq/vision のみは能力点を返します。知識期限とトークン膨張は採点対象外",
+    "전체 검사는 채널 진정성 총점(Claude 5+ / GPT 6+는 20개 K선 인식 능력 가중치 15 포함, 그 외 모델은 연동만 반영, 추론은 verdict.capability 분리), iq/vision 단독은 능력 점수를 반환합니다. 지식 기준일과 토큰 부풀림은 미채점",
+    "Полный запуск возвращает балл подлинности канала (для Claude 5+ / GPT 6+ учтено точное чтение 20 свечей с весом 15, для остальных — только приём; рассуждения в verdict.capability); при выборе только iq/vision — балл возможностей. Граница знаний и завышение токенов не оцениваются",
   ],
   [
     "全量检测总分为渠道真实度（verdict.total.mode=channel，推理与识图精读单列在 verdict.capability）；仅选 iq/vision 时为能力分。知识截止日期与 Token 膨胀检测不进总分。",

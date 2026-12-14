@@ -135,6 +135,104 @@ export function canonModel(model: string): string {
   return clean.replace(/[^a-z0-9]+/g, "");
 }
 
+// Mirrors integrity.RequiresVisionAccuracy on the Go side: flagship Claude 5+
+// (opus/sonnet/haiku/fable/mythos 5.x+) and GPT 6+ models must pass full 20-bar
+// K-line accuracy (weight 15, 0..100) inside the main channel score.
+export function requiresVisionAccuracy(model: string): boolean {
+  const m = stripRoutingVariantSuffix(unqualifiedModel(model || ""));
+  const claudeMatch = m.match(/^claude[-.](?:[a-z]+[-.])?([0-9]{1,2})(?:$|[^0-9])/);
+  if (claudeMatch && Number(claudeMatch[1]) >= 5) return true;
+  const gptMatch = m.match(/^(?:gpt|chatgpt|codex)[-.]([0-9]{1,2})(?:$|[^0-9])/);
+  if (gptMatch && Number(gptMatch[1]) >= 6) return true;
+  return false;
+}
+
+// Mirrors detectVisionOCRInjection on the Go side: catches relays that run an
+// external K-line pixel-measurement script and inject text measurements into
+// our image-only vision probe.
+export function detectVisionOCRInjection(vision: DetectVerdict["vision"] | undefined): string | null {
+  if (!vision || vision.error || vision.skipped || !vision.question) return null;
+  if (vision.question.error || vision.question.skipped) return null;
+  const combined = `${vision.question.thinking_text || ""}\n${vision.question.answer || ""}`.toLowerCase();
+  if (!combined.trim()) return null;
+  const directPhrases = [
+    "user says measurement",
+    "user provides measurement",
+    "user provided measurement",
+    "measurements and image",
+    "measurement is authoritative",
+    "trust measurement",
+    "measurement rules",
+    "measurement says",
+    "provided measurement",
+    "given measurement",
+    "measured values match",
+    "以测量为准",
+    "以测量数据为准",
+    "测量结果为准",
+    "用户提供的测量",
+    "按提供的测量值",
+  ];
+  for (const phrase of directPhrases) {
+    if (combined.includes(phrase)) return phrase;
+  }
+  const hasHalfGrid =
+    combined.includes("half-grid") ||
+    combined.includes("half-count") ||
+    combined.includes("半格数");
+  const hasMeasurementCtx =
+    combined.includes("measurement") ||
+    combined.includes("measured") ||
+    combined.includes("条水平网格线");
+  if (hasHalfGrid && hasMeasurementCtx) return "half-grid measurement injection";
+  return null;
+}
+
+export function detectVisionHiddenCheat(
+  vision: DetectVerdict["vision"] | undefined,
+): { kind: "fixed_random_list" | "agent_file_tool"; hit: string } | null {
+  if (!vision || vision.error || vision.skipped || !vision.question) return null;
+  if (vision.question.error || vision.question.skipped) return null;
+  const combined = `${vision.question.thinking_text || ""}\n${vision.question.answer || ""}`.toLowerCase();
+  if (!combined.trim()) return null;
+  for (const phrase of [
+    "answering random-number requests with a fixed list",
+    "random-number requests with a fixed",
+    "fixed list for random",
+  ]) {
+    if (combined.includes(phrase)) return { kind: "fixed_random_list", hit: phrase };
+  }
+  const hasImageFileRead =
+    combined.includes("reading the image file") || combined.includes("read the image file");
+  const hasMissingContext =
+    combined.includes("doesn't seem to be in my context") || combined.includes("not in my context");
+  if (hasImageFileRead && hasMissingContext) {
+    return { kind: "agent_file_tool", hit: "image-file-tool-wrapper" };
+  }
+  return null;
+}
+
+function distributeWeights(weights: number[], target: number): number[] {
+  const out = new Array<number>(weights.length).fill(0);
+  if (weights.length === 0 || target <= 0) return out;
+  const sum = weights.reduce((acc, w) => (w > 0 ? acc + w : acc), 0);
+  if (sum <= 0) return out;
+  let used = 0;
+  const rests = weights.map((raw, i) => {
+    const exact = (raw * target) / sum;
+    const base = Math.floor(exact + 1e-9);
+    out[i] = base;
+    used += base;
+    return { i, rest: exact - base, raw };
+  });
+  rests.sort((a, b) => b.rest - a.rest || b.raw - a.raw || a.i - b.i);
+  for (let n = 0; used < target; n++) {
+    out[rests[n % rests.length].i] += 1;
+    used += 1;
+  }
+  return out;
+}
+
 export type FingerprintState = "match" | "suspicious" | "fake";
 
 // Mirrors integrity.FingerprintState on the Go side. A different family or a
@@ -190,15 +288,28 @@ function claimDiffers(requested: string, family: string, topModel: string): bool
   return false;
 }
 
-// Rebuilds the total against the current fingerprint rule so reports saved
-// before it follow the same scoring. Never restores fingerprint points when
-// anti-cheat explicitly penalized the fingerprint section.
-export function presentedTotal<T extends { key: string; contribution: number; coefficient?: number; applicable?: boolean }>(
+// Rebuilds the total against the current fingerprint, injection, and flagship
+// K-line vision rules so reports saved earlier follow the same scoring. Never
+// restores points when anti-cheat explicitly penalized a section.
+export function presentedTotal<
+  T extends {
+    key: string;
+    label?: string;
+    contribution: number;
+    coefficient?: number;
+    applicable?: boolean;
+    known?: boolean;
+    points?: number;
+    max_points?: number;
+    weight?: number;
+  },
+>(
   score: number,
   parts: T[] | undefined,
   state: FingerprintState,
   anticheat?: DetectVerdict["anticheat"],
   effInj?: EffectiveInjection | null,
+  opts?: { model?: string; vision?: DetectVerdict["vision"]; mode?: string },
 ): { score: number; parts: T[] } {
   const rows = parts ? parts.map((item) => ({ ...item })) : [];
   let next = score;
@@ -209,6 +320,71 @@ export function presentedTotal<T extends { key: string; contribution: number; co
       if (sig.section) penalizedSet.add(sig.section);
     }
   }
+  const visionOCRHit = detectVisionOCRInjection(opts?.vision);
+  if (visionOCRHit) {
+    penalizedSet.add("vision");
+  }
+  const visionHiddenCheat = detectVisionHiddenCheat(opts?.vision);
+  if (visionHiddenCheat) {
+    penalizedSet.add("vision");
+    if (visionHiddenCheat.kind === "fixed_random_list") {
+      penalizedSet.add("fingerprint");
+    }
+  }
+
+  // Reconcile saved v11 channel-mode reports for flagship Claude 5+ / GPT 6+
+  // models where vision was stored as connectivity-only (max_points=1, weight=8):
+  // upgrade to full K-line vision accuracy (weight 15, 0..100) matching Go v12.
+  const strictVision = Boolean(opts?.model && requiresVisionAccuracy(opts.model));
+  const isChannel = opts?.mode === "channel";
+  if (isChannel && strictVision && opts?.vision && !opts.vision.error) {
+    const visRow = rows.find((item) => item.key === "vision");
+    if (visRow && visRow.applicable !== false && visRow.max_points === 1 && (visRow.weight ?? 0) === 8) {
+      const prevRecognized = Boolean(opts.vision.recognized && (visRow.points ?? 0) > 0);
+      const visPts =
+        penalizedSet.has("vision") || !prevRecognized || opts.vision.skipped
+          ? 0
+          : Math.max(0, Math.min(100, Math.round(opts.vision.score ?? 0)));
+      visRow.label = "识图能力";
+      visRow.weight = 15;
+      visRow.max_points = 100;
+      visRow.points = visPts;
+      const appIdx: number[] = [];
+      const appWeights: number[] = [];
+      rows.forEach((row, idx) => {
+        if (row.applicable === false) return;
+        const w = row.weight && row.weight > 0 ? row.weight : row.coefficient ?? 0;
+        if (w <= 0) return;
+        appIdx.push(idx);
+        appWeights.push(w);
+      });
+      const coeffs = distributeWeights(appWeights, 100);
+      let recomputed = 0;
+      for (let i = 0; i < appIdx.length; i++) {
+        const row = rows[appIdx[i]];
+        const oldCoeff = row.coefficient ?? 0;
+        const coeff = coeffs[i];
+        row.coefficient = coeff;
+        if (penalizedSet.has(row.key) || row.known === false) {
+          row.contribution = 0;
+        } else if (typeof row.points === "number" && typeof row.max_points === "number" && row.max_points > 0) {
+          row.contribution =
+            row.points <= 0
+              ? 0
+              : row.points >= row.max_points
+                ? coeff
+                : Math.floor((coeff * row.points) / row.max_points);
+        } else if (oldCoeff > 0) {
+          row.contribution = Math.round((coeff * row.contribution) / oldCoeff);
+        } else {
+          row.contribution = 0;
+        }
+        recomputed += row.contribution;
+      }
+      next = recomputed;
+    }
+  }
+
   for (const row of rows) {
     if (penalizedSet.has(row.key) && row.contribution !== 0) {
       next = Math.max(0, next - row.contribution);
@@ -462,7 +638,7 @@ const SOFT_DEEP_CHECKS = [
   "pdf_billing",
 ]; // beta/advanced & Tier-A channel characteristics: note rather than model-swap dilution
 
-export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVerdict | null {
+export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: string): ReportVerdict | null {
   const total = v.total;
   if (!total) return null;
   const parts = (total.parts ?? []).filter((p) => p.applicable);
@@ -475,6 +651,22 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
   if (cheated) {
     for (const sig of ac?.signals ?? []) {
       add("bad", "{title}：{detail}", { title: sig.title, detail: sig.detail || "" });
+    }
+  }
+  const visionOCRHit = detectVisionOCRInjection(v.vision);
+  const hasVisionOCRSig = Boolean(ac?.signals?.some((s) => s.code === "vision_ocr_injection"));
+  if (visionOCRHit && !hasVisionOCRSig) {
+    add("bad", "识图题外挂测量注入：探针暴露外部 K 线测量文本（{hit}），非模型自主看图", { hit: visionOCRHit });
+  }
+  const visionHiddenCheat = detectVisionHiddenCheat(v.vision);
+  const hasHiddenCheatSig = Boolean(
+    ac?.signals?.some((s) => s.code === "vision_hidden_cheat_instruction" || s.code === "vision_agent_file_tool"),
+  );
+  if (visionHiddenCheat && !hasHiddenCheatSig) {
+    if (visionHiddenCheat.kind === "fixed_random_list") {
+      add("bad", "暗藏固定随机数作弊指令：探针思考暴露上游隐藏伪造指纹指令（{hit}）", { hit: visionHiddenCheat.hit });
+    } else {
+      add("bad", "识图题工具读图壳伪装：探针思考暴露图片经外部文件工具绕过（{hit}）", { hit: visionHiddenCheat.hit });
     }
   }
 
@@ -642,6 +834,30 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
       add("warn", "推理表现偏低：{n}/100", { n: iq.score });
     }
   }
+  const vis = v.vision;
+  const strictVision = Boolean(model && requiresVisionAccuracy(model));
+  const hasVisionAntiCheat =
+    Boolean(visionOCRHit) ||
+    Boolean(visionHiddenCheat) ||
+    acCodes.has("vision_ocr_injection") ||
+    acCodes.has("vision_hidden_cheat_instruction") ||
+    acCodes.has("vision_agent_file_tool") ||
+    acCodes.has("vision_zero_token_replay");
+  if (strictVision && vis && !vis.error && !vis.skipped && !hasVisionAntiCheat) {
+    const visScore = typeof vis.score === "number" ? Math.round(vis.score) : 0;
+    const ansMax = vis.answer_max || 50;
+    const ansScore = typeof vis.answer_score === "number" ? vis.answer_score : 0;
+    if (!vis.recognized) {
+      add("warn", "旗舰模型识图未通过：未能从 K 线图读出有效整数");
+    } else if (ansScore === 0) {
+      add("warn", "旗舰模型 K 线精读未通过（{score}/100，期望 {expected}），疑似降智或识图链路异常", {
+        score: visScore,
+        expected: vis.question?.expected || "—",
+      });
+    } else if (ansScore < ansMax) {
+      add("note", "旗舰模型 K 线精读存在误差（{score}/100）", { score: visScore });
+    }
+  }
   const failedParts = parts.filter((p) => errored[p.key]);
   const failedWeight = failedParts.reduce((n, p) => n + (p.coefficient || 0), 0);
   if (failedParts.length > 0) add("note", "{n} 项请求失败，按 0 分计入", { n: failedParts.length });
@@ -650,7 +866,7 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState): ReportVer
   findings.sort((a, b) => order[a.tone] - order[b.tone]);
 
   const level: VerdictLevel =
-    cheated || fp === "fake" || Boolean(t?.sig_forged || t?.replay_confessed)
+    cheated || Boolean(visionOCRHit) || Boolean(visionHiddenCheat) || fp === "fake" || Boolean(t?.sig_forged || t?.replay_confessed)
       ? "fake"
       : weight > 0 && failedWeight / weight >= 0.4
         ? "unknown"

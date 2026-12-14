@@ -47,7 +47,7 @@ const SECTION_META: Record<string, { badge: "scored" | "ability" | "unscored" | 
   kimi_kvv: { badge: "kimi", desc: "依据 Moonshot 官方 KVV 套件，核验参数边界、128 字符工具名、Schema 正则防截断、异常工具拒收、严格 json_schema、流式 Prompt Token 基准与 K3 特性" },
   gpt_official: { badge: "gpt", desc: "核验 OpenAI /v1/responses 原生流式事件、非法参数边界防 200 软着陆、推理参数校验、service_tier 回显与加密推理块" },
   iq: { badge: "ability", desc: "9 道随机编码防背题精确求解推理题，归入模型能力实测（不计入渠道总分）" },
-  vision: { badge: "scored", desc: "20 根 K 线收盘价求和；主分仅计识图连通性，精读归入模型能力实测" },
+  vision: { badge: "scored", desc: "20 根 K 线收盘价求和；Claude 5+ / GPT 6+ 旗舰模型两项全额计入主分（权重 15），其余模型主分仅计识图连通性" },
 };
 
 const samplePayload = (sections: "all" | string[], preset?: "fast" | "standard" | "deep") =>
@@ -181,7 +181,7 @@ const items: Item[] = [
       { name: "sections", type: "string | array", required: false, note: "不传、all，或板块数组。all 包含缓存、识图、厂商原厂协议与 Token 膨胀检测" },
       { name: "thinking", type: "string", required: false, note: "只适用于 claude- 前缀。全量检测会跳过其他模型；只选它会返回 400" },
       { name: "保留", type: "string", required: true, note: "持久化保留 30 天（重启不丢），可通过 report_url 分享和扫码验签，不入全站公共历史" },
-      { name: "总分", type: "number", required: true, note: "全量检测为渠道真实度总分（不含推理与识图精读，单列在 verdict.capability）；仅测 iq/vision 时返回能力分。知识截止日期与 Token 膨胀检测不进总分" },
+      { name: "总分", type: "number", required: true, note: "全量检测为渠道真实度总分（Claude 5+ / GPT 6+ 含 20 根 K 线识图能力权重 15，其余模型仅计识图连通；推理单列在 verdict.capability）；仅测 iq/vision 时返回能力分。知识截止日期与 Token 膨胀检测不进总分" },
     ],
     responses: [],
   },
@@ -420,7 +420,7 @@ const items: Item[] = [
   "model": "claude-sonnet-5",
   "score": 96,
   "mode": "channel",
-  "scoring_version": "2026-12-13-v11-channel-split",
+  "scoring_version": "2026-12-14-v12-flagship-vision",
   "issued_at": "2026-12-13T12:00:00Z",
   "expires_at": 1798804800,
   "sig": "0123456789abcdef",

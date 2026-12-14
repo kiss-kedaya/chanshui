@@ -2,14 +2,36 @@ package integrity
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 var (
-	oFamily    = regexp.MustCompile(`^o[134](?:[.-]|$)`)
-	stepFamily = regexp.MustCompile(`^step(?:\d|[.-]|$)`)
-	sweFamily  = regexp.MustCompile(`^swe(?:\d|[.-]|$)`)
+	oFamily          = regexp.MustCompile(`^o[134](?:[.-]|$)`)
+	stepFamily       = regexp.MustCompile(`^step(?:\d|[.-]|$)`)
+	sweFamily        = regexp.MustCompile(`^swe(?:\d|[.-]|$)`)
+	claudeMajorVerRe = regexp.MustCompile(`^claude[-.](?:[a-z]+[-.])?([0-9]{1,2})(?:$|[^0-9])`)
+	gptMajorVerRe    = regexp.MustCompile(`^(?:gpt|chatgpt|codex)[-.]([0-9]{1,2})(?:$|[^0-9])`)
 )
+
+// RequiresVisionAccuracy reports whether the claimed model belongs to the
+// flagship Claude 5+ (opus/sonnet/haiku/fable/mythos 5.x+) or GPT 6+ series,
+// for which full 20-bar K-line chart accuracy (0..100, weight 15) enters the
+// main channel score instead of connectivity-only (weight 8).
+func RequiresVisionAccuracy(model string) bool {
+	m := stripRoutingVariantSuffix(unqualifiedModel(model))
+	if sub := claudeMajorVerRe.FindStringSubmatch(m); len(sub) == 2 {
+		if major, err := strconv.Atoi(sub[1]); err == nil && major >= 5 {
+			return true
+		}
+	}
+	if sub := gptMajorVerRe.FindStringSubmatch(m); len(sub) == 2 {
+		if major, err := strconv.Atoi(sub[1]); err == nil && major >= 6 {
+			return true
+		}
+	}
+	return false
+}
 
 func ModelFamily(model string) string {
 	m := unqualifiedModel(model)

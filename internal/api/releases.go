@@ -63,6 +63,14 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.118", Title: "掺水？ v0.1.118", PublishedAt: "2026-12-14T15:00:00Z", Date: "2026-12-14",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.118",
+		Items: []string{
+			"Claude 5+（含 fable-5*）与 GPT 6+ 旗舰模型恢复 20 根 K 线识图能力全额主分权重（weight=15，0–100 计入主分，精读未过不再给满分并触发疑点预警；老代际及其他模型维持识图连通权重 8），已存历史报告同步纠偏",
+			"新增识图外挂测量注入（vision_ocr_injection）与暗藏固定随机数/读图壳作弊指令检测（1,000 份线上报告回测 4/4 命中、0 误报），命中即清零板块并直判针对性作假，同步全 6 语与鉴定证书",
+		},
+	},
+	{
 		Tag: "v0.1.117", Title: "掺水？ v0.1.117", PublishedAt: "2026-12-14T14:10:00Z", Date: "2026-12-14",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.117",
 		Items: []string{
