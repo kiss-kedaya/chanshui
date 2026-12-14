@@ -2,13 +2,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import AnimatedNumber from "@/components/AnimatedNumber";
+import ElapsedTime, { DetectionTiming } from "@/components/ElapsedTime";
 import Hint from "@/components/Hint";
 import Icon from "@/components/Icon";
 import ResultSkeleton from "@/components/ResultSkeleton";
-import { CertMeta, DetectVerdict } from "@/lib/api";
+import { CertMeta, DetectVerdict, Probe } from "@/lib/api";
 import { buildBattleReportMarkdown, downloadCertificatePNG } from "@/lib/certificate-export";
 import { translateError } from "@/lib/error-i18n";
-import { channelChips, deepseekChannelChips, detectVisionHiddenCheat, detectVisionOCRInjection, FingerprintState, gptChannelChips, kimiChannelChips, reportVerdict } from "@/lib/report-view";
+import { channelChips, channelChipTip, deepseekChannelChips, detectVisionHiddenCheat, detectVisionOCRInjection, FingerprintState, gptChannelChips, kimiChannelChips, reportVerdict } from "@/lib/report-view";
 import { formatLocaleNumber, useI18n } from "@/lib/i18n";
 import { formatTokenTotal } from "@/lib/token-usage";
 
@@ -55,6 +56,8 @@ export default function ScoreHero({
   claude,
   loading,
   progress,
+  probes,
+  timing,
   reportId,
   model,
   createdAt,
@@ -68,6 +71,8 @@ export default function ScoreHero({
   claude: boolean;
   loading: boolean;
   progress?: { done: number; total: number };
+  probes?: Probe[];
+  timing?: DetectionTiming;
   reportId?: string;
   model?: string;
   createdAt?: string;
@@ -79,6 +84,7 @@ export default function ScoreHero({
   const { t: tr, lang, locale } = useI18n();
   const [certBusy, setCertBusy] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
+  const [showAllFindings, setShowAllFindings] = useState(false);
   const mdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightTimersRef = useRef<Map<HTMLElement, ReturnType<typeof setTimeout>>>(new Map());
   useEffect(() => {
@@ -102,6 +108,8 @@ export default function ScoreHero({
         : 0;
     const pendingR = 14;
     const pendingC = 2 * Math.PI * pendingR;
+    const runningProbes = (probes || []).filter((p) => p.status === "running").slice(0, 3);
+    const failedCount = (probes || []).filter((p) => p.status === "error").length;
     return (
       <section className="result-card score-hero is-pending" aria-busy="true">
         <h2 className="sh-kicker">{tr("检测结论")}</h2>
@@ -147,6 +155,27 @@ export default function ScoreHero({
             >
               <div style={{ transform: "scaleX(" + Math.min(1, progress.done / progress.total) + ")" }} />
             </div>
+            {(timing || runningProbes.length > 0 || failedCount > 0) && (
+              <div className="sh-pending-live">
+                {timing && (
+                  <span className="sh-pending-elapsed">
+                    <ElapsedTime timing={timing} active={loading} />
+                  </span>
+                )}
+                {runningProbes.length > 0 && (
+                  <span className="sh-pending-running">
+                    {tr("正在跑：{items}", {
+                      items: runningProbes.map((p) => tr(p.name)).join(" · "),
+                    })}
+                  </span>
+                )}
+                {failedCount > 0 && (
+                  <span className="sh-pending-err">
+                    {tr("{n} 项失败", { n: failedCount })}
+                  </span>
+                )}
+              </div>
+            )}
             <p className="sh-lede">{tr("检测完成后在这里给出结论")}</p>
           </>
         ) : (
@@ -156,7 +185,7 @@ export default function ScoreHero({
     );
   }
   const real = result.findings.filter((item) => item.tone !== "note").length;
-  const shown = result.findings.slice(0, SHOWN);
+  const shown = showAllFindings ? result.findings : result.findings.slice(0, SHOWN);
   const more = result.findings.length - shown.length;
   const parts = (total.parts ?? []).filter((item) => item.applicable);
   const isChannelMode = total.mode === "channel";
@@ -276,8 +305,11 @@ export default function ScoreHero({
       force_cache: "card-forcecache",
       claude_deep: "card-deep",
       hidden: "card-injection",
+      anticheat: "card-anticheat",
+      "probe-timeline": "probe-timeline",
     };
     const el =
+      document.getElementById(partKey) ||
       document.getElementById(`card-${partKey}`) ||
       (aliasMap[partKey] ? document.getElementById(aliasMap[partKey]) : null);
     if (!el) return;
@@ -388,13 +420,63 @@ export default function ScoreHero({
           <p className="sh-lede">{ledeText}</p>
           {shown.length > 0 && (
             <ul className="sh-findings">
-              {shown.map((item, index) => (
-                <li key={index} data-tone={item.tone}>
-                  {tr(item.text, translateFindingVars(item.vars, tr))}
-                </li>
-              ))}
+              {shown.map((item, index) => {
+                const target = item.targetCard;
+                const label = tr(item.text, translateFindingVars(item.vars, tr));
+                if (target) {
+                  return (
+                    <li
+                      key={index}
+                      className="sh-finding is-clickable"
+                      data-target={target}
+                      role="button"
+                      tabIndex={0}
+                      title={tr("点击跳转至对应证据卡片")}
+                      onClick={() => jumpToEvidenceCard(target)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          jumpToEvidenceCard(target);
+                        }
+                      }}
+                      data-tone={item.tone}
+                    >
+                      {label}
+                      <Icon name="arrow" width="12" height="12" className="sh-finding-jump" />
+                    </li>
+                  );
+                }
+                return (
+                  <li key={index} data-tone={item.tone}>
+                    {label}
+                  </li>
+                );
+              })}
               {more > 0 && (
-                <li data-tone="note">{tr("另有 {n} 项，见下方各卡片", { n: more })}</li>
+                <li data-tone="note" className="sh-findings-more-item">
+                  <button
+                    type="button"
+                    className="sh-findings-toggle"
+                    aria-expanded="false"
+                    onClick={() => setShowAllFindings(true)}
+                  >
+                    <span>{tr("另有 {n} 项，见下方各卡片", { n: more })}</span>
+                    <Icon name="chevron" width="12" height="12" />
+                  </button>
+                </li>
+              )}
+              {showAllFindings && result.findings.length > SHOWN && (
+                <li data-tone="note" className="sh-findings-more-item">
+                  <button
+                    type="button"
+                    className="sh-findings-toggle is-expanded"
+                    aria-expanded="true"
+                    onClick={() => setShowAllFindings(false)}
+                  >
+                    <span>{tr("收起多余疑点")}</span>
+                    <Icon name="chevron" width="12" height="12" />
+                  </button>
+                </li>
               )}
             </ul>
           )}
@@ -517,12 +599,20 @@ export default function ScoreHero({
       {showClaudeChannel && (
         <div className="sh-channel">
           <span className="sh-channel-label">{tr("Claude 渠道")}</span>
-          {chips.map((chip) => (
-            <span className="sh-chip is-pill" key={chip.key} data-state={chip.state}>
-              <i>{tr(chip.label)}</i>
-              <b>{tr(chip.value)}</b>
-            </span>
-          ))}
+          {chips.map((chip) => {
+            const tip = channelChipTip("claude", chip.key);
+            return (
+              <span
+                className="sh-chip is-pill"
+                key={chip.key}
+                title={tip ? tr(tip) : undefined}
+                data-state={chip.state}
+              >
+                <i>{tr(chip.label)}</i>
+                <b>{tr(chip.value)}</b>
+              </span>
+            );
+          })}
           {!verdict.claude_deep && (
             <p className="sh-hint">{tr("勾选「Claude 深度体检」可得到现签、0 注入、ccmax、正文绑定与反劫持结论。")}</p>
           )}
@@ -531,50 +621,72 @@ export default function ScoreHero({
       {dsChips.length > 0 && (
         <div className="sh-channel">
           <span className="sh-channel-label">{tr("DeepSeek 渠道")}</span>
-          {dsChips.map((chip) => (
-            <span className="sh-chip is-pill" key={chip.key} data-state={chip.state}>
-              <i>{tr(chip.label)}</i>
-              <b>{tr(chip.value)}</b>
-            </span>
-          ))}
+          {dsChips.map((chip) => {
+            const tip = channelChipTip("deepseek", chip.key);
+            return (
+              <span
+                className="sh-chip is-pill"
+                key={chip.key}
+                title={tip ? tr(tip) : undefined}
+                data-state={chip.state}
+              >
+                <i>{tr(chip.label)}</i>
+                <b>{tr(chip.value)}</b>
+              </span>
+            );
+          })}
         </div>
       )}
       {kimiChips.length > 0 && (
         <div className="sh-channel">
           <span className="sh-channel-label">{tr("Kimi KVV")}</span>
-          {kimiChips.map((chip) => (
-            <span className="sh-chip is-pill" key={chip.key} data-state={chip.state}>
-              <i>{tr(chip.label)}</i>
-              <b>{tr(chip.value)}</b>
-            </span>
-          ))}
+          {kimiChips.map((chip) => {
+            const tip = channelChipTip("kimi", chip.key);
+            return (
+              <span
+                className="sh-chip is-pill"
+                key={chip.key}
+                title={tip ? tr(tip) : undefined}
+                data-state={chip.state}
+              >
+                <i>{tr(chip.label)}</i>
+                <b>{tr(chip.value)}</b>
+              </span>
+            );
+          })}
         </div>
       )}
       {gptChips.length > 0 && (
         <div className="sh-channel">
           <span className="sh-channel-label">{tr("GPT 渠道")}</span>
-          {gptChips.map((chip) => (
-            <span className="sh-chip is-pill" key={chip.key} data-state={chip.state}>
-              <i>{tr(chip.label)}</i>
-              <b>{tr(chip.value)}</b>
-            </span>
-          ))}
+          {gptChips.map((chip) => {
+            const tip = channelChipTip("gpt", chip.key);
+            return (
+              <span
+                className="sh-chip is-pill"
+                key={chip.key}
+                title={tip ? tr(tip) : undefined}
+                data-state={chip.state}
+              >
+                <i>{tr(chip.label)}</i>
+                <b>{tr(chip.value)}</b>
+              </span>
+            );
+          })}
         </div>
       )}
-      {reportId && !loading && (
+      {reportId && !loading && !compactQuickActions && (
         <div className="sh-quick-actions">
-          {!compactQuickActions && (
-            <button
-              type="button"
-              className="btn-primary sh-quick-btn"
-              disabled={certBusy}
-              onClick={handleQuickDownloadCert}
-            >
-              <Icon name="shield" width="14" height="14" />
-              <span>{certBusy ? tr("生成中…") : tr("导出鉴定证书")}</span>
-            </button>
-          )}
-          {!compactQuickActions && onOpenCertModal && (
+          <button
+            type="button"
+            className="btn-primary sh-quick-btn"
+            disabled={certBusy}
+            onClick={handleQuickDownloadCert}
+          >
+            <Icon name="shield" width="14" height="14" />
+            <span>{certBusy ? tr("生成中…") : tr("导出鉴定证书")}</span>
+          </button>
+          {onOpenCertModal && (
             <button
               type="button"
               className="btn-secondary sh-quick-btn"

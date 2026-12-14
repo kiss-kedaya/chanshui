@@ -90,7 +90,11 @@ func Check(ctx context.Context, c Caller, model string) (Verdict, error) {
 		return Verdict{Err: err.Error()}, err
 	}
 	if m.Err != "" || m.Status != 200 {
-		return Verdict{Err: m.Err}, fmt.Errorf("thinking request failed: HTTP %d %s", m.Status, m.Err)
+		msg := strings.TrimSpace(m.Err)
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", m.Status)
+		}
+		return Verdict{Err: msg}, errors.New(msg)
 	}
 	return audit(ctx, c, model, "", probePrompt, m)
 }

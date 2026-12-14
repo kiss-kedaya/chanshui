@@ -69,6 +69,28 @@
   gap: 12px;
   align-items: end;
 }
+.input-clean-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin: 7px 0 0;
+  padding: 5px 10px;
+  border-radius: var(--r-ctrl);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--accent-light);
+  color: color-mix(in srgb, var(--accent) 78%, var(--ink));
+  font-size: 12px;
+  line-height: 1.35;
+}
+.input-clean-toast svg {
+  flex: none;
+  color: var(--accent);
+}
+.input-clean-toast > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .model-protocol-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.52fr) minmax(0, 0.85fr);
@@ -972,11 +994,21 @@ html[data-mode="dark"] .preset-card.is-selected {
 .model-loading {
   min-height: 0;
 }
+.model-popover-head {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.model-popover-head strong {
+  white-space: nowrap;
+}
 .model-popover-meta {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  justify-content: flex-end;
+  gap: 6px 8px;
   min-width: 0;
+  margin-left: auto;
 }
 .model-popover-sync {
   display: inline-flex;
@@ -985,6 +1017,41 @@ html[data-mode="dark"] .preset-card.is-selected {
   color: var(--accent);
   font-size: 11px;
   white-space: nowrap;
+}
+.model-popover-fetch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+  border-radius: var(--r-chip);
+  background: var(--accent-light);
+  color: color-mix(in srgb, var(--accent) 78%, var(--ink));
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 560;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) ease,
+    border-color var(--t-fast) ease,
+    transform var(--t-press) var(--ease-press);
+}
+.model-popover-fetch:active:not(:disabled) {
+  transform: scale(var(--press));
+}
+.model-popover-fetch:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 1px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .model-popover-fetch:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
 }
 .model-family-bar {
   display: flex;

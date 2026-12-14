@@ -1055,3 +1055,54 @@ func TestIsReasoningModel(t *testing.T) {
 		}
 	}
 }
+
+func TestRunInlineSSEConcurrencyAndRetryLaterSkip(t *testing.T) {
+	cases := []struct {
+		name string
+		code string
+		msg  string
+	}{
+		{name: "concurrency_code", code: "gateway_concurrency_limit", msg: "Too many active requests"},
+		{name: "concurrent_message", code: "upstream_error", msg: "Max concurrent sessions reached"},
+		{name: "please_retry_later", code: "busy", msg: "System overloaded, please retry later"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("event: response.failed\n" +
+					fmt.Sprintf(`data: {"type":"response.failed","response":{"id":"resp_conc_1","object":"response","error":{"code":%q,"message":%q}}}`, tc.code, tc.msg) + "\n\n"))
+			}))
+			defer srv.Close()
+
+			v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "test-key", HTTP: srv.Client()}, "gpt-5.4", 10)
+			if v.Status != "unknown" || v.HardTotal != 0 {
+				t.Fatalf("transient concurrency SSE error must skip, got status=%q hard=%d/%d checks=%+v", v.Status, v.HardPassed, v.HardTotal, v.Checks)
+			}
+			wire := findCheck(t, v.Checks, "responses_wire")
+			if !wire.Skipped || wire.Pass {
+				t.Fatalf("responses_wire = %+v, want skipped", wire)
+			}
+		})
+	}
+}
+
+func TestMaxConcurrencyCapsAndFriendlyTransportError(t *testing.T) {
+	if maxConcurrency != 2 {
+		t.Fatalf("maxConcurrency = %d, want 2", maxConcurrency)
+	}
+	if got := probeTimeout(120, 45); got != 45 {
+		t.Fatalf("probeTimeout(120, 45) = %d, want 45", got)
+	}
+	if got := probeTimeout(120, 60); got != 60 {
+		t.Fatalf("probeTimeout(120, 60) = %d, want 60", got)
+	}
+
+	chk, unsupported := evalResponsesWire(responsesResult{}, fmt.Errorf(`Post "https://secret-relay.example.com/v1/responses": context deadline exceeded`), "auto")
+	if unsupported || !chk.Skipped || chk.Pass {
+		t.Fatalf("evalResponsesWire transport error = %+v unsupported=%v", chk, unsupported)
+	}
+	if !strings.Contains(chk.Detail, "上游响应超时") || strings.Contains(chk.Detail, "secret-relay.example.com") {
+		t.Fatalf("expected FriendlyError redacted timeout in detail, got %q", chk.Detail)
+	}
+}

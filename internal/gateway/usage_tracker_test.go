@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -107,5 +108,59 @@ func TestClientUsageTracksAllProtocolsWithoutDoubleCountingCache(t *testing.T) {
 	wantTotal := wantIn + wantOut + wantCR + wantCW
 	if snap.InputTokens != wantIn || snap.OutputTokens != wantOut || snap.CacheReadTokens != wantCR || snap.CacheWriteTokens != wantCW || snap.TotalTokens != wantTotal || snap.Requests != 5 {
 		t.Fatalf("snapshot = %+v, want in=%d out=%d cr=%d cw=%d total=%d req=5", snap, wantIn, wantOut, wantCR, wantCW, wantTotal)
+	}
+}
+
+func TestUsageTrackerDeepSeekPromptCacheMissCountsAsInputNotCacheWrite(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			var reqBody map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			if stream, _ := reqBody["stream"].(bool); stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_cache_hit_tokens\":50,\"prompt_cache_miss_tokens\":150}}\n\ndata: [DONE]\n\n"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],
+				"usage":{
+					"prompt_tokens":300,
+					"completion_tokens":20,
+					"prompt_cache_hit_tokens":120,
+					"prompt_cache_miss_tokens":180
+				}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	tracker := &UsageTracker{}
+	c := Client{BaseURL: srv.URL, Key: "sk-test", NoRetry: true, HTTP: srv.Client(), Usage: tracker}
+
+	m, err := c.CallMessages(context.Background(), CallRequest{Model: "deepseek-chat", Prompt: "hi", MaxTokens: 16})
+	if err != nil {
+		t.Fatalf("CallMessages deepseek: %v", err)
+	}
+	// Preserve Metrics write-chain invariant for cachecheck & inject (Input + Write == miss).
+	if m.InputTokens != 0 || m.CacheRead != 120 || m.CacheCreation5m != 180 || !m.CacheWriteReported {
+		t.Fatalf("unexpected Metrics for deepseek: in=%d read=%d write=%d writeRep=%v", m.InputTokens, m.CacheRead, m.CacheCreation5m, m.CacheWriteReported)
+	}
+
+	// Verify PostChatRaw JSON and SSE paths both record uncached miss under InputTokens, not CacheWriteTokens.
+	if _, err := c.PostChatRaw(context.Background(), "/chat/completions", map[string]any{"model": "deepseek-chat", "messages": []any{}}, 5); err != nil {
+		t.Fatalf("PostChatRaw JSON deepseek: %v", err)
+	}
+	if _, err := c.PostChatRaw(context.Background(), "/chat/completions", map[string]any{"model": "deepseek-chat", "stream": true, "messages": []any{}}, 5); err != nil {
+		t.Fatalf("PostChatRaw SSE deepseek: %v", err)
+	}
+
+	snap := tracker.Snapshot()
+	// 2x JSON (in=180, out=20, cr=120, cw=0) + 1x SSE (in=150, out=10, cr=50, cw=0)
+	if snap.InputTokens != 510 || snap.OutputTokens != 50 || snap.CacheReadTokens != 290 || snap.CacheWriteTokens != 0 || snap.TotalTokens != 850 || snap.Requests != 3 {
+		t.Fatalf("deepseek usage snapshot = %+v, want in=510 out=50 cr=290 cw=0 total=850 req=3", snap)
 	}
 }

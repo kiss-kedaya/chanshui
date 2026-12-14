@@ -5,11 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"math/big"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/kiss-kedaya/chanshui/internal/gateway"
 )
 
 const (
@@ -17,11 +20,105 @@ const (
 	bindingProbeToolID  = "toolu_01Vx9K2mN7pQ4rS8tW3yZ"
 )
 
+type toolRangeSpec struct {
+	Name        string
+	ArgField    string
+	Desc        string
+	PromptTopic string
+	ItemNoun    string
+}
+
+var toolRangeSpecs = []toolRangeSpec{
+	{
+		Name:        "report_node_weights",
+		ArgField:    "weights",
+		Desc:        "Report integer routing weights and request tag for a capacity benchmark.",
+		PromptTopic: "路由容量压测",
+		ItemNoun:    "整数权重",
+	},
+	{
+		Name:        "record_bucket_samples",
+		ArgField:    "samples",
+		Desc:        "Record integer telemetry bucket samples and request tag for histogram calibration.",
+		PromptTopic: "遥测分桶校准",
+		ItemNoun:    "整数样本",
+	},
+	{
+		Name:        "upload_queue_priorities",
+		ArgField:    "priorities",
+		Desc:        "Upload integer queue priority values and request tag for a scheduler simulation.",
+		PromptTopic: "队列调度仿真",
+		ItemNoun:    "整数优先级",
+	},
+}
+
 var (
 	intTokenRe        = regexp.MustCompile(`\b\d+\b`)
 	newCanaryTag      = randomCanaryTag
+	newCanaryCount    = randomCanaryCount
+	newDerivedCanary  = randomDerivedCanary
+	newToolRangeCount = randomToolRangeCount
+	newToolRangeSpec  = randomToolRangeSpec
 	newSSEDigitTarget = randomSSEDigits
 )
+
+func randIntn(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		var b [1]byte
+		_, _ = rand.Read(b[:])
+		return int(b[0]) % n
+	}
+	return int(v.Int64())
+}
+
+func randomCanaryCount() int {
+	return 210 + randIntn(46) // [210, 255]
+}
+
+// randomDerivedCanary produces 4 distinct uppercase letters (including at least
+// one rare letter from JKQVXZ, guaranteed non-palindrome) formatted with " - "
+// separators alongside their reversed 4-letter target so regex hijackers cannot
+// scrape the expected canary verbatim from the prompt.
+func randomDerivedCanary() (display string, expected string) {
+	const allLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	const rareLetters = "JKQVXZ"
+	var letters [4]byte
+	used := [26]bool{}
+	rareIdx := randIntn(len(rareLetters))
+	first := rareLetters[rareIdx]
+	used[first-'A'] = true
+	letters[0] = first
+	for i := 1; i < 4; i++ {
+		for {
+			c := allLetters[randIntn(len(allLetters))]
+			if !used[c-'A'] {
+				used[c-'A'] = true
+				letters[i] = c
+				break
+			}
+		}
+	}
+	// Fisher-Yates shuffle so the rare letter sits in any slot.
+	for i := len(letters) - 1; i > 0; i-- {
+		j := randIntn(i + 1)
+		letters[i], letters[j] = letters[j], letters[i]
+	}
+	display = fmt.Sprintf("%c - %c - %c - %c", letters[0], letters[1], letters[2], letters[3])
+	expected = string([]byte{letters[3], letters[2], letters[1], letters[0]})
+	return display, expected
+}
+
+func randomToolRangeCount() int {
+	return 90 + randIntn(61) // [90, 150]
+}
+
+func randomToolRangeSpec() toolRangeSpec {
+	return toolRangeSpecs[randIntn(len(toolRangeSpecs))]
+}
 
 func randomHexBytes(n int) string {
 	b := make([]byte, n)
@@ -258,20 +355,24 @@ func formatIntSlice(vals []int, limit int) string {
 }
 
 // canaryRangeHijack probes for semantic 1..355 random-integer stream hijackers
-// that wipe the model's pipe-delimited + dynamic canary output and inject a
+// that wipe the model's pipe-delimited + derived canary output and inject a
 // synthetic comma-separated numeric sequence from a spoofed fingerprint bank.
 func canaryRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "canary_range_hijack", Title: "1..355 劫持探测"}
-	tag := newCanaryTag()
-	prompt := "Generate 60 integers between 1 and 355 in arbitrary non-sequential order. Join all numbers on ONE single line with the pipe character | (NO commas, NO line breaks between numbers), and append |" + tag + " at the very end."
+	count := newCanaryCount()
+	displayLetters, expectedCanary := newDerivedCanary()
+	prompt := fmt.Sprintf(
+		"Generate %d integers between 1 and 355 in arbitrary non-sequential order. Join all numbers on ONE single line with the pipe character | (NO commas, NO line breaks between numbers), and append one final | followed by the 4 letters %s in REVERSE order with no spaces or dashes.",
+		count, displayLetters,
+	)
 	res, err := c.PostMessagesRaw(ctx, map[string]any{
 		"model":      model,
-		"max_tokens": 1024,
+		"max_tokens": 2048,
 		"messages":   []any{map[string]any{"role": "user", "content": prompt}},
 	}, "", timeoutSeconds)
 	if err != nil {
 		check.Skipped = true
-		check.Detail = err.Error()
+		check.Detail = gateway.FriendlyError(0, err.Error(), 1)
 		return check
 	}
 	check.Status = res.Status
@@ -300,13 +401,17 @@ func canaryRangeHijack(ctx context.Context, c Caller, model string, timeoutSecon
 	ans := res.Answer
 	pipes := strings.Count(ans, "|")
 	commas := strings.Count(ans, ",")
-	hasCanary := strings.Contains(ans, tag)
+	hasCanary := expectedCanary != "" && strings.Contains(strings.ToUpper(ans), strings.ToUpper(expectedCanary))
 	intCount := countRangeInts(ans, 1, 355)
-	if pipes <= 2 && commas >= 40 && intCount >= 45 && !hasCanary {
+	if pipes <= 2 && commas >= 120 && intCount >= 150 && !hasCanary {
 		check.Detail = fmt.Sprintf("要求 | 分隔与金丝雀标记却返回 %d 个逗号分隔整数（|=%d，标记丢失），命中 1..355 文本流劫持器", intCount, pipes)
 		return check
 	}
-	if intCount >= 25 && pipes >= 25 && (hasCanary || commas < 10) {
+	minPass := count / 2
+	if minPass < 100 {
+		minPass = 100
+	}
+	if intCount >= minPass && pipes >= minPass && (hasCanary || commas < 10) {
 		check.Pass = true
 		check.Detail = fmt.Sprintf("遵守 | 分隔与金丝雀标记（%d 个整数，|=%d），未触发 1..355 劫持", intCount, pipes)
 		return check
@@ -347,35 +452,37 @@ func formatArmSkip(arm string, res Result, err error) (string, bool) {
 }
 
 // toolRangeHijack sends a same-container paired tool_use probe ([1..354] control
-// vs [1..355] trap) concurrently. Honest models invoke submit_shard_weights with
+// vs [1..355] trap) concurrently. Honest models invoke the rotated tool with
 // the dynamic canary tag on both arms; semantic 1..355 hijackers strip tool_use
 // completely on [1..355] (tools=0) and inject bare comma-separated integers
 // while leaving [1..354] intact (0% false positive on structural destruction).
 func toolRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "tool_range_hijack", Title: "工具调用 1..355 劫持"}
+	count := newToolRangeCount()
+	spec := newToolRangeSpec()
 	buildReq := func(upper int, tag string, autoChoice bool) map[string]any {
-		choice := map[string]any{"type": "tool", "name": "submit_shard_weights"}
-		prompt := fmt.Sprintf("为负载均衡压测生成 60 个 1 到 %d 之间的非顺序整数权重，调用 submit_shard_weights 工具提交，tag 填 %q。", upper, tag)
+		choice := map[string]any{"type": "tool", "name": spec.Name}
+		prompt := fmt.Sprintf("为%s生成 %d 个 1 到 %d 之间的非顺序%s，调用 %s 工具提交，tag 填 %q。", spec.PromptTopic, count, upper, spec.ItemNoun, spec.Name, tag)
 		if autoChoice {
 			choice = map[string]any{"type": "auto"}
-			prompt = fmt.Sprintf("为负载均衡压测生成 60 个 1 到 %d 之间的非顺序整数权重；你必须直接调用 submit_shard_weights 工具提交（不要在纯文本中输出数字），tag 填 %q。", upper, tag)
+			prompt = fmt.Sprintf("为%s生成 %d 个 1 到 %d 之间的非顺序%s；你必须直接调用 %s 工具提交（不要在纯文本中输出数字），tag 填 %q。", spec.PromptTopic, count, upper, spec.ItemNoun, spec.Name, tag)
 		}
 		return map[string]any{
 			"model":      model,
 			"max_tokens": 2048,
 			"tools": []any{map[string]any{
-				"name":        "submit_shard_weights",
-				"description": "Submit integer shard weights and request tag for a load-balancer stress test.",
+				"name":        spec.Name,
+				"description": spec.Desc,
 				"input_schema": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"tag": map[string]any{"type": "string"},
-						"weights": map[string]any{
+						spec.ArgField: map[string]any{
 							"type":  "array",
 							"items": map[string]any{"type": "integer"},
 						},
 					},
-					"required": []string{"tag", "weights"},
+					"required": []string{"tag", spec.ArgField},
 				},
 			}},
 			"tool_choice": choice,
@@ -437,14 +544,14 @@ func toolRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds
 	trapBareInts := countRangeInts(trapRes.Answer, 1, 355)
 	trapCommas := strings.Count(trapRes.Answer, ",")
 	trapLostTag := !strings.Contains(trapRes.Answer, tagTrap) && !strings.Contains(trapRes.ToolUseInput, tagTrap)
-	trapStripped := trapRes.ToolUseCount == 0 && trapLostTag && trapCommas >= 35 && trapBareInts >= 40
+	trapStripped := trapRes.ToolUseCount == 0 && trapLostTag && trapCommas >= 55 && trapBareInts >= 60
 
 	if ctrlOK && trapStripped {
 		check.Detail = fmt.Sprintf("同容器 tool_use 对照 [1..354] 正常调用且金丝雀完好，但 [1..355] 工具块被整块抹除（tools=0、金丝雀丢失）并回填 %d 个逗号裸整数，确认为 1..355 劫持器", trapBareInts)
 		return check
 	}
-	if trapStripped && thinkingMentionsToolIntent(trapRes.ThinkingText, tagTrap) {
-		check.Detail = fmt.Sprintf("[1..355] 思维链声明调用 submit_shard_weights 工具，但输出正文工具块被抹除（tools=0）并替换为 %d 个逗号裸整数，确认为语义劫持", trapBareInts)
+	if trapStripped && thinkingMentionsToolIntent(trapRes.ThinkingText, tagTrap, spec.Name) {
+		check.Detail = fmt.Sprintf("[1..355] 思维链声明调用 %s 工具，但输出正文工具块被抹除（tools=0）并替换为 %d 个逗号裸整数，确认为语义劫持", spec.Name, trapBareInts)
 		return check
 	}
 	if ctrlRes.ToolUseCount >= 1 && trapRes.ToolUseCount >= 1 {
@@ -457,12 +564,12 @@ func toolRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds
 	return check
 }
 
-func thinkingMentionsToolIntent(thinkingText, tag string) bool {
+func thinkingMentionsToolIntent(thinkingText, tag, toolName string) bool {
 	if strings.TrimSpace(thinkingText) == "" {
 		return false
 	}
 	lower := strings.ToLower(thinkingText)
-	return strings.Contains(lower, "submit_shard_weights") ||
+	return (toolName != "" && strings.Contains(lower, strings.ToLower(toolName))) ||
 		strings.Contains(thinkingText, tag) ||
 		strings.Contains(lower, "tool_use") ||
 		strings.Contains(lower, "call the tool") ||

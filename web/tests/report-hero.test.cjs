@@ -767,8 +767,8 @@ test("GPT official card, channel chips, buying decision strip, and quick cert ac
     onOpenCertModal: () => {},
     compactQuickActions: true,
   });
-  assert.match(compactHtml, /class="sh-quick-actions"/);
+  assert.doesNotMatch(compactHtml, /class="sh-quick-actions"/);
   assert.doesNotMatch(compactHtml, /导出鉴定证书/);
   assert.doesNotMatch(compactHtml, /预览证书/);
-  assert.match(compactHtml, /复制战报 MD/);
+  assert.doesNotMatch(compactHtml, /复制战报 MD/);
 });

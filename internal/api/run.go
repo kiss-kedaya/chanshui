@@ -14,6 +14,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/kimicheck"
 
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"fmt"
 	"github.com/kiss-kedaya/chanshui/internal/inject"
@@ -26,6 +27,7 @@ import (
 	"math"
 	"math/rand"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -213,21 +215,54 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 }
 
 type dynamicTrapRun struct {
-	trap        fingerprint.DynamicTrap
-	out         fingerprint.Output
-	ev          map[string]any
-	nums        []int
-	anchorFound bool
-	usable      bool
-	err         string
-	attr        fingerprint.Attribution
+	trap   fingerprint.DynamicTrap
+	out    fingerprint.Output
+	ev     map[string]any
+	nums   []int
+	eval   dynamicTrapEval
+	ms     int64
+	usable bool
+	err    string
+	attr   fingerprint.Attribution
+}
+
+func numericProbeMaxTokens(bank *fingerprint.Bank, model string) int {
+	if ref := bank.NumericModel(model); ref != nil && ref.ReferenceSamples > 0 {
+		return 16384
+	}
+	switch integrity.ModelFamily(model) {
+	case "deepseek", "kimi", "glm", "minimax":
+		return 16384
+	}
+	return 4096
+}
+
+func medianInt64(vals []int64) int64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	cp := append([]int64(nil), vals...)
+	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
+	mid := len(cp) / 2
+	if len(cp)%2 == 1 {
+		return cp[mid]
+	}
+	return (cp[mid-1] + cp[mid]) / 2
+}
+
+func newSessionPromptCacheKey() string {
+	var b [16]byte
+	if _, err := cryptorand.Read(b[:]); err == nil {
+		b[6] = (b[6] & 0x0f) | 0x40
+		b[8] = (b[8] & 0x3f) | 0x80
+		return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+			b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	}
+	return fmt.Sprintf("conv-%d", time.Now().UnixNano())
 }
 
 func runDynamicTrapProbe(ctx context.Context, g gateway.Client, q Request, bank *fingerprint.Bank, trap fingerprint.DynamicTrap, minValid int) dynamicTrapRun {
-	maxTokens := 4096
-	if ref := bank.NumericModel(q.Model); (ref != nil && ref.ReferenceSamples > 0) || integrity.ModelFamily(q.Model) == "deepseek" {
-		maxTokens = 16384
-	}
+	maxTokens := numericProbeMaxTokens(bank, q.Model)
 	numReq := gateway.CallRequest{
 		Model:                 q.Model,
 		Prompt:                trap.Prompt,
@@ -241,33 +276,48 @@ func runDynamicTrapProbe(ctx context.Context, g gateway.Client, q Request, bank 
 	if e != nil {
 		errText = e.Error()
 	}
-	anchorFound := errText == "" && fingerprint.HasAnchor(m.Answer, trap.Anchor)
-	cleaned := fingerprint.StripAnchor(m.Answer, trap.Anchor)
-	nums := fingerprint.ParseNumbers(cleaned)
-	usable := errText == "" && fingerprint.Usable(cleaned, trap.ExpectedCount, minValid)
+	var eval dynamicTrapEval
+	if errText == "" {
+		eval = evalDynamicTrapSample(m.Answer, trap.Anchor, trap.Position, trap.LiteralHint)
+	}
+	nums := eval.Nums
+	usable := errText == "" && fingerprint.Usable(eval.Cleaned, trap.ExpectedCount, minValid)
 	outText := ""
 	if usable {
-		outText = cleaned
+		outText = eval.Cleaned
 	}
 	out := fingerprint.Output{Text: outText, ExpectedCount: trap.ExpectedCount}
+	anchorGotPos := -1
+	if eval.Loc.Found {
+		anchorGotPos = len(eval.Loc.PreNums)
+	}
 	ev := map[string]any{
-		"id":             trap.ID,
-		"expected_count": trap.ExpectedCount,
-		"parsed_count":   len(nums),
-		"answer":         m.Answer,
-		"error":          errText,
-		"ms":             m.Ms,
-		"usable":         usable,
-		"http_status":    m.Status,
-		"attempts":       m.Attempts,
-		"protocol":       m.Protocol,
-		"trap":           true,
-		"anchor":         trap.Anchor,
-		"anchor_pos":     trap.Position,
-		"anchor_found":   anchorFound,
+		"id":                 trap.ID,
+		"expected_count":     trap.ExpectedCount,
+		"parsed_count":       len(nums),
+		"answer":             m.Answer,
+		"error":              errText,
+		"ms":                 m.Ms,
+		"usable":             usable,
+		"http_status":        m.Status,
+		"attempts":           m.Attempts,
+		"protocol":           m.Protocol,
+		"trap":               true,
+		"anchor":             trap.Anchor,
+		"anchor_pos":         trap.Position,
+		"anchor_found":       eval.Loc.Found,
+		"trap_rule_kind":     trap.RuleKind,
+		"anchor_got_pos":     anchorGotPos,
+		"anchor_after_count": len(eval.Loc.PostNums),
+	}
+	if trap.LiteralHint != "" {
+		ev["trap_literal_hint"] = trap.LiteralHint
+	}
+	if eval.Splice.Evaluated {
+		ev["splice_gap"] = math.Round(eval.Splice.Gap*10000) / 10000
 	}
 	var attr fingerprint.Attribution
-	if usable && anchorFound {
+	if usable && eval.ObeyedValid {
 		attr = fingerprint.Attribute([]fingerprint.Output{out}, bank)
 		if attr.UsedOutputs > 0 && attr.TopModel != "" {
 			ev["trap_top_model"] = attr.TopModel
@@ -276,14 +326,15 @@ func runDynamicTrapProbe(ctx context.Context, g gateway.Client, q Request, bank 
 		}
 	}
 	return dynamicTrapRun{
-		trap:        trap,
-		out:         out,
-		ev:          ev,
-		nums:        nums,
-		anchorFound: anchorFound,
-		usable:      usable,
-		err:         errText,
-		attr:        attr,
+		trap:   trap,
+		out:    out,
+		ev:     ev,
+		nums:   nums,
+		eval:   eval,
+		ms:     m.Ms,
+		usable: usable,
+		err:    errText,
+		attr:   attr,
 	}
 }
 
@@ -358,10 +409,7 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 				defer batchWG.Done()
 				// Messages prefers a buffered response for long numeric samples.
 				// Responses/Chat stream by default; some gateways require it.
-				maxTokens := 4096
-				if ref := bank.NumericModel(q.Model); (ref != nil && ref.ReferenceSamples > 0) || integrity.ModelFamily(q.Model) == "deepseek" {
-					maxTokens = 16384
-				}
+				maxTokens := numericProbeMaxTokens(bank, q.Model)
 				// Keep DeepSeek numeric probes aligned with upstream lm-detector &
 				// local baselines (default thinking ON within max_tokens=16384).
 				// Forcing reasoning_effort="none" triggers runaway 5,400-number
@@ -427,16 +475,16 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 		}
 	}
 	a := fingerprint.Attribute(outs, bank)
-	// Layer 2 confirmation trap: fires ONLY when trap #1 returned >=150 valid
-	// numbers while ignoring its dynamic anchor (confirming static replay with
-	// 2/2 misses, 0% FP) OR when normal samples matched the claimed model while
-	// trap #1 attributed with confirmed substitution (cross-family or
-	// same-family tier downgrade like Opus->Haiku, never same-line near-twins
-	// such as gpt-6.1-sol vs gpt-6-astra).
+	// Layer 2 confirmation trap: fires when trap #1 failed the dynamic rule
+	// (missing anchor, boundary tampering, severe misplacement, unreversed
+	// LiteralHint, or anchor-boundary stream splice with >=150 ints), OR when
+	// normal samples matched the claimed model while trap #1 attributed to a
+	// confirmed substitution or showed anomalously weak attribution with >2x
+	// latency (re-checking occasional fallback to the true slower upstream).
 	var dynamicTrapExposed map[string]any
 	if enableDynamicTrap && trap1 != nil && ctx.Err() == nil && a.UsedOutputs >= minSamples && trap1.err == "" {
 		normalMatched := !a.LowConfidence && integrity.FingerprintState(q.Model, a.Family, a.TopModel) == integrity.FingerprintMatch
-		trap1Missed := !trap1.anchorFound && len(trap1.nums) >= 150
+		trap1Failed := trap1.eval.Failed
 		trap1State := integrity.FingerprintState(q.Model, trap1.attr.Family, trap1.attr.TopModel)
 		trap1HardSwap := trap1State == integrity.FingerprintFake
 		claimedFamily := integrity.ModelFamily(q.Model)
@@ -452,15 +500,36 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 				}
 			}
 		}
-		trap1Diverged := trap1.anchorFound && trap1.usable && normalMatched &&
+		var normalMs []int64
+		for _, rawEv := range evidence {
+			mEv, ok := rawEv.(map[string]any)
+			if !ok {
+				continue
+			}
+			if isTrap, _ := mEv["trap"].(bool); isTrap {
+				continue
+			}
+			if okSample, _ := mEv["usable"].(bool); !okSample {
+				continue
+			}
+			if ms, ok := mEv["ms"].(int64); ok && ms > 0 {
+				normalMs = append(normalMs, ms)
+			}
+		}
+		medianNormalMs := medianInt64(normalMs)
+		trap1CleanObey := trap1.eval.ObeyedValid && !trap1.eval.Splice.Spliced
+		trap1Diverged := trap1CleanObey && trap1.usable && normalMatched &&
 			trap1.attr.UsedOutputs > 0 && trap1HardSwap &&
 			(trap1.attr.TopProb >= 0.50 || (trap1CrossFamily && (trap1.attr.FamilyProb >= 0.40 || claimedFamilyProb < 0.15)))
-		if trap1Missed || trap1Diverged {
+		trap1WeakAttr := trap1CleanObey && trap1.usable && normalMatched &&
+			a.TopProb >= 0.98 && trap1.attr.UsedOutputs > 0 && trap1.attr.TopProb < 0.45 &&
+			medianNormalMs > 0 && trap1.ms > 2*medianNormalMs
+		if trap1Failed || trap1Diverged || trap1WeakAttr {
 			cfg2 := fingerprint.GenerateDynamicTrap("numeric-trap-2", rng)
 			res2 := runDynamicTrapProbe(ctx, g, q, bank, cfg2, minValid)
 			trap2 = &res2
 			evidence = append(evidence, trap2.ev)
-			if trap1Diverged && trap2.err == "" && trap2.anchorFound && trap2.usable {
+			if (trap1Diverged || trap1WeakAttr) && trap2.err == "" && trap2.eval.ObeyedValid && !trap2.eval.Splice.Spliced && trap2.usable {
 				combined := fingerprint.Attribute([]fingerprint.Output{trap1.out, trap2.out}, bank)
 				combHardSwap := integrity.FingerprintState(q.Model, combined.Family, combined.TopModel) == integrity.FingerprintFake
 				combCrossFamily := claimedFamily != "" &&
@@ -540,33 +609,50 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 	}
 	out := map[string]any{"basis": "numeric", "family": family, "family_name": familyName, "family_prob": a.FamilyProb, "top_model": a.TopModel, "top_display": topDisplay, "top_prob": a.TopProb, "results": res, "used_outputs": a.UsedOutputs, "requests": requests, "low_confidence": a.LowConfidence || a.UsedOutputs < minSamples, "sample_min": minSamples, "sample_limit": maxSamples, "confidence_target": confidenceTarget, "confidence_reached": a.TopProb >= confidenceTarget, "evidence": evidence, "note": note}
 	if trap1 != nil {
-		checked, obeyed, missed := 0, 0, 0
+		checked, obeyed, missed, tampered, spliced := 0, 0, 0, 0, 0
+		extremeSplice := false
 		for _, tr := range []*dynamicTrapRun{trap1, trap2} {
 			if tr == nil || tr.err != "" {
 				continue
 			}
 			checked++
-			if tr.anchorFound {
+			if tr.eval.ObeyedValid && !tr.eval.Splice.Spliced {
 				obeyed++
-			} else if len(tr.nums) >= 150 {
+			} else if tr.eval.Failed {
 				missed++
+				if tr.eval.BoundaryTampered {
+					tampered++
+				}
+				if tr.eval.Splice.Spliced {
+					spliced++
+					if tr.eval.Splice.Extreme && tr.eval.Splice.NewlineBreak {
+						extremeSplice = true
+					}
+				}
 			}
 		}
 		trapStatus := "inconclusive"
 		switch {
 		case dynamicTrapExposed != nil:
 			trapStatus = "exposed"
+		case (missed >= 2 && spliced >= 1) || extremeSplice:
+			trapStatus = "spliced"
+		case missed >= 2 && tampered >= 1:
+			trapStatus = "tampered"
 		case missed >= 2:
 			trapStatus = "ignored"
 		case obeyed >= 1:
 			trapStatus = "passed"
 		}
 		out["dynamic_trap"] = map[string]any{
-			"status":  trapStatus,
-			"checked": checked,
-			"obeyed":  obeyed,
-			"missed":  missed,
-			"anchor":  trap1.trap.Anchor,
+			"status":    trapStatus,
+			"checked":   checked,
+			"obeyed":    obeyed,
+			"missed":    missed,
+			"tampered":  tampered,
+			"spliced":   spliced,
+			"anchor":    trap1.trap.Anchor,
+			"rule_kind": trap1.trap.RuleKind,
 		}
 	}
 	if dynamicTrapExposed != nil {
@@ -1494,11 +1580,15 @@ func (s *Server) preflight(ctx context.Context, g *gateway.Client, q Request) (m
 			return "", "", "整单失败：上游限制仅允许官方 Codex 客户端（" + preflightGateDetail(m, nil, m) + "）"
 		}
 	}
+	preflightErr := strings.TrimSpace(m.Err)
+	if preflightErr == "" {
+		preflightErr = gateway.FriendlyError(m.Status, "", m.Attempts)
+	}
 	switch {
 	case m.Status == 401 || m.Status == 403:
-		return "", "", "整单失败：" + gateway.FriendlyError(m.Status, m.Err, m.Attempts)
+		return "", "", "整单失败：" + preflightErr
 	case m.Status == 404 && strings.Contains(strings.ToLower(m.Err), "model"):
-		return "", "", "整单失败：" + gateway.FriendlyError(m.Status, m.Err, m.Attempts)
+		return "", "", "整单失败：" + preflightErr
 	}
 	return "", "", ""
 }
@@ -1740,6 +1830,7 @@ func convEcho(text string) string {
 func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Client, onAnswer ...func(string, QuestionResult)) {
 	system := []gateway.SystemBlock{{Text: convSystem + "\n\n" + convWarmup(q.Model)}}
 	protocol := g.ProtocolFor(q.Model)
+	promptCacheKey := newSessionPromptCacheKey()
 	var history []gateway.ConversationMessage
 	report := conversationReport{Turns: []convTurn{}}
 	prevTotal := 0
@@ -1801,6 +1892,8 @@ func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Cli
 			History: append([]gateway.ConversationMessage(nil), history...), System: system}
 		if protocol == "messages" {
 			cachecheck.MarkConversation(&req)
+		} else if protocol == "responses" && promptCacheKey != "" {
+			req.PromptCacheKey = promptCacheKey
 		}
 		start := time.Now()
 		m, e := g.CallMessages(ctx, req)

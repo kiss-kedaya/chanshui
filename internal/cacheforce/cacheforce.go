@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/gateway"
 )
 
 // Caller posts one Messages body and returns the usage fields.
@@ -83,7 +85,7 @@ func Run(ctx context.Context, c Caller, model string, timeoutSeconds int) Verdic
 			}
 			res, err := c.PostMessagesRaw(ctx, body, stage.beta, timeoutSeconds)
 			if err != nil {
-				v.Error = err.Error()
+				v.Error = gateway.FriendlyError(0, err.Error(), 1)
 				return v
 			}
 			v.Steps = append(v.Steps, Step{

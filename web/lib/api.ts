@@ -891,6 +891,12 @@ export const startDetect = (q: DetectRequest) =>
     control_token: string;
     expires_at: number;
   }>("/api/detect", q);
+export const retryDetect = (id: string, key: string, token: string) =>
+  request<{ task_id: string }>(
+    "/api/detect/" + encodeURIComponent(id) + "/retry",
+    { key },
+    token,
+  );
 export const getDetect = (id: string, signal?: AbortSignal, token?: string) =>
   request<DetectTask>("/api/detect/" + encodeURIComponent(id), undefined, token, signal);
 export const getBankStats = (signal?: AbortSignal) =>

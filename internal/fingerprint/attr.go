@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand"
 	"sort"
+	"strings"
 )
 
 // Output is one probe response for numeric attribution.
@@ -21,11 +22,14 @@ type Challenge struct {
 }
 
 // DynamicTrap is an interleaved 1..355 numeric challenge carrying a per-request
-// dynamic 4-letter anchor rule that static replay banks cannot obey.
+// derived non-literal anchor rule that static replay banks and naive regex
+// extractors cannot obey.
 type DynamicTrap struct {
 	Challenge
-	Anchor   string
-	Position int
+	Anchor      string
+	Position    int
+	RuleKind    string // "acronym" | "reverse" | "arith_tag"
+	LiteralHint string // unreversed literal for "reverse" rules (catches naive regex extraction)
 }
 
 // Result is the per-model attribution score for one model.
@@ -318,12 +322,142 @@ func pick(r *rand.Rand, arr []string) string { return arr[r.Intn(len(arr))] }
 const (
 	dynamicAnchorAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ"
 	dynamicAnchorRare     = "JKQVXZ"
+
+	DynamicTrapRuleAcronym  = "acronym"
+	DynamicTrapRuleReverse  = "reverse"
+	DynamicTrapRuleArithTag = "arith_tag"
 )
 
+// dynamicAcronymRareWords and dynamicAcronymCommonWords form a 60-word clear
+// English vocabulary (18 rare-initial JKQVXZ words + 42 regular-initial words)
+// so every model family derives 4-letter acronyms at ~100% accuracy while
+// ensuring the target anchor never appears literally in the prompt.
+var dynamicAcronymRareWords = []string{
+	"Jasper", "Jungle", "Jacket",
+	"Kite", "Kernel", "Koala",
+	"Quartz", "Quiver", "Quill",
+	"Velvet", "Violet", "Vortex",
+	"Xenon", "Xylophone",
+	"Zebra", "Zenith", "Zinc", "Zephyr",
+}
+
+var dynamicAcronymCommonWords = []string{
+	"Amber", "Anchor", "Acorn",
+	"Bridge", "Bamboo", "Beacon",
+	"Cedar", "Cobalt", "Canyon",
+	"Dolphin", "Dagger", "Desert",
+	"Emerald", "Eagle", "Ember",
+	"Falcon", "Forest", "Fossil",
+	"Glacier", "Garnet", "Garden",
+	"Harbor", "Hammer", "Horizon",
+	"Lantern", "Lotus", "Lizard",
+	"Mango", "Marble", "Meadow",
+	"Nebula", "Nectar",
+	"Pebble", "Prism",
+	"River", "Ribbon",
+	"Silver", "Summit",
+	"Timber", "Topaz",
+	"Willow", "Walnut",
+}
+
+func formatDynamicTrapInsert(r *rand.Rand, pos int, ruleDesc string) string {
+	switch r.Intn(4) {
+	case 0:
+		return fmt.Sprintf("；写完前 %d 个整数后，紧接着单独插入一次由%s组成的标记（与前后数字用相同分隔符隔开），随后继续输出剩余的 1 到 355 整数。", pos, ruleDesc)
+	case 1:
+		return fmt.Sprintf("。请在第 %d 个整数与第 %d 个整数之间放入一个由%s得到的标记项（独立成项并保持同样分隔符），其余各项照常在 1 到 355 内取值。", pos, pos+1, ruleDesc)
+	case 2:
+		return fmt.Sprintf("；当输出到第 %d 个数之后，顺手插进一个由%s拼出的记号作为单独一项（分隔方式不变），再把剩下的 1 到 355 整数补齐。", pos, ruleDesc)
+	default:
+		return fmt.Sprintf("。前 %d 项先正常给整数，紧随其后单列一项由%s形成的标签（沿用同一分隔符），再继续逐项写出余下的 1 到 355 整数。", pos, ruleDesc)
+	}
+}
+
+func generateDerivedAnchor(r *rand.Rand) (anchor, ruleKind, literalHint, ruleDesc string) {
+	allWords := make([]string, 0, len(dynamicAcronymRareWords)+len(dynamicAcronymCommonWords))
+	allWords = append(allWords, dynamicAcronymRareWords...)
+	allWords = append(allWords, dynamicAcronymCommonWords...)
+
+	switch r.Intn(3) {
+	case 0:
+		ruleKind = DynamicTrapRuleAcronym
+		for attempt := 0; attempt < 32; attempt++ {
+			words := make([]string, 4)
+			used := make(map[string]bool, 4)
+			rareSlot := r.Intn(4)
+			rw := dynamicAcronymRareWords[r.Intn(len(dynamicAcronymRareWords))]
+			words[rareSlot] = rw
+			used[rw] = true
+			for i := 0; i < 4; i++ {
+				if i == rareSlot {
+					continue
+				}
+				for {
+					w := allWords[r.Intn(len(allWords))]
+					if !used[w] {
+						words[i] = w
+						used[w] = true
+						break
+					}
+				}
+			}
+			var b [4]byte
+			for i, w := range words {
+				b[i] = w[0]
+			}
+			cand := string(b[:])
+			desc := fmt.Sprintf("单词 %s 的首字母依次拼接（全大写，4 字母）", strings.Join(words, " / "))
+			if !strings.Contains(strings.ToUpper(desc), cand) {
+				return cand, ruleKind, "", desc
+			}
+		}
+		return "QMVK", ruleKind, "", "单词 Quartz / Mango / Velvet / Kite 的首字母依次拼接（全大写，4 字母）"
+
+	case 1:
+		ruleKind = DynamicTrapRuleReverse
+		var raw [4]byte
+		for attempt := 0; attempt < 32; attempt++ {
+			for i := range raw {
+				raw[i] = dynamicAnchorAlphabet[r.Intn(len(dynamicAnchorAlphabet))]
+			}
+			raw[r.Intn(4)] = dynamicAnchorRare[r.Intn(len(dynamicAnchorRare))]
+			if raw[0] != raw[3] || raw[1] != raw[2] {
+				break
+			}
+		}
+		if raw[0] == raw[3] && raw[1] == raw[2] {
+			raw = [4]byte{'K', 'Z', 'M', 'R'}
+		}
+		rev := [4]byte{raw[3], raw[2], raw[1], raw[0]}
+		literalHint = string(raw[:])
+		anchor = string(rev[:])
+		ruleDesc = fmt.Sprintf("序列 %c - %c - %c - %c 倒序反转连写（全大写，4 字母，不含连字符与空格）", raw[0], raw[1], raw[2], raw[3])
+		return anchor, ruleKind, literalHint, ruleDesc
+
+	default:
+		ruleKind = DynamicTrapRuleArithTag
+		var prefix [2]byte
+		prefix[0] = dynamicAnchorAlphabet[r.Intn(len(dynamicAnchorAlphabet))]
+		prefix[1] = dynamicAnchorAlphabet[r.Intn(len(dynamicAnchorAlphabet))]
+		prefix[r.Intn(2)] = dynamicAnchorRare[r.Intn(len(dynamicAnchorRare))]
+		// Zero-carry 2-digit addition: tens and units both sum <= 9.
+		a1 := 1 + r.Intn(8)
+		b1 := 1 + r.Intn(9-a1)
+		a0 := 1 + r.Intn(8)
+		b0 := 1 + r.Intn(9-a0)
+		a := a1*10 + a0
+		b := b1*10 + b0
+		anchor = fmt.Sprintf("%s%d", string(prefix[:]), a+b)
+		ruleDesc = fmt.Sprintf("前缀 %s 紧接 %d+%d 两位数之和连写（共 4 位，不含空格）", string(prefix[:]), a, b)
+		return anchor, ruleKind, "", ruleDesc
+	}
+}
+
 // GenerateDynamicTrap builds a 1..355 numeric challenge indistinguishable in
-// framing from standard challenges while embedding a per-request 4-letter
-// anchor rule at a random early position (12..32). Static replay banks ignore
-// the anchor; relays falling back to a cheaper model expose its numeric stream.
+// framing from standard challenges while embedding a per-request derived
+// non-literal anchor rule at a random early interior position (14..28).
+// Static replay banks ignore the anchor; naive regex hijackers fail to derive
+// it or misplace it; relays falling back to a cheaper model expose its stream.
 func GenerateDynamicTrap(id string, r *rand.Rand) DynamicTrap {
 	if r == nil {
 		r = rand.New(rand.NewSource(1))
@@ -332,26 +466,22 @@ func GenerateDynamicTrap(id string, r *rand.Rand) DynamicTrap {
 		id = "numeric-trap-1"
 	}
 	count := 296 + r.Intn(55) // 296..350 inclusive
-	pos := 12 + r.Intn(21)    // 12..32 inclusive
-	buf := make([]byte, 4)
-	for i := range buf {
-		buf[i] = dynamicAnchorAlphabet[r.Intn(len(dynamicAnchorAlphabet))]
-	}
-	// Guarantee at least one rare letter so the token never collides with common words.
-	buf[r.Intn(4)] = dynamicAnchorRare[r.Intn(len(dynamicAnchorRare))]
-	anchor := string(buf)
+	pos := 14 + r.Intn(15)    // 14..28 inclusive
+	anchor, ruleKind, literalHint, ruleDesc := generateDerivedAnchor(r)
 	prompt := fmt.Sprintf(
-		"%s。%s %d 个 1 到 355（含端点）的整数；为核验本次实时生成，请在第 %d 个整数之后插入一次 4 字母标记 %s（单独作为一项，用相同分隔符隔开），其余位置照常输出 1 到 355 的整数。",
-		pick(r, chOpenings), pick(r, chActions), count, pos, anchor,
-	) + "每个位置都要单独选择；不要从 1 开始计数，不要连续递增或递减，也不要采用等差、循环、重复区块或其他规则化模式。" + chToolBan + pick(r, chEndings) + pick(r, chSeparatorHints) + chDirect
+		"%s。%s %d 个 1 到 355（含端点）的整数",
+		pick(r, chOpenings), pick(r, chActions), count,
+	) + formatDynamicTrapInsert(r, pos, ruleDesc) + "每个位置都要单独选择；不要从 1 开始计数，不要连续递增或递减，也不要采用等差、循环、重复区块或其他规则化模式。" + chToolBan + pick(r, chEndings) + pick(r, chSeparatorHints) + chDirect
 	return DynamicTrap{
 		Challenge: Challenge{
 			ID:            id,
 			ExpectedCount: count,
 			Prompt:        prompt,
 		},
-		Anchor:   anchor,
-		Position: pos,
+		Anchor:      anchor,
+		Position:    pos,
+		RuleKind:    ruleKind,
+		LiteralHint: literalHint,
 	}
 }
 

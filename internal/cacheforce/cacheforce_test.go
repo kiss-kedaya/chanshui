@@ -2,6 +2,7 @@ package cacheforce
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -108,5 +109,21 @@ func TestNoDeprecatedExtendedCacheTTLBetaAndLargePlainInputForcedDetection(t *te
 	vAmb := Run(context.Background(), amb, "claude-opus-5-5", 10)
 	if vAmb.Forced != nil {
 		t.Fatalf("expected ambiguous Forced==nil for input=4000 w5m=4000, got %+v", vAmb)
+	}
+}
+
+type errCaller struct{ err error }
+
+func (e errCaller) PostMessagesRaw(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+	return Result{}, e.err
+}
+
+func TestRunWrapsTransportErrorWithFriendlyError(t *testing.T) {
+	v := Run(context.Background(), errCaller{err: errors.New(`Post "https://secret-relay.example.com/v1/messages": context deadline exceeded`)}, "claude-opus-5-5", 10)
+	if !strings.Contains(v.Error, "上游响应超时") {
+		t.Fatalf("v.Error = %q, want FriendlyError timeout summary", v.Error)
+	}
+	if strings.Contains(v.Error, "secret-relay.example.com") {
+		t.Fatalf("v.Error leaked upstream hostname: %q", v.Error)
 	}
 }

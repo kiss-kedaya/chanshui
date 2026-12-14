@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func cacheMetric(read, write, input, output int) gateway.Metrics {
@@ -458,5 +459,161 @@ func TestPrefixSentencesMatchesModelMinimums(t *testing.T) {
 		if n := prefixSentences(m); n != 170 {
 			t.Errorf("prefixSentences(%q) = %d, want 170", m, n)
 		}
+	}
+}
+
+func TestCollectSetsPerSessionPromptCacheKeyForResponsesWithFallback(t *testing.T) {
+	t.Run("stable_key_on_responses_omitted_elsewhere", func(t *testing.T) {
+		var keys []string
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			k, _ := body["prompt_cache_key"].(string)
+			keys = append(keys, k)
+			turn := len(keys)
+			read := 0
+			if turn > 1 {
+				read = 2048
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "completed",
+				"output": []any{map[string]any{"type": "message", "content": []any{map[string]string{"type": "output_text", "text": "OK"}}}},
+				"usage": map[string]any{
+					"input_tokens":         2200,
+					"output_tokens":        2,
+					"input_tokens_details": map[string]int{"cached_tokens": read},
+				},
+			})
+		}))
+		defer s.Close()
+
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, Mode: "openai", RetryDelay: time.Millisecond}, "gpt-5.4", 10)
+		if err != nil || r.Pass == nil || !*r.Pass {
+			t.Fatalf("responses Collect failed: r=%+v err=%v", r, err)
+		}
+		if len(keys) != cacheTurns || len(keys[0]) < 16 || strings.Contains(strings.ToLower(keys[0]), "chanshui") {
+			t.Fatalf("unexpected prompt_cache_key list: %v", keys)
+		}
+		for i := 1; i < len(keys); i++ {
+			if keys[i] != keys[0] {
+				t.Fatalf("prompt_cache_key drifted on turn %d: got %q want %q", i+1, keys[i], keys[0])
+			}
+		}
+	})
+
+	t.Run("falls_back_when_upstream_rejects_prompt_cache_key", func(t *testing.T) {
+		var sawKey, sawWithoutKey int
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if k, _ := body["prompt_cache_key"].(string); k != "" {
+				sawKey++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Unknown parameter: 'prompt_cache_key'."}}`))
+				return
+			}
+			sawWithoutKey++
+			read := 0
+			if sawWithoutKey > 1 {
+				read = 2048
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "completed",
+				"output": []any{map[string]any{"type": "message", "content": []any{map[string]string{"type": "output_text", "text": "OK"}}}},
+				"usage": map[string]any{
+					"input_tokens":         2200,
+					"output_tokens":        2,
+					"input_tokens_details": map[string]int{"cached_tokens": read},
+				},
+			})
+		}))
+		defer s.Close()
+
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, Mode: "openai", RetryDelay: time.Millisecond}, "gpt-5.4", 10)
+		if err != nil || r.Pass == nil || !*r.Pass {
+			t.Fatalf("expected fallback after prompt_cache_key 400: r=%+v err=%v", r, err)
+		}
+		if sawKey == 0 || sawWithoutKey != cacheTurns {
+			t.Fatalf("sawKey=%d sawWithoutKey=%d, want >0 and %d", sawKey, sawWithoutKey, cacheTurns)
+		}
+	})
+}
+
+func TestReadOnlyLongChainToleratesSingleIsolatedShardDrop(t *testing.T) {
+	makeReadOnly := func(reads [][2]int) []gateway.Metrics {
+		out := make([]gateway.Metrics, len(reads))
+		for i, pair := range reads {
+			out[i] = gateway.Metrics{
+				Protocol:           "responses",
+				UsagePresent:       true,
+				CacheReadReported:  true,
+				CacheWriteReported: false,
+				CacheRead:          pair[0],
+				InputTokens:        pair[1],
+				OutputTokens:       4,
+				OutputReported:     true,
+			}
+		}
+		return out
+	}
+
+	// 14 turns (official Codex shape): 1 cold + 12 warm hits (~96%) + 1 isolated shard drop at turn 8 -> turn 9 re-hits -> PASS.
+	longOneDrop := [][2]int{
+		{0, 6000}, {5888, 220}, {6016, 220}, {6144, 220}, {6272, 220},
+		{6400, 220}, {6528, 220}, {0, 6800}, {6656, 220}, {6784, 220},
+		{6912, 220}, {7040, 220}, {7168, 220}, {7296, 220},
+	}
+	r := FromMetrics(makeReadOnly(longOneDrop), "prefix", "responses", false)
+	if r.Status != "pass" || r.Pass == nil || !*r.Pass {
+		t.Fatalf("14-turn read-only chain with 1 isolated drop (>=85%% + re-hit) should pass: status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
+	}
+
+	// 10 turns boundary: 1 cold + 8 warm hits (~97%) + 1 isolated drop at turn 6 -> turn 7 re-hits -> overall ~86% >= 85% -> PASS.
+	tenOneDrop := [][2]int{
+		{0, 6000}, {5888, 150}, {6016, 150}, {6144, 150}, {6272, 150},
+		{0, 6500}, {6400, 150}, {6528, 150}, {6656, 150}, {6784, 150},
+	}
+	r10 := FromMetrics(makeReadOnly(tenOneDrop), "prefix", "responses", false)
+	if r10.Status != "pass" || r10.Pass == nil || !*r10.Pass {
+		t.Fatalf("10-turn boundary with 1 isolated drop (>=85%% + re-hit) should pass: status=%s pass=%v reason=%s", r10.Status, r10.Pass, r10.Reason)
+	}
+
+	// 2 drops in 14 turns must still FAIL (mismatch).
+	longTwoDrops := append([][2]int(nil), longOneDrop...)
+	longTwoDrops[10] = [2]int{0, 7100}
+	r2 := FromMetrics(makeReadOnly(longTwoDrops), "prefix", "responses", false)
+	if r2.Status != "mismatch" || r2.Pass == nil || *r2.Pass {
+		t.Fatalf("2 drops in 14 turns must mismatch: status=%s pass=%v reason=%s", r2.Status, r2.Pass, r2.Reason)
+	}
+
+	// Low overall hit rate (<85%) with 1 drop must still FAIL (mismatch).
+	lowRate := [][2]int{
+		{0, 6000}, {4200, 1800}, {4200, 1800}, {4200, 1800}, {4200, 1800},
+		{0, 6000}, {4200, 1800}, {4200, 1800}, {4200, 1800}, {4200, 1800},
+	}
+	rLow := FromMetrics(makeReadOnly(lowRate), "prefix", "responses", false)
+	if rLow.Status != "mismatch" || rLow.Pass == nil || *rLow.Pass {
+		t.Fatalf("overall hit rate <85%% with 1 drop must mismatch: status=%s pass=%v reason=%s", rLow.Status, rLow.Pass, rLow.Reason)
+	}
+
+	// Drop on final turn (no subsequent turn to re-hit) must FAIL (mismatch).
+	lastDrop := append([][2]int(nil), longOneDrop...)
+	lastDrop[7] = [2]int{6656, 220}
+	lastDrop[13] = [2]int{0, 7500}
+	rLast := FromMetrics(makeReadOnly(lastDrop), "prefix", "responses", false)
+	if rLast.Status != "mismatch" || rLast.Pass == nil || *rLast.Pass {
+		t.Fatalf("final turn drop without re-hit must mismatch: status=%s pass=%v reason=%s", rLast.Status, rLast.Pass, rLast.Reason)
+	}
+
+	// Short 6-turn chain (<10) with a mid-chain drop must NOT be tolerated -> mismatch.
+	shortDrop := [][2]int{{0, 6000}, {5888, 150}, {0, 6100}, {6016, 150}, {6144, 150}, {6272, 150}}
+	rShort := FromMetrics(makeReadOnly(shortDrop), "prefix", "responses", false)
+	if rShort.Status != "mismatch" || rShort.Pass == nil || *rShort.Pass {
+		t.Fatalf("short 6-turn chain with drop must mismatch: status=%s pass=%v reason=%s", rShort.Status, rShort.Pass, rShort.Reason)
 	}
 }

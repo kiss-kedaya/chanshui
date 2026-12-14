@@ -544,3 +544,25 @@ func TestCheckWithSeedHandlesStrippedThinkingWithoutError(t *testing.T) {
 		t.Fatalf("stripped seed should not fire extra thinking prompt, got %d calls", len(fc.calls))
 	}
 }
+
+func TestCheckDropsEnglishPrefixOnFriendlyError(t *testing.T) {
+	friendly := "上游服务异常，属上游侧故障，非本站问题（HTTP 502）；已尝试 4 次"
+	fc := &fakeCaller{first: Metrics{Status: 502, Err: friendly}}
+	v, err := Check(context.Background(), fc, "claude-sonnet-5-5")
+	if err == nil {
+		t.Fatal("expected error for HTTP 502")
+	}
+	if err.Error() != friendly || v.Err != friendly {
+		t.Fatalf("got err=%q v.Err=%q, want %q without English prefix", err.Error(), v.Err, friendly)
+	}
+	if strings.Contains(err.Error(), "thinking request failed") {
+		t.Fatalf("error still carries English prefix: %q", err.Error())
+	}
+
+	// Empty m.Err with non-200 status falls back cleanly to HTTP status without English prefix.
+	fcEmpty := &fakeCaller{first: Metrics{Status: 503}}
+	v2, err2 := Check(context.Background(), fcEmpty, "claude-sonnet-5-5")
+	if err2 == nil || err2.Error() != "HTTP 503" || v2.Err != "HTTP 503" {
+		t.Fatalf("empty m.Err fallback got err=%v v.Err=%q, want HTTP 503", err2, v2.Err)
+	}
+}

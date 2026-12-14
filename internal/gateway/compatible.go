@@ -117,7 +117,7 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 	defer resp.Body.Close()
 	m := Metrics{Status: resp.StatusCode, Protocol: protocol, Via: "direct", FirstByteMs: time.Since(start).Milliseconds()}
 	defer func() {
-		c.recordUsage(m.InputTokens, m.OutputTokens, m.CacheRead, m.CacheCreation5m+m.CacheCreation1h)
+		c.recordCompatibleMetrics(m)
 	}()
 	if resp.StatusCode != 200 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
@@ -214,6 +214,7 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 		m.CacheRead, m.CacheReadReported = nonNegRaw(u["prompt_cache_hit_tokens"])
 	}
 	nestedWrite := false
+	m.promptCacheMissTokens = 0
 	switch {
 	case len(inputDetails["cache_write_tokens"]) > 0:
 		m.CacheCreation5m, m.CacheWriteReported = nonNegRaw(inputDetails["cache_write_tokens"])
@@ -271,6 +272,9 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 		}
 		if !m.CacheWriteReported && present(u["prompt_cache_miss_tokens"]) {
 			m.CacheCreation5m, m.CacheWriteReported = nonNegRaw(u["prompt_cache_miss_tokens"])
+			if m.CacheWriteReported {
+				m.promptCacheMissTokens = m.CacheCreation5m
+			}
 		}
 	}
 	for _, rawWriteDetails := range []json.RawMessage{inputDetails["cache_write_tokens_details"], promptDetails["cache_write_tokens_details"]} {
@@ -291,6 +295,7 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 			}
 			if t30+t12 > m.CacheCreation5m+m.CacheCreation1h {
 				m.CacheCreation5m, m.CacheCreation1h = t30, t12
+				m.promptCacheMissTokens = 0
 			}
 			m.CacheWriteReported = true
 			break
@@ -325,6 +330,27 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 			}
 		}
 	}
+}
+
+// recordCompatibleMetrics logs UsageTracker stats while keeping DeepSeek's
+// regular uncached prompt_cache_miss_tokens accounted under input_tokens rather
+// than billable cache_write_tokens, without altering Metrics.CacheCreation5m
+// needed by cachecheck and inject's uncached-write guards.
+func (c *Client) recordCompatibleMetrics(m Metrics) {
+	billableIn := m.InputTokens
+	billableWrite := m.CacheCreation5m + m.CacheCreation1h
+	if m.promptCacheMissTokens > 0 && billableWrite >= m.promptCacheMissTokens {
+		billableWrite -= m.promptCacheMissTokens
+		if m.RawInputTokens > 0 {
+			billableIn = m.RawInputTokens - m.CacheRead - billableWrite
+			if billableIn < 0 {
+				billableIn = 0
+			}
+		} else {
+			billableIn += m.promptCacheMissTokens
+		}
+	}
+	c.recordUsage(billableIn, m.OutputTokens, m.CacheRead, billableWrite)
 }
 
 func hasReasoningValue(reasoningContent string, reasoning json.RawMessage) bool {

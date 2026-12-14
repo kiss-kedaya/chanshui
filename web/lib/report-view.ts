@@ -425,6 +425,119 @@ export interface Finding {
   tone: FindingTone;
   text: string; // Chinese source string; the caller translates it with vars.
   vars?: Record<string, string | number>;
+  targetCard?: string;
+}
+
+export interface AntiCheatCodeMeta {
+  code: string;
+  tier: "A" | "B";
+  label: string;
+  tip: string;
+}
+
+const ANTICHEAT_CODE_TABLE: Record<string, Omit<AntiCheatCodeMeta, "code">> = {
+  fp_dynamic_trap_ignored: {
+    tier: "B",
+    label: "数字指纹动态防重放陷阱未遵守",
+    tip: "带动态锚点规则的 1..355 挑战被完全忽略，确认为静态题库回放或请求劫持。",
+  },
+  fp_dynamic_trap_mismatch: {
+    tier: "B",
+    label: "动态防重放探针暴露真实底层模型",
+    tip: "常规 1..355 采样匹配声称型号，但动态锚点挑战暴露真实底层模型，疑似回放或定向路由。",
+  },
+  fp_dynamic_trap_tampered: {
+    tier: "B",
+    label: "数字指纹动态锚点遭篡改或错位",
+    tip: "动态锚点被强行置首、置尾、大幅错位或回显未派生原串，确认为正则抓取伪造或劫持拼接。",
+  },
+  fp_dynamic_trap_splice: {
+    tier: "B",
+    label: "数字指纹动态陷阱流拼接劫持",
+    tip: "动态锚点前后整数分布出现显著拼接断层，确认为廉价模型前缀拼入独立假指纹流。",
+  },
+  fp_static_replay: {
+    tier: "B",
+    label: "数字指纹跨样本静态数组回放",
+    tip: "多次采样返回高度重复的连续整数序列，命中静态预置数组回放。",
+  },
+  fp_cyclic_wrap: {
+    tier: "B",
+    label: "数字指纹精确模回绕回放",
+    tip: "采样尾部出现精确周期模回绕，属于静态环状缓冲拼接回放。",
+  },
+  fp_block_rotation: {
+    tier: "B",
+    label: "数字指纹切片旋转重排回放",
+    tip: "不同样本由相同整数切片块旋转重排拼接而成。",
+  },
+  fp_impossible_speed: {
+    tier: "B",
+    label: "数字指纹返回耗时异常（查表/回放）",
+    tip: "超长整数序列在低于模型物理极限的耗时内返回，疑似本地查表回放。",
+  },
+  fingerprint_replay_pool: {
+    tier: "B",
+    label: "数字指纹跨报告题库回放",
+    tip: "样本整数序列与历史报告完全重合，命中跨报告静态回放池。",
+  },
+  claude_deep_range_hijack: {
+    tier: "B",
+    label: "Claude 深度探针 1..355 文本劫持",
+    tip: "带金丝雀的 1..355 挑战被改写为无金丝雀的假指纹序列，命中请求劫持。",
+  },
+  claude_deep_tool_hijack: {
+    tier: "B",
+    label: "Claude 深度探针工具调用劫持",
+    tip: "工具调用参数内的 1..355 区间采样被上游定向劫持替换。",
+  },
+  thinking_forged_sig: {
+    tier: "B",
+    label: "伪造思维链签名",
+    tip: "思维链签名结构或前缀不合法，属于非官方伪造签名。",
+  },
+  thinking_replay_confession: {
+    tier: "B",
+    label: "自述暴露本地回放服务",
+    tip: "续轮思考或回复直接暴露本地签名/回放服务特征。",
+  },
+  thinking_local_tamper: {
+    tier: "B",
+    label: "本地模拟篡改拒签报错",
+    tip: "篡改签名报错文本命中本地模拟拦截规则特征。",
+  },
+  pelican_static_replay: {
+    tier: "B",
+    label: "鹈鹕画图静态模板本地回放",
+    tip: "鹈鹕 SVG 动画命中零耗时/预置静态模板或克隆骨架回放。",
+  },
+  vision_ocr_injection: {
+    tier: "B",
+    label: "识图题外挂测量注入",
+    tip: "识图探针暴露外部 OCR/K 线测量注入文本，非模型自主看图。",
+  },
+  vision_hidden_cheat_instruction: {
+    tier: "B",
+    label: "暗藏固定随机数作弊指令",
+    tip: "探针思考暴露上游暗藏的固定随机数作弊提示词。",
+  },
+  vision_agent_file_tool: {
+    tier: "B",
+    label: "识图题工具读图壳伪装",
+    tip: "探针思考暴露图片经外部文件工具绕过而非直接多模态输入。",
+  },
+  vision_zero_token_replay: {
+    tier: "B",
+    label: "识图题零 Token 瞬时回放",
+    tip: "识图题在零/异常 token 与极短耗时下直接返回答案，疑似本地回放。",
+  },
+};
+
+export function antiCheatCodeMeta(code: string | undefined): AntiCheatCodeMeta | null {
+  if (!code) return null;
+  const entry = ANTICHEAT_CODE_TABLE[code];
+  if (!entry) return null;
+  return { code, ...entry };
 }
 export interface ReportVerdict {
   level: VerdictLevel;
@@ -644,19 +757,30 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
   const parts = (total.parts ?? []).filter((p) => p.applicable);
   const weight = parts.reduce((n, p) => n + (p.coefficient || 0), 0);
   const findings: Finding[] = [];
-  const add = (tone: FindingTone, text: string, vars?: Finding["vars"]) => findings.push({ tone, text, vars });
+  const add = (
+    tone: FindingTone,
+    text: string,
+    vars?: Finding["vars"],
+    targetCard?: string,
+  ) => findings.push(targetCard ? { tone, text, vars, targetCard } : { tone, text, vars });
 
   const ac = v.anticheat;
   const cheated = Boolean(ac?.detected && (ac.signals?.length ?? 0) > 0);
   if (cheated) {
     for (const sig of ac?.signals ?? []) {
-      add("bad", "{title}：{detail}", { title: sig.title, detail: sig.detail || "" });
+      const meta = antiCheatCodeMeta(sig.code);
+      add(
+        "bad",
+        "{title}：{detail}",
+        { title: sig.title || meta?.label || sig.code, detail: sig.detail || "" },
+        "anticheat",
+      );
     }
   }
   const visionOCRHit = detectVisionOCRInjection(v.vision);
   const hasVisionOCRSig = Boolean(ac?.signals?.some((s) => s.code === "vision_ocr_injection"));
   if (visionOCRHit && !hasVisionOCRSig) {
-    add("bad", "识图题外挂测量注入：探针暴露外部 K 线测量文本（{hit}），非模型自主看图", { hit: visionOCRHit });
+    add("bad", "识图题外挂测量注入：探针暴露外部 K 线测量文本（{hit}），非模型自主看图", { hit: visionOCRHit }, "vision");
   }
   const visionHiddenCheat = detectVisionHiddenCheat(v.vision);
   const hasHiddenCheatSig = Boolean(
@@ -664,19 +788,19 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
   );
   if (visionHiddenCheat && !hasHiddenCheatSig) {
     if (visionHiddenCheat.kind === "fixed_random_list") {
-      add("bad", "暗藏固定随机数作弊指令：探针思考暴露上游隐藏伪造指纹指令（{hit}）", { hit: visionHiddenCheat.hit });
+      add("bad", "暗藏固定随机数作弊指令：探针思考暴露上游隐藏伪造指纹指令（{hit}）", { hit: visionHiddenCheat.hit }, "vision");
     } else {
-      add("bad", "识图题工具读图壳伪装：探针思考暴露图片经外部文件工具绕过（{hit}）", { hit: visionHiddenCheat.hit });
+      add("bad", "识图题工具读图壳伪装：探针思考暴露图片经外部文件工具绕过（{hit}）", { hit: visionHiddenCheat.hit }, "vision");
     }
   }
 
   const f = v.fingerprint;
   if (f && !f.error && fp !== "match") {
     const top = f.top_display || f.top_model || f.family_name || "?";
-    if (fp === "fake") add("bad", "指纹显示实际是 {model}（{p}%）", { model: top, p: ((f.top_prob ?? 0) * 100).toFixed(1) });
-    else add("warn", "指纹更像 {model}，证据不足以判假", { model: top });
+    if (fp === "fake") add("bad", "指纹显示实际是 {model}（{p}%）", { model: top, p: ((f.top_prob ?? 0) * 100).toFixed(1) }, "fingerprint");
+    else add("warn", "指纹更像 {model}，证据不足以判假", { model: top }, "fingerprint");
   } else if (f && !f.error && f.basis === "behavioral") {
-    add("note", "当前模型未覆盖数字指纹，仅作行为参考");
+    add("note", "当前模型未覆盖数字指纹，仅作行为参考", undefined, "fingerprint");
   }
 
   const inj = v.injection;
@@ -686,37 +810,38 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
       effInj.score <= 2 ? "bad" : "warn",
       effInj.visible ? "检测到注入前缀约 {n} token" : "隐藏注入约 {n} token",
       { n: effInj.inj },
+      "injection",
     );
   }
 
   const t = v.thinking;
   if (t && !t.error && !t.err) {
     if (t.replay_confessed && !cheated) {
-      add("bad", "自述暴露本地回放服务");
+      add("bad", "自述暴露本地回放服务", undefined, "thinking");
     } else if (t.sig_forged && !cheated) {
-      add("bad", "检测到伪造思维链签名");
+      add("bad", "检测到伪造思维链签名", undefined, "thinking");
     } else if (t.signature_present === false) {
-      add("warn", "没有拿到思维链签名");
+      add("warn", "没有拿到思维链签名", undefined, "thinking");
     } else if (t.signature_present) {
-      if (t.original_replay === false) add("warn", "原始签名无法续轮");
-      else if (!t.tamper_rejected && t.tamper_status === 200) add("warn", "篡改过的签名被接受，渠道没校验签名");
-      if (t.signed_model_match === false) add("warn", "签名里的模型名与声称不一致");
+      if (t.original_replay === false) add("warn", "原始签名无法续轮", undefined, "thinking");
+      else if (!t.tamper_rejected && t.tamper_status === 200) add("warn", "篡改过的签名被接受，渠道没校验签名", undefined, "thinking");
+      if (t.signed_model_match === false) add("warn", "签名里的模型名与声称不一致", undefined, "thinking");
       const odd = SIGNATURE_ODD.find((name) => (t.sig_class || "").startsWith(name));
-      if (odd && !(odd === "伪造" && cheated)) add(odd === "伪造" ? "bad" : "warn", "签名结构异常：{cls}", { cls: odd });
+      if (odd && !(odd === "伪造" && cheated)) add(odd === "伪造" ? "bad" : "warn", "签名结构异常：{cls}", { cls: odd }, "thinking");
     }
     const checks = (t.strictness ?? []).filter((c) => !c.skipped);
     const badImage = checks.find((c) => c.name === "bad_image");
     if (badImage && !badImage.pass && badImage.status === 200) {
-      add("warn", "坏图校验被放行（HTTP 200），渠道未校验图片结构");
+      add("warn", "坏图校验被放行（HTTP 200），渠道未校验图片结构", undefined, "strictness");
     }
     const randomSig = checks.find((c) => c.name === "random_thinking_sig");
     const alreadyFlaggedTamper = Boolean(t.signature_present && t.original_replay !== false && !t.tamper_rejected && t.tamper_status === 200);
     if (randomSig && !randomSig.pass && randomSig.status === 200 && !alreadyFlaggedTamper) {
-      add("warn", "随机乱码签名被接受（HTTP 200），渠道未校验 thinking 签名");
+      add("warn", "随机乱码签名被接受（HTTP 200），渠道未校验 thinking 签名", undefined, "strictness");
     }
     const missed = checks.filter((c) => !c.pass).length;
     if (checks.length > 0 && missed >= Math.ceil(checks.length / 2)) {
-      add("note", "协议校验 {a}/{b}：渠道对非法请求偏宽松", { a: checks.length - missed, b: checks.length });
+      add("note", "协议校验 {a}/{b}：渠道对非法请求偏宽松", { a: checks.length - missed, b: checks.length }, "strictness");
     }
   }
 
@@ -729,61 +854,66 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
     if (c.skipped || c.pass) continue;
     const mappedCode = deepCheckToACCode[c.name];
     if (mappedCode && acCodes.has(mappedCode)) continue;
-    add(c.soft || SOFT_DEEP_CHECKS.includes(c.name) ? "note" : "warn", "{title}：{detail}", {
-      title: c.title || c.name,
-      detail: c.detail || "",
-    });
+    add(
+      c.soft || SOFT_DEEP_CHECKS.includes(c.name) ? "note" : "warn",
+      "{title}：{detail}",
+      {
+        title: c.title || c.name,
+        detail: c.detail || "",
+      },
+      "deep",
+    );
   }
-  if (v.force_cache?.forced === true) add("warn", "没带 cache_control 也被记成缓存读写");
+  if (v.force_cache?.forced === true) add("warn", "没带 cache_control 也被记成缓存读写", undefined, "forcecache");
 
-  if (v.tools && !v.tools.error && v.tools.pass === false) add("warn", "工具调用没通过");
-  if (v.cache && !v.cache.error && v.cache.pass === false) add("warn", "缓存读写没有衔接");
+  if (v.tools && !v.tools.error && v.tools.pass === false) add("warn", "工具调用没通过", undefined, "tools");
+  if (v.cache && !v.cache.error && v.cache.pass === false) add("warn", "缓存读写没有衔接", undefined, "cache");
   const dso = v.deepseek_official;
   if (dso && !dso.error) {
     if (dso.softland_detected) {
-      add("bad", "检测到非法参数 HTTP 200 软着陆伪装，确认为非官方 DeepSeek 渠道");
+      add("bad", "检测到非法参数 HTTP 200 软着陆伪装，确认为非官方 DeepSeek 渠道", undefined, "deepseek_official");
     } else if (dso.status === "unofficial") {
       add("bad", "DeepSeek 原厂鉴定未通过（核心 {a}/{b}），判定为非官方渠道", {
         a: dso.hard_passed,
         b: dso.hard_total,
-      });
+      }, "deepseek_official");
     } else if (dso.status === "suspicious") {
       add("warn", "DeepSeek 原厂鉴定存在异常（核心 {a}/{b}），疑似代理改写或非官方通道", {
         a: dso.hard_passed,
         b: dso.hard_total,
-      });
+      }, "deepseek_official");
     }
   }
   const kvv = v.kimi_kvv;
   if (kvv && !kvv.error) {
     if (kvv.softland_detected) {
-      add("bad", "检测到非法参数 HTTP 200 软着陆放行，未通过 Kimi KVV 校验");
+      add("bad", "检测到非法参数 HTTP 200 软着陆放行，未通过 Kimi KVV 校验", undefined, "kimi_kvv");
     } else if (kvv.status === "failed") {
       add("bad", "Kimi KVV 校验未通过（核心 {a}/{b}），接口或模型偏离官方规范", {
         a: kvv.hard_passed,
         b: kvv.hard_total,
-      });
+      }, "kimi_kvv");
     } else if (kvv.status === "suspicious") {
       add("warn", "Kimi KVV 校验存在异常（核心 {a}/{b}），疑似实现偏离或代理改写", {
         a: kvv.hard_passed,
         b: kvv.hard_total,
-      });
+      }, "kimi_kvv");
     }
   }
   const gpo = v.gpt_official;
   if (gpo && !gpo.error) {
     if (gpo.softland_detected) {
-      add("bad", "GPT 官方协议检测到非法参数 HTTP 200 软着陆伪装，疑似非官方 GPT 渠道");
+      add("bad", "GPT 官方协议检测到非法参数 HTTP 200 软着陆伪装，疑似非官方 GPT 渠道", undefined, "gpt_official");
     } else if (gpo.status === "unofficial") {
       add("bad", "GPT 官方协议未通过（核心 {a}/{b}），判定为非官方渠道", {
         a: gpo.hard_passed,
         b: gpo.hard_total,
-      });
+      }, "gpt_official");
     } else if (gpo.status === "suspicious") {
       add("warn", "GPT 官方协议存在异常（核心 {a}/{b}），疑似代理改写", {
         a: gpo.hard_passed,
         b: gpo.hard_total,
-      });
+      }, "gpt_official");
     }
   }
   const ti = v.token_inflation;
@@ -793,7 +923,7 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
     add("warn", "Token 计量明显膨胀（输入 {inPct} / 输出 {outPct}，暂不计分）", {
       inPct: fmt(ti.input_inflation_pct ?? ti.payload_input_inflation_pct),
       outPct: fmt(ti.output_inflation_pct ?? ti.echo_output_inflation_pct),
-    });
+    }, "token_inflation");
   }
   if (v.client_mimic === "claude_code") {
     add("note", "上游限制官方 Claude Code，已自动启用兼容模拟完成检测");
@@ -828,10 +958,10 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
   if (iq && typeof iq.score === "number" && !errored.iq) {
     if (isChannelMode) {
       if (v.capability?.low_alert === true || (iq.score < 40 && !matchedNumeric)) {
-        add("warn", "能力实测异常偏低：推理 {n}/100", { n: iq.score });
+        add("warn", "能力实测异常偏低：推理 {n}/100", { n: iq.score }, "iq");
       }
     } else if (iq.score <= 60) {
-      add("warn", "推理表现偏低：{n}/100", { n: iq.score });
+      add("warn", "推理表现偏低：{n}/100", { n: iq.score }, "iq");
     }
   }
   const vis = v.vision;
@@ -848,19 +978,19 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
     const ansMax = vis.answer_max || 50;
     const ansScore = typeof vis.answer_score === "number" ? vis.answer_score : 0;
     if (!vis.recognized) {
-      add("warn", "旗舰模型识图未通过：未能从 K 线图读出有效整数");
+      add("warn", "旗舰模型识图未通过：未能从 K 线图读出有效整数", undefined, "vision");
     } else if (ansScore === 0) {
       add("warn", "旗舰模型 K 线精读未通过（{score}/100，期望 {expected}），疑似降智或识图链路异常", {
         score: visScore,
         expected: vis.question?.expected || "—",
-      });
+      }, "vision");
     } else if (ansScore < ansMax) {
-      add("note", "旗舰模型 K 线精读存在误差（{score}/100）", { score: visScore });
+      add("note", "旗舰模型 K 线精读存在误差（{score}/100）", { score: visScore }, "vision");
     }
   }
   const failedParts = parts.filter((p) => errored[p.key]);
   const failedWeight = failedParts.reduce((n, p) => n + (p.coefficient || 0), 0);
-  if (failedParts.length > 0) add("note", "{n} 项请求失败，按 0 分计入", { n: failedParts.length });
+  if (failedParts.length > 0) add("note", "{n} 项请求失败，按 0 分计入", { n: failedParts.length }, "probe-timeline");
 
   const order: Record<FindingTone, number> = { bad: 0, warn: 1, note: 2 };
   findings.sort((a, b) => order[a.tone] - order[b.tone]);
@@ -901,10 +1031,67 @@ export interface Chip {
   state: ChipState;
 }
 
+export type ChipGroup = "claude" | "deepseek" | "kimi" | "gpt";
+
+const CLAUDE_CHIP_TIPS: Record<string, string> = {
+  fresh: "解析思维链签名 ch.f21 时间戳，核验是否为当次实时签发（复签表示来自历史旧签池）。",
+  zero: "结合极简 hi 用量与行为探针，核验渠道是否暗中注入额外系统提示词。",
+  ccmax: "检测上游是否通过 Claude Code Max / Agent SDK / claude.ai 网页逆向池转发请求。",
+  awsb: "AWS Bedrock / 企业托管节点签名与错误响应特征，仅作底层来源参考。",
+  system: "核验你发送的 system prompt 是否被原样透传给模型，而非被替换或丢弃。",
+  force: "核验未传 cache_control 时，上游是否强制改写并按缓存计费。",
+  mimic: "上游屏蔽默认探测头，已自动切换为兼容官方客户端请求头完成审计。",
+};
+
+const DEEPSEEK_CHIP_TIPS: Record<string, string> = {
+  origin: "综合 DeepSeek 原厂协议与帧特征，区分官方直连、代理改写与非官方替代渠道。",
+  logprobs: "核验接口是否完整透传官方 top_logprobs 概率字段。",
+  cache_fields: "核验 usage 是否返回 DeepSeek 原生 prompt_cache_hit/miss_tokens 字段。",
+  tool_id: "核验工具调用 ID 是否符合 DeepSeek 官方 call_00_ 前缀规范。",
+  strict: "发送越界参数核验是否严格返回 400（200 软着陆表示被代理吞掉或伪装）。",
+  sse: "核验流式 SSE 数据帧结构是否保持原厂形态而未被二次重打包。",
+  search: "核验渠道是否支持 DeepSeek 原生 /v1/tools/search 联网接口。",
+};
+
+const KIMI_CHIP_TIPS: Record<string, string> = {
+  kvv: "基于 Moonshot 官方 Kimi-Vendor-Verifier（KVV）套件核验接口与合约一致性。",
+  mode: "区分 Moonshot 官方 1P 接口与第三方开源权重 3P 部署形态。",
+  bounds: "核验越界采样参数是否被严格拒收，防止 HTTP 200 软着陆伪装。",
+  tool128: "核验接口是否完整支持 128 字符长工具名而不截断或报错。",
+  pattern: "核验工具参数 JSON Schema 正则约束是否被完整保真透传。",
+  tokens: "对比官方分词基准，检查 prompt_tokens 计量是否存在异常偏移。",
+  schema: "核验 strict json_schema 结构化输出是否严格遵守协议规范。",
+};
+
+const GPT_CHIP_TIPS: Record<string, string> = {
+  origin: "综合 OpenAI /v1/responses 协议与流式事件特征，判断是否为官方原厂渠道。",
+  mode: "区分 OpenAI 1P API 直连与 Codex OAuth 官方网关通道。",
+  tier: "上游响应回显的 OpenAI service_tier 算力服务档位。",
+  wire: "核验 OpenAI /v1/responses 原生 SSE 事件流与字段结构是否完整。",
+  strictness: "核验非法 input 结构与协议枚举是否严格返回 HTTP 400 拒绝。",
+  bounds: "核验越界采样参数边界（Codex/推理网关可能归一化剥离，作参考项）。",
+  effort: "核验 reasoning.effort 推理档位参数校验与支持情况。",
+  encrypted: "核验响应是否返回官方加密推理块（reasoning / encrypted_content）。",
+};
+
+export function channelChipTip(group: ChipGroup, key: string): string | undefined {
+  switch (group) {
+    case "claude":
+      return CLAUDE_CHIP_TIPS[key];
+    case "deepseek":
+      return DEEPSEEK_CHIP_TIPS[key];
+    case "kimi":
+      return KIMI_CHIP_TIPS[key];
+    case "gpt":
+      return GPT_CHIP_TIPS[key];
+  }
+}
+
 export function channelChips(v: DetectVerdict): Chip[] {
   const checks = new Map(effectiveClaudeDeepChecks(v).map((c) => [c.name, c] as const));
   const out: Chip[] = [];
-  const push = (key: string, label: string, value: string, state: ChipState) => out.push({ key, label, value, state });
+  const push = (key: string, label: string, value: string, state: ChipState) =>
+    out.push({ key, label, value, state });
 
   const fresh = checks.get("signature_fresh");
   const t = v.thinking;
@@ -971,7 +1158,8 @@ export function deepseekChannelChips(v: DetectVerdict): Chip[] {
   if (!dso || dso.error) return [];
   const checks = new Map((dso.checks ?? []).map((c) => [c.name, c] as const));
   const out: Chip[] = [];
-  const push = (key: string, label: string, value: string, state: ChipState) => out.push({ key, label, value, state });
+  const push = (key: string, label: string, value: string, state: ChipState) =>
+    out.push({ key, label, value, state });
 
   if (dso.status === "official") push("origin", "原厂鉴定", "原厂官方", "ok");
   else if (dso.status === "unofficial") push("origin", "原厂鉴定", "非官方", "no");
@@ -1022,7 +1210,8 @@ export function kimiChannelChips(v: DetectVerdict): Chip[] {
   if (!kvv || kvv.error) return [];
   const checks = new Map((kvv.checks ?? []).map((c) => [c.name, c] as const));
   const out: Chip[] = [];
-  const push = (key: string, label: string, value: string, state: ChipState) => out.push({ key, label, value, state });
+  const push = (key: string, label: string, value: string, state: ChipState) =>
+    out.push({ key, label, value, state });
 
   if (kvv.status === "verified") push("kvv", "KVV 校验", "通过", "ok");
   else if (kvv.status === "failed") push("kvv", "KVV 校验", "未通过", "no");
@@ -1071,7 +1260,8 @@ export function gptChannelChips(v: DetectVerdict): Chip[] {
   if (!gpo || gpo.error) return [];
   const checks = new Map((gpo.checks ?? []).map((c) => [c.name, c] as const));
   const out: Chip[] = [];
-  const push = (key: string, label: string, value: string, state: ChipState) => out.push({ key, label, value, state });
+  const push = (key: string, label: string, value: string, state: ChipState) =>
+    out.push({ key, label, value, state });
 
   if (gpo.status === "official") push("origin", "GPT 官方协议", "原厂官方", "ok");
   else if (gpo.status === "unofficial") push("origin", "GPT 官方协议", "非官方", "no");

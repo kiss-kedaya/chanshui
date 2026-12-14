@@ -605,7 +605,9 @@ func RunWithRand(ctx context.Context, gw gateway.Client, model string, timeoutSe
 			}
 			dEst := estimateMessagesDelta(addedMsgs, rate, framing)
 			round.DeltaEstimatedInput = dEst
-			if dRep <= 0 || m.CacheRead > prevValid.ReportedInput+poolHopCacheMargin {
+			if dRep <= 0 ||
+				m.CacheRead > prevValid.ReportedInput+poolHopCacheMargin ||
+				(role == "echo" && dEst > 0 && float64(dRep) < 0.65*float64(dEst)) {
 				round.PoolHop = true
 			}
 			if dEst > 0 {
@@ -718,7 +720,7 @@ func tinyTurnHasHiddenThinking(r *Round, ansText string, rate float64) bool {
 	if r == nil || r.Error != "" || !r.OutputReported {
 		return false
 	}
-	if r.ThinkingTokens > 0 || r.ThinkingTokensReported {
+	if r.ThinkingTokens > 0 {
 		return false
 	}
 	if r.OutputChars > 120 {
@@ -881,6 +883,12 @@ func summarizeV2(res *Result, records []turnRecord, model string, rate float64, 
 	t2 := byRole["generate"]
 	t3 := byRole["echo"]
 	if t2 != nil && t2.Error == "" && t2.OutputReported && t3 != nil && t3.Error == "" && t3.InputReported {
+		t2Spike := t2.PoolHop || (t2.DeltaEstimatedInput > 0 && t2.DeltaReportedInput > t2.DeltaEstimatedInput+50 && float64(t2.DeltaReportedInput) > 1.5*float64(t2.DeltaEstimatedInput))
+		visCandidate := t3.DeltaReportedInput - echoFramingTokens
+		if !t3.PoolHop && ((t3.DeltaEstimatedInput > 0 && float64(t3.DeltaReportedInput) < 0.65*float64(t3.DeltaEstimatedInput)) ||
+			(t2Spike && t2.EstimatedOutput > 0 && float64(visCandidate) < 0.60*float64(t2.EstimatedOutput))) {
+			t3.PoolHop = true
+		}
 		if t3.PoolHop {
 			res.PoolHopDetected = true
 			res.EchoStatus = "pool_hop"
@@ -909,16 +917,28 @@ func summarizeV2(res *Result, records []turnRecord, model string, rate float64, 
 				// State 1a: Explicit positive thinking_tokens billed inside output_tokens.
 				eff := t2.ReportedOutput - t2.ThinkingTokens
 				pct := calcPct(eff, vis)
-				if float64(eff) < 0.70*float64(vis) {
-					extraNotes = append(extraNotes, "上游拆分后的思考 token 偏高（扣除后低于回声可见正文），已按保守口径校验。")
+				if pct != nil && classifyEchoPct(*pct) != "normal" &&
+					res.PayloadStatus == "normal" &&
+					(t2.HasReasoningBlock || tinyHiddenThinking) {
+					// Partial/summarized thinking_tokens reported alongside full billed
+					// output_tokens on an otherwise normal-input reasoning channel.
+					res.EchoStatus = "unattributed_reasoning"
+					t2.ReasoningUnattributed = true
+					t3.ReasoningUnattributed = true
+					t2.OutputInflationPct = nil
+					t2.OutputRatio = nil
+				} else {
+					if float64(eff) < 0.70*float64(vis) {
+						extraNotes = append(extraNotes, "上游拆分后的思考 token 偏高（扣除后低于回声可见正文），已按保守口径校验。")
+					}
+					res.EchoEffectiveOutput = intPtr(eff)
+					res.EchoOutputInflationPct = pct
+					if pct != nil {
+						res.EchoStatus = classifyEchoPct(*pct)
+					}
+					t2.EstimatedOutput = vis
+					t2.OutputRatio, t2.OutputInflationPct = calcRatioAndPct(eff, vis)
 				}
-				res.EchoEffectiveOutput = intPtr(eff)
-				res.EchoOutputInflationPct = pct
-				if pct != nil {
-					res.EchoStatus = classifyEchoPct(*pct)
-				}
-				t2.EstimatedOutput = vis
-				t2.OutputRatio, t2.OutputInflationPct = calcRatioAndPct(eff, vis)
 
 			case t2.ThinkingTokens > 0 && t2.ReportedOutput <= t2.ThinkingTokens:
 				// Some providers report thinking_tokens separately from visible output_tokens.
@@ -940,7 +960,7 @@ func summarizeV2(res *Result, records []turnRecord, model string, rate float64, 
 					t2.OutputRatio = nil
 				}
 
-			case t2.ThinkingTokensReported && t2.ThinkingTokens == 0 && !t2.HasReasoningBlock:
+			case t2.ThinkingTokensReported && t2.ThinkingTokens == 0 && !t2.HasReasoningBlock && !tinyHiddenThinking:
 				// State 1b: Upstream explicitly reported 0 thinking tokens and emitted no reasoning block.
 				eff := t2.ReportedOutput
 				pct := calcPct(eff, vis)

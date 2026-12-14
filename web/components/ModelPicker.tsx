@@ -113,6 +113,7 @@ type ModelPickerProps = {
   disabled?: boolean;
   loading?: boolean;
   refreshDisabled?: boolean;
+  hasFetchedModels?: boolean;
   onRefresh?: () => void;
   placeholder?: string;
   describedBy?: string;
@@ -128,6 +129,7 @@ export default function ModelPicker({
   disabled = false,
   loading = false,
   refreshDisabled = false,
+  hasFetchedModels = false,
   onRefresh,
   placeholder,
   describedBy,
@@ -414,14 +416,24 @@ export default function ModelPicker({
             style={{ maxHeight: layout.maxHeight }}
           >
             <div className="model-popover-head">
-              <strong>{tr("模型库")}</strong>
+              <strong>{hasFetchedModels ? tr("当前网关模型") : tr("模型库")}</strong>
               <span className="model-popover-meta">
-                {loading && options.length > 0 && (
+                {loading && options.length > 0 ? (
                   <span className="model-popover-sync" role="status">
                     <Icon name="spinner" className="icon-spin" width="12" height="12" />
                     <span>{tr("正在刷新…")}</span>
                   </span>
-                )}
+                ) : onRefresh && !refreshDisabled && !hasFetchedModels ? (
+                  <button
+                    type="button"
+                    className="model-popover-fetch is-pill"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => onRefresh()}
+                  >
+                    <Icon name="refresh" width="11" height="11" />
+                    <span>{tr("从当前网关拉取")}</span>
+                  </button>
+                ) : null}
                 <span className="model-popover-count">
                   {query.trim() || effectiveFamily
                     ? `${visible.length} / ${options.length}`

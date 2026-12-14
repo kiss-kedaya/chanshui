@@ -508,7 +508,7 @@ func (c *Client) PostChatRaw(ctx context.Context, path string, body map[string]a
 			}
 		}
 		if m.UsagePresent || m.OutputTokens > 0 {
-			c.recordUsage(m.InputTokens, m.OutputTokens, m.CacheRead, m.CacheCreation5m+m.CacheCreation1h)
+			c.recordCompatibleMetrics(m)
 		} else {
 			c.recordUsage(0, 0, 0, 0)
 		}
@@ -521,7 +521,7 @@ func (c *Client) PostChatRaw(ctx context.Context, path string, body map[string]a
 		if json.Unmarshal(payload, &parsed) == nil && len(parsed.Usage) > 0 {
 			var m Metrics
 			compatibleUsage(parsed.Usage, &m)
-			c.recordUsage(m.InputTokens, m.OutputTokens, m.CacheRead, m.CacheCreation5m+m.CacheCreation1h)
+			c.recordCompatibleMetrics(m)
 			return out, nil
 		}
 	}

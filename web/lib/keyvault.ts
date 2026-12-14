@@ -17,6 +17,8 @@
 //
 // Key 只在本地加解密，永远不会随请求持久化到本站服务端。
 
+import { cleanApiKey } from "@/lib/input-clean";
+
 const DB_NAME = "chanshui-vault";
 const STORE = "keys";
 const KEY_ID = "upstream-key";
@@ -96,7 +98,7 @@ function fromB64(value: string): Uint8Array<ArrayBuffer> {
 
 // setMemoryKey 仅在当前页面内存中记住 Key，不写入 localStorage 或 IndexedDB。
 export function setMemoryKey(plain: string): void {
-  cachedPlain = plain.trim();
+  cachedPlain = cleanApiKey(plain).value;
 }
 
 // hasSavedKey 判断本机浏览器是否已有加密落盘的 Key 密文。
@@ -115,7 +117,7 @@ export async function saveKey(
   plain: string,
   options?: { persist?: boolean },
 ): Promise<boolean> {
-  const value = plain.trim();
+  const value = cleanApiKey(plain).value;
   cachedPlain = value;
   if (options?.persist === false) {
     return true;

@@ -897,3 +897,120 @@ func TestRunSilentNonSplitState3(t *testing.T) {
 		}
 	})
 }
+
+func TestRunT3DownwardPoolHopAfterT2SpikeNoFalsePositive(t *testing.T) {
+	// Live regression (9de90c3b67 / b4ad610904 / bc5bbe109a):
+	// T1 on clean shard (overhead=16), T2 jumps to overhead shard (+252 -> 268),
+	// T3 returns to clean shard (overhead=16) so dRep is positive (~62 >= minEchoVisibleDelta)
+	// yet far below 0.65 * DeltaEstimatedInput (~295). Must flag t3.PoolHop=true, not +2000% inflated.
+	srv, _ := startMockUpstream(t, mockOpts{
+		protocol:         "responses",
+		rate:             rateGPT,
+		reportThinkField: true,
+		turnOverheadOverride: map[int]int{
+			1: 16,
+			2: 268,
+			3: 16,
+			4: 16,
+		},
+	})
+	gw := gateway.Client{BaseURL: srv.URL, Key: "test-key", HTTP: srv.Client(), NoRetry: true}
+	res, err := RunWithRand(context.Background(), gw, "gpt-6.2-sol", 10, mathrand.New(mathrand.NewSource(71)))
+	if err != nil {
+		t.Fatalf("RunWithRand error: %v", err)
+	}
+	if len(res.Rounds) < 3 || !res.Rounds[2].PoolHop || !res.PoolHopDetected {
+		t.Fatalf("expected T3 downward pool_hop detected, got rounds=%+v pool_hop=%v", res.Rounds, res.PoolHopDetected)
+	}
+	if res.EchoStatus != "pool_hop" || res.Status != "normal" {
+		t.Fatalf("echo=%q status=%q, want pool_hop/normal (reason=%s)", res.EchoStatus, res.Status, res.Reason)
+	}
+	if res.EchoOutputInflationPct != nil {
+		t.Fatalf("echo_output_inflation_pct should be nil on pool_hop, got %v", *res.EchoOutputInflationPct)
+	}
+}
+
+func TestRunHiddenThinkingZeroReportedAndPartialSummarizedThinking(t *testing.T) {
+	t.Run("zero_reported_thinking_tokens_does_not_suppress_tiny_turn_detection", func(t *testing.T) {
+		// Live regression (3af674d897 / 507d1e9c51):
+		// Upstream reports thinking_tokens=0 (ThinkingTokensReported=true) while still billing
+		// hidden reasoning tokens inside output_tokens on tiny "OK" turns (55-64 tok).
+		srv, _ := startMockUpstream(t, mockOpts{
+			protocol:         "messages",
+			rate:             rateClaudeNew,
+			fixedOverhead:    10,
+			reportThinkField: true,
+			tinyExtraOut:     map[int]int{1: 42, 2: 900, 3: 58, 4: 64},
+		})
+		gw := gateway.Client{BaseURL: srv.URL, Key: "test-key", Mode: "anthropic", HTTP: srv.Client(), NoRetry: true}
+		res, err := RunWithRand(context.Background(), gw, "claude-opus-5-5", 10, mathrand.New(mathrand.NewSource(81)))
+		if err != nil {
+			t.Fatalf("RunWithRand error: %v", err)
+		}
+		if res.EchoStatus != "unattributed_reasoning" || res.Status != "normal" {
+			t.Fatalf("zero-reported hidden thinking misclassified: echo=%q payload=%q status=%q (reason=%s)", res.EchoStatus, res.PayloadStatus, res.Status, res.Reason)
+		}
+		if res.EchoOutputInflationPct != nil {
+			t.Fatalf("expected nil EchoOutputInflationPct for unattributed_reasoning, got %v", *res.EchoOutputInflationPct)
+		}
+	})
+
+	t.Run("partial_summarized_thinking_tokens_on_normal_payload_is_unattributed", func(t *testing.T) {
+		// Live regression (d41e6e9e17):
+		// Claude with PayloadStatus="normal" (-1.8%), HasReasoningBlock=true, rep=1355,
+		// partial summarized thinking_tokens=373, vis=420 -> must NOT falsely report +134% inflated.
+		pctNeg := -1.8
+		res := Result{
+			Status: "unknown",
+			Method: MethodName,
+			Rounds: []Round{
+				{Index: 1, Role: "anchor", Range: "anchor", InputReported: true, ReportedInput: 10, OutputReported: true, ReportedOutput: 12, OutputChars: 24},
+				{Index: 2, Role: "generate", Range: "generate", InputReported: true, ReportedInput: 65, OutputReported: true, ReportedOutput: 1355, OutputChars: 1300, EstimatedOutput: 430, ThinkingTokens: 373, ThinkingTokensReported: true, HasReasoningBlock: true},
+				{Index: 3, Role: "echo", Range: "echo", InputReported: true, ReportedInput: 491, DeltaEstimatedInput: 436, DeltaReportedInput: 426, OutputReported: true, ReportedOutput: 3, OutputChars: 2},
+				{Index: 4, Role: "payload", Range: "payload", InputReported: true, ReportedInput: 3200, DeltaEstimatedInput: 2760, DeltaReportedInput: 2710, DeltaInputInflationPct: &pctNeg, OutputReported: true, ReportedOutput: 3, OutputChars: 2},
+			},
+		}
+		records := []turnRecord{
+			{roundIdx: 0, answerText: "Hello! How can I help?"},
+			{roundIdx: 1, answerText: makeProse(12)},
+			{roundIdx: 2, answerText: "OK"},
+			{roundIdx: 3, answerText: "OK"},
+		}
+		summarizeV2(&res, records, "claude-opus-5-5", rateClaudeNew, false)
+		if res.PayloadStatus != "normal" {
+			t.Fatalf("payload_status = %q, want normal", res.PayloadStatus)
+		}
+		if res.EchoStatus != "unattributed_reasoning" || res.Status != "normal" {
+			t.Fatalf("partial summarized thinking misclassified: echo=%q status=%q reason=%s", res.EchoStatus, res.Status, res.Reason)
+		}
+		if res.EchoOutputInflationPct != nil || !res.Rounds[1].ReasoningUnattributed {
+			t.Fatalf("expected nil echo pct and ReasoningUnattributed=true, got pct=%v round=%+v", res.EchoOutputInflationPct, res.Rounds[1])
+		}
+	})
+
+	t.Run("partial_thinking_does_not_mask_inflated_payload", func(t *testing.T) {
+		pctInf := 50.0
+		res := Result{
+			Status: "unknown",
+			Method: MethodName,
+			Rounds: []Round{
+				{Index: 1, Role: "anchor", Range: "anchor", InputReported: true, ReportedInput: 10, OutputReported: true, ReportedOutput: 12, OutputChars: 24},
+				{Index: 2, Role: "generate", Range: "generate", InputReported: true, ReportedInput: 65, OutputReported: true, ReportedOutput: 1355, OutputChars: 1300, EstimatedOutput: 430, ThinkingTokens: 373, ThinkingTokensReported: true, HasReasoningBlock: true},
+				{Index: 3, Role: "echo", Range: "echo", InputReported: true, ReportedInput: 491, DeltaEstimatedInput: 436, DeltaReportedInput: 426, OutputReported: true, ReportedOutput: 3, OutputChars: 2},
+				{Index: 4, Role: "payload", Range: "payload", InputReported: true, ReportedInput: 4600, DeltaEstimatedInput: 2760, DeltaReportedInput: 4140, DeltaInputInflationPct: &pctInf, OutputReported: true, ReportedOutput: 3, OutputChars: 2},
+				{Index: 5, Role: "confirm", Range: "confirm", InputReported: true, ReportedInput: 7100, DeltaEstimatedInput: 1660, DeltaReportedInput: 2490, DeltaInputInflationPct: &pctInf, OutputReported: true, ReportedOutput: 3, OutputChars: 2},
+			},
+		}
+		records := []turnRecord{
+			{roundIdx: 0, answerText: "Hello! How can I help?"},
+			{roundIdx: 1, answerText: makeProse(12)},
+			{roundIdx: 2, answerText: "OK"},
+			{roundIdx: 3, answerText: "OK"},
+			{roundIdx: 4, answerText: "OK"},
+		}
+		summarizeV2(&res, records, "claude-opus-5-5", rateClaudeNew, false)
+		if res.PayloadStatus != "inflated" || res.Status != "inflated" {
+			t.Fatalf("inflated payload must stay inflated: payload=%q echo=%q status=%q", res.PayloadStatus, res.EchoStatus, res.Status)
+		}
+	})
+}

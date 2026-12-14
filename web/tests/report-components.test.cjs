@@ -163,7 +163,7 @@ test("ReportStage, ReportShare, and ResultSkeleton render clean geometry, labels
   assert.match(shareHtml, /type="button"/);
   assert.match(shareHtml, />Copy ID</);
   assert.match(shareHtml, />Copy link</);
-  assert.match(shareHtml, />Standalone</);
+  assert.doesNotMatch(shareHtml, />Standalone</);
   assert.match(shareHtml, /class="report-share-status" data-visible="false" role="status"/);
 
   const ResultSkeleton = loadWithMockedI18n("../components/ResultSkeleton.tsx", "en").default;
@@ -402,8 +402,8 @@ test("history/page.tsx renders boot and index loading states without throwing", 
         null,
         "",
       ],
-      check: /class="hero-card is-report-loaded"[\s\S]*class="report-lookup-bar"[\s\S]*class="report-lookup is-compact"[\s\S]*class="report-header-alias is-pill">Relay-A<[\s\S]*class="btn-primary report-cert-primary"[\s\S]*class="btn-secondary report-export-json"/,
-      forbid: /class="report-actions"/,
+      check: /class="hero-card is-report-loaded"[\s\S]*class="report-lookup-bar"[\s\S]*class="report-retest-link"[\s\S]*class="report-lookup-toggle"[\s\S]*class="report-header-alias is-pill">Relay-A<[\s\S]*class="btn-primary report-cert-primary"[\s\S]*class="btn-secondary report-copy-md"[\s\S]*class="btn-secondary report-export-json"/,
+      forbid: /class="report-actions"|class="sh-quick-actions"/,
     },
   ];
 

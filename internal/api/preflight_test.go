@@ -36,6 +36,9 @@ func TestPreflightAbortsOnAuthError(t *testing.T) {
 		if probe.Status != "error" || !strings.Contains(probe.Error, "整单失败") {
 			t.Fatalf("probe = %+v", probe)
 		}
+		if strings.Count(probe.Error, "已尝试") != 1 || strings.Count(probe.Error, "上游拒绝鉴权") != 1 {
+			t.Fatalf("preflight auth error must not double-wrap FriendlyError: %q", probe.Error)
+		}
 	}
 }
 
@@ -51,6 +54,9 @@ func TestPreflightAbortsOnUnknownModel(t *testing.T) {
 	s.run(ctx, task, Request{Model: "claude-opus-5.5", BaseURL: up.URL, Timeout: 10}, nil)
 	if task.Status != "partial" || !strings.Contains(task.Probes[0].Error, "整单失败") {
 		t.Fatalf("task = %+v", task.Probes)
+	}
+	if strings.Count(task.Probes[0].Error, "已尝试") != 1 {
+		t.Fatalf("preflight 404 model error must not double-wrap FriendlyError: %q", task.Probes[0].Error)
 	}
 }
 

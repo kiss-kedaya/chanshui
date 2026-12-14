@@ -8,7 +8,9 @@ import Hint from "@/components/Hint";
 import Icon from "@/components/Icon";
 import PelicanDeck from "@/components/PelicanDeck";
 import ScoreHero from "@/components/ScoreHero";
+import type { DetectionTiming } from "@/components/ElapsedTime";
 import {
+  antiCheatCodeMeta,
   effectiveClaudeDeepChecks,
   effectiveInjection,
   formatSigAgeParts,
@@ -323,6 +325,8 @@ function trInflationStatus(status: string | undefined, tr: Translator): { text: 
   switch (status) {
     case "normal":
       return { text: tr("正常"), cls: "good" };
+    case "unattributed_reasoning":
+      return { text: tr("含未拆分思考"), cls: "muted" };
     case "elevated":
       return { text: tr("偏高"), cls: "warn" };
     case "inflated":
@@ -359,6 +363,9 @@ function trInflationReason(ti: TokenInflationVerdict, tr: Translator): string {
     }
     if (ti.status === "normal") {
       return tr("输入标定增量 {inPct}，输出回声守恒 {outPct}；多轮守恒校验在正常范围内（暂不计分）。", { inPct, outPct });
+    }
+    if (ti.status === "unattributed_reasoning") {
+      return tr("输入标定增量 {inPct}，输出回声守恒 {outPct}；接口未拆分隐藏思考，已按正常免误报（暂不计分）。", { inPct, outPct });
     }
     return tr(reason);
   }
@@ -519,9 +526,11 @@ export default function ResultCards({
   verdict: v,
   model,
   loading = false,
+  collapsePendingSkeletons = false,
   showCache = false,
   probes,
   progress,
+  timing,
   reportId,
   createdAt,
   cert,
@@ -532,9 +541,11 @@ export default function ResultCards({
   verdict: DetectVerdict;
   model?: string;
   loading?: boolean;
+  collapsePendingSkeletons?: boolean;
   showCache?: boolean;
   probes?: Probe[];
   progress?: { done: number; total: number };
+  timing?: DetectionTiming;
   reportId?: string;
   createdAt?: string;
   cert?: CertMeta | null;
@@ -626,26 +637,27 @@ export default function ResultCards({
     : v;
   const anticheat = v.anticheat;
   const sectionSet = v.sections && v.sections.length > 0 ? new Set(v.sections) : null;
+  const collapseEmpty = collapsePendingSkeletons && loading;
   const wantSection = (id: string) => !sectionSet || sectionSet.has(id);
-  const showFingerprint = wantSection("fingerprint") || Boolean(f);
-  const showInjection = wantSection("injection") || Boolean(a);
-  const showThinking = claude && (wantSection("thinking") || Boolean(t));
+  const showFingerprint = collapseEmpty ? Boolean(f) : wantSection("fingerprint") || Boolean(f);
+  const showInjection = collapseEmpty ? Boolean(a) : wantSection("injection") || Boolean(a);
+  const showThinking = claude && (collapseEmpty ? Boolean(t) : wantSection("thinking") || Boolean(t));
   const showStrictness = claude && strictChecks.length > 0;
   const showClaudeDeep = claude && Boolean(v.claude_deep);
   const showDeepSeekOfficial =
     Boolean(dso) ||
-    (deepseek && (!sectionSet || sectionSet.has("deepseek_official")) && loading);
+    (!collapseEmpty && deepseek && (!sectionSet || sectionSet.has("deepseek_official")) && loading);
   const showKimiKVV =
     Boolean(kvv) ||
-    (kimi && (!sectionSet || sectionSet.has("kimi_kvv")) && loading);
+    (!collapseEmpty && kimi && (!sectionSet || sectionSet.has("kimi_kvv")) && loading);
   const showGPTOfficial =
     Boolean(gpo) ||
-    (gpt && (!sectionSet || sectionSet.has("gpt_official")) && loading);
+    (!collapseEmpty && gpt && (!sectionSet || sectionSet.has("gpt_official")) && loading);
   const hasInflationProbe = Boolean(probes?.some((p) => p.id === "token_inflation"));
   const showTokenInflation =
     Boolean(inflation) ||
-    (hasInflationProbe && loading) ||
-    (Boolean(sectionSet?.has("token_inflation")) && loading);
+    (!collapseEmpty && hasInflationProbe && loading) ||
+    (!collapseEmpty && Boolean(sectionSet?.has("token_inflation")) && loading);
   const showIntegrity = !v.total && Boolean(integrity) && !sectionSet;
   const showIdentityGroup =
     showFingerprint ||
@@ -658,17 +670,18 @@ export default function ResultCards({
     showKimiKVV ||
     showGPTOfficial ||
     showTokenInflation;
-  const showIQ = wantSection("iq") || Boolean(q);
-  const showVision = Boolean(vision) || (wantSection("vision") && loading);
+  const showIQ = collapseEmpty ? Boolean(q) : wantSection("iq") || Boolean(q);
+  const showVision = Boolean(vision) || (!collapseEmpty && wantSection("vision") && loading);
   const hasPelicanProbe = Boolean(probes?.some((p) => p.id === "pelican"));
   const showPelican =
     Boolean(v.pelican) ||
-    (hasPelicanProbe && loading) ||
-    (Boolean(sectionSet?.has("pelican")) && loading);
-  const showTools = wantSection("tools") || Boolean(v.tools);
-  const showWeb = wantSection("web") || Boolean(v.web);
-  const showKnowledge = wantSection("knowledge") || Boolean(knowledge);
+    (!collapseEmpty && hasPelicanProbe && loading) ||
+    (!collapseEmpty && Boolean(sectionSet?.has("pelican")) && loading);
+  const showTools = collapseEmpty ? Boolean(v.tools) : wantSection("tools") || Boolean(v.tools);
+  const showWeb = collapseEmpty ? Boolean(v.web) : wantSection("web") || Boolean(v.web);
+  const showKnowledge = collapseEmpty ? Boolean(knowledge) : wantSection("knowledge") || Boolean(knowledge);
   const showAbilityGroup = showIQ || showVision || showPelican || showTools || showWeb || showKnowledge;
+  const showCacheCard = collapseEmpty ? Boolean(cache) : showCache || Boolean(cache);
   function toggleAllDetails() {
     const next = !allExpanded;
     setAllExpanded(next);
@@ -683,20 +696,24 @@ export default function ResultCards({
       ref={resultsRef}
       className={"results " + (loading ? "results-loading" : "results-settled")}
     >
-      <ScoreHero
-        verdict={scored}
-        fp={fpState}
-        claude={claude}
-        loading={loading}
-        progress={progress}
-        reportId={reportId}
-        model={model}
-        createdAt={createdAt}
-        cert={cert}
-        siteAlias={siteAlias}
-        onOpenCertModal={onOpenCertModal}
-        compactQuickActions={compactQuickActions}
-      />
+      {(!collapseEmpty || Boolean(scored.total)) && (
+        <ScoreHero
+          verdict={scored}
+          fp={fpState}
+          claude={claude}
+          loading={loading}
+          progress={progress}
+          probes={probes}
+          timing={timing}
+          reportId={reportId}
+          model={model}
+          createdAt={createdAt}
+          cert={cert}
+          siteAlias={siteAlias}
+          onOpenCertModal={onOpenCertModal}
+          compactQuickActions={compactQuickActions}
+        />
+      )}
       {!loading && (showIdentityGroup || showAbilityGroup) && (
         <div className="results-disclosure-bar">
           <button
@@ -720,15 +737,37 @@ export default function ResultCards({
           </div>
           {anticheat.summary && <p className="muted">{trAntiCheatSummary(anticheat.summary, tr)}</p>}
           <ul className="ac-signals">
-            {anticheat.signals.map((sig) => (
-              <li key={sig.code}>
-                <div className="ac-signal-head">
-                  <span className="ac-section">{tr(ANTICHEAT_SECTION_LABEL[sig.section] || sig.section)}</span>
-                  <strong>{tr(sig.title)}</strong>
-                </div>
-                <p>{translateError(sig.detail, tr)}</p>
-              </li>
-            ))}
+            {anticheat.signals.map((sig) => {
+              const meta = antiCheatCodeMeta(sig.code);
+              const rawTitle = sig.title || meta?.label || sig.code;
+              const translatedTitle = tr(rawTitle);
+              const displayTitle =
+                lang !== "zh" &&
+                lang !== "zh-Hant" &&
+                translatedTitle === rawTitle &&
+                meta?.label &&
+                /[\u4e00-\u9fff]/.test(rawTitle)
+                  ? tr(meta.label)
+                  : translatedTitle;
+              return (
+                <li key={sig.code} data-ac-code={sig.code}>
+                  <div className="ac-signal-head" title={meta ? tr(meta.tip) : undefined}>
+                    <span className="ac-section">{tr(ANTICHEAT_SECTION_LABEL[sig.section] || sig.section)}</span>
+                    <strong>{displayTitle}</strong>
+                    {meta && (
+                      <span
+                        className="ac-tier is-pill"
+                        data-tier={meta.tier}
+                        title={tr(meta.tip)}
+                      >
+                        {meta.tier === "B" ? tr("实锤 Tier-B") : tr("异常")}
+                      </span>
+                    )}
+                  </div>
+                  <p>{translateError(sig.detail, tr)}</p>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}
@@ -2311,9 +2350,9 @@ export default function ResultCards({
       )}
       </Group>
       )}
-      {(showCache || cache || (claude && v.force_cache)) && (
+      {(showCacheCard || (claude && v.force_cache)) && (
         <Group id="group-cache" title="缓存">
-      {(showCache || cache) && <section id="card-cache" className="result-card cache-card">
+      {showCacheCard && <section id="card-cache" className="result-card cache-card">
         <div className="rc-head">
           <h3>{tr("缓存读写验证")}</h3>
           <span className="rc-score">

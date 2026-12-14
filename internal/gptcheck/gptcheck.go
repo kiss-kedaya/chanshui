@@ -42,7 +42,7 @@ type Verdict struct {
 }
 
 const (
-	maxConcurrency       = 3
+	maxConcurrency       = 2
 	maxResponseBodyBytes = 4 << 20
 	maxSSEScanLineBytes  = 4 << 20
 
@@ -168,7 +168,7 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 		"input":        messageInput("Reply OK"),
 		"store":        false,
 		"stream":       true,
-	}, probeTimeout(timeoutSeconds, 35))
+	}, probeTimeout(timeoutSeconds, 60))
 
 	wireCheck, responsesUnsupported := evalResponsesWire(wireRes, wireErr, c.Mode)
 	tierCheck, serviceTier := evalServiceTier(wireRes, wireErr, responsesUnsupported)
@@ -206,21 +206,21 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			inputCheck, inputSoft200, inputExplicit = runInputStrictness(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 25))
+			inputCheck, inputSoft200, inputExplicit = runInputStrictness(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 45))
 		}()
 
 		// Check 3: protocol_strictness (Hard)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			protoCheck, protoSoft200, protoExplicit = runProtocolStrictness(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 25))
+			protoCheck, protoSoft200, protoExplicit = runProtocolStrictness(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 45))
 		}()
 
 		// Check 4: param_passthrough (Soft mode classifier — never penalizes or sets softland)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			paramCheck, paramState = runParamPassthrough(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 25))
+			paramCheck, paramState = runParamPassthrough(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 45))
 		}()
 
 		// Check 6: encrypted_reasoning (Soft, reasoning-capable models when Check 1 passed)
@@ -244,7 +244,7 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				encCheck = runEncryptedReasoning(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 45))
+				encCheck = runEncryptedReasoning(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 60))
 			}()
 		}
 
@@ -367,7 +367,7 @@ func evalResponsesWire(res responsesResult, err error, mode string) (Check, bool
 	}
 	if err != nil {
 		chk.Skipped = true
-		chk.Detail = fmt.Sprintf("请求超时或网络波动（%s），标不定", clipRedact(err.Error(), 90))
+		chk.Detail = gateway.FriendlyError(0, err.Error(), 1)
 		return chk, false
 	}
 	if res.Status == http.StatusNotFound || res.Status == http.StatusMethodNotAllowed {
@@ -563,7 +563,7 @@ func evalStructuralRejection(chk Check, res responsesResult, err error, probeLab
 	chk.Status = res.Status
 	if err != nil {
 		chk.Skipped = true
-		chk.Detail = fmt.Sprintf("请求超时或网络波动（%s），标不定", clipRedact(err.Error(), 90))
+		chk.Detail = gateway.FriendlyError(0, err.Error(), 1)
 		return chk, false, false
 	}
 	if shouldSkipStrictProbe(res.Status, res.Body, res.Err) {
@@ -636,7 +636,7 @@ func runParamPassthrough(ctx context.Context, c gateway.Client, sem chan struct{
 	chk.Status = res.Status
 	if err != nil {
 		chk.Skipped = true
-		chk.Detail = fmt.Sprintf("请求超时或网络波动（%s），跳过采样参数透传检查", clipRedact(err.Error(), 90))
+		chk.Detail = gateway.FriendlyError(0, err.Error(), 1)
 		return chk, paramUnknown
 	}
 	if shouldSkipStrictProbe(res.Status, res.Body, res.Err) {
@@ -696,7 +696,7 @@ func runEncryptedReasoning(ctx context.Context, c gateway.Client, sem chan struc
 	chk.Status = res.Status
 	if err != nil {
 		chk.Skipped = true
-		chk.Detail = fmt.Sprintf("请求超时或网络波动（%s），跳过加密推理块检查", clipRedact(err.Error(), 90))
+		chk.Detail = gateway.FriendlyError(0, err.Error(), 1)
 		return chk
 	}
 	if shouldSkipStrictProbe(res.Status, res.Body, res.Err) {
@@ -1331,7 +1331,8 @@ func isTransientStreamError(errType, errCode, errMsg string) bool {
 	for _, kw := range []string{
 		"rate_limit", "rate limit", "too many requests", "overloaded",
 		"server_error", "internal_error", "service_unavailable", "timeout",
-		"capacity", "quota", "限流", "繁忙", "超时",
+		"capacity", "quota", "concurrency", "concurrent", "please retry later",
+		"限流", "并发", "繁忙", "超时",
 	} {
 		if strings.Contains(lower, kw) {
 			return true

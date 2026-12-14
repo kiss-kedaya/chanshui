@@ -924,3 +924,102 @@ func TestMeasureGPTProbeSendsStreamTrueAndWarmRetryPreventsDrift(t *testing.T) {
 		t.Fatalf("threshold=%d drifted far above 1024 despite warm retry", r.Threshold)
 	}
 }
+
+func TestMeasureClaudeFallbackToLinearFitWhenCacheWriteUnestablished(t *testing.T) {
+	newNoCacheClaudeServer := func(t *testing.T, extraOverhead int, mimic bool) *httptest.Server {
+		t.Helper()
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				System []struct {
+					Text string `json:"text"`
+				} `json:"system"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode claude req: %v", err)
+			}
+			probeText := ""
+			if len(body.System) > 0 {
+				probeText = body.System[len(body.System)-1].Text
+			}
+			total := len(probeText)/4 + 11 + extraOverhead
+			if mimic {
+				total += gateway.DefaultClaudeMimicSystemTokens
+			}
+			w.Header().Set("Content-Type", "application/json")
+			// Never returns cache_creation_input_tokens (e.g. relay strips cache_control).
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content":     []any{map[string]string{"type": "text", "text": "OK"}},
+				"stop_reason": "end_turn",
+				"usage":       map[string]int{"input_tokens": total, "output_tokens": 1},
+			})
+		}))
+	}
+
+	t.Run("clean_non_caching_claude_falls_back_cleanly", func(t *testing.T) {
+		s := newNoCacheClaudeServer(t, 0, false)
+		defer s.Close()
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "claude-opus-5-5")
+		if err != nil {
+			t.Fatalf("expected linear fallback without error, got err=%v", err)
+		}
+		if !r.Reliable || r.Mode != "" || len(r.Points) != 2 || r.Score == nil || *r.Score != 10 {
+			t.Fatalf("unexpected fallback result: %+v", r)
+		}
+		if r.Inj < 9 || r.Inj > 13 {
+			t.Fatalf("inj = %d, want ~11", r.Inj)
+		}
+		if !strings.Contains(r.Note, "自动回退线性拟合") {
+			t.Fatalf("note missing fallback explanation: %q", r.Note)
+		}
+	})
+
+	t.Run("injected_non_caching_claude_estimates_visible_overhead", func(t *testing.T) {
+		s := newNoCacheClaudeServer(t, 500, false)
+		defer s.Close()
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "claude-sonnet-5-5")
+		if err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if !r.Reliable || r.Mode != "" || r.Score == nil || *r.Score != 8 || r.Inj < 505 || r.Inj > 520 {
+			t.Fatalf("injected fallback result = %+v, want ~511 score 8", r)
+		}
+	})
+
+	t.Run("mimic_non_caching_claude_deducts_mimic_offset", func(t *testing.T) {
+		s := newNoCacheClaudeServer(t, 0, true)
+		defer s.Close()
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true, ClaudeCodeMimic: true}, "claude-sonnet-5-5")
+		if err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if !r.Reliable || r.Score == nil || *r.Score != 10 || r.Inj > 20 {
+			t.Fatalf("mimic fallback should deduct mimic overhead: %+v", r)
+		}
+	})
+
+	t.Run("all_cached_non_writing_claude_marks_unreliable_without_error", func(t *testing.T) {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				System []struct {
+					Text string `json:"text"`
+				} `json:"system"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			n := 0
+			if len(body.System) > 0 {
+				n = len(body.System[0].Text)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content":     []any{map[string]string{"type": "text", "text": "OK"}},
+				"stop_reason": "end_turn",
+				"usage":       map[string]int{"input_tokens": 0, "cache_read_input_tokens": n/4 + 11, "output_tokens": 1},
+			})
+		}))
+		defer s.Close()
+		r, err := Measure(context.Background(), gateway.Client{BaseURL: s.URL, NoRetry: true}, "claude-opus-5-5")
+		if err != nil || r.Reliable || r.Score != nil {
+			t.Fatalf("all-cached non-writing fallback should be unreliable with nil err: r=%+v err=%v", r, err)
+		}
+	})
+}

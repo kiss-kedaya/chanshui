@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/gateway"
 )
 
 // Result mirrors the fields the deep checks read from a Messages response.
@@ -171,7 +173,7 @@ func binding(ctx context.Context, c Caller, model string, opts Options, timeoutS
 	res, err := c.PostMessagesRaw(ctx, body, bindingBeta, timeoutSeconds)
 	if err != nil {
 		check.Skipped = true
-		check.Detail = err.Error()
+		check.Detail = gateway.FriendlyError(0, err.Error(), 1)
 		return check
 	}
 	if res.Status == 400 && !isAdaptiveThinkingUnsupported(res.Err) {
@@ -255,8 +257,57 @@ func isCompactUnsupported(errText string) bool {
 	return containsUnsupportedPhrase(strings.ToLower(errText))
 }
 
+func isLegacyCompactTokenizer(model string) bool {
+	id := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndexByte(id, '/'); i >= 0 {
+		id = id[i+1:]
+	}
+	norm := strings.ReplaceAll(id, ".", "-")
+	if strings.HasPrefix(norm, "claude-2") ||
+		strings.HasPrefix(norm, "claude-3") ||
+		strings.HasPrefix(norm, "claude-instant") {
+		return true
+	}
+	if norm == "claude-opus-4" || norm == "claude-sonnet-4" || norm == "claude-haiku-4" {
+		return true
+	}
+	for _, prefix := range []string{
+		"claude-opus-4-2025",
+		"claude-sonnet-4-2025",
+		"claude-haiku-4-2025",
+	} {
+		if strings.HasPrefix(norm, prefix) {
+			return true
+		}
+	}
+	for _, tok := range []string{
+		"opus-4-0", "opus-4-1", "opus-4-5", "opus-4-6",
+		"sonnet-4-0", "sonnet-4-1", "sonnet-4-5", "sonnet-4-6",
+		"haiku-4-0", "haiku-4-5",
+		"4-0-opus", "4-1-opus", "4-5-opus", "4-6-opus",
+		"4-0-sonnet", "4-1-sonnet", "4-5-sonnet", "4-6-sonnet",
+		"4-5-haiku",
+	} {
+		if strings.Contains(norm, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func compactBatchTargets(model string) (batch1, batch2 int) {
+	// Target ~60k-65k total input tokens (safely above compactTriggerTok=50000)
+	// across both newer (~2.66 chars/tok on structured log lines -> ~171k bytes)
+	// and legacy (~4.76 chars/tok -> ~300k bytes) Claude tokenizers.
+	if isLegacyCompactTokenizer(model) {
+		return 26000, 24000
+	}
+	return 15000, 13500
+}
+
 func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "context_compact", Title: "上下文压缩"}
+	batch1Tok, batch2Tok := compactBatchTargets(model)
 	body := map[string]any{
 		"model":      model,
 		"max_tokens": 2048,
@@ -264,7 +315,7 @@ func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 		"messages": []any{
 			map[string]any{
 				"role":    "user",
-				"content": "Please review warehouse dispatch log batch 1 and confirm receipt:\n\n" + compactCorpus(30000),
+				"content": "Please review warehouse dispatch log batch 1 and confirm receipt:\n\n" + compactCorpus(batch1Tok),
 			},
 			map[string]any{
 				"role":    "assistant",
@@ -272,7 +323,7 @@ func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 			},
 			map[string]any{
 				"role":    "user",
-				"content": "Please review warehouse dispatch log batch 2 and confirm receipt:\n\n" + compactCorpus(25000),
+				"content": "Please review warehouse dispatch log batch 2 and confirm receipt:\n\n" + compactCorpus(batch2Tok),
 			},
 			map[string]any{
 				"role":    "assistant",
@@ -294,7 +345,7 @@ func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 	res, err := c.PostMessagesRaw(ctx, body, compactBeta, timeoutSeconds)
 	if err != nil {
 		check.Skipped = true
-		check.Detail = err.Error()
+		check.Detail = gateway.FriendlyError(0, err.Error(), 1)
 		return check
 	}
 	check.Status = res.Status

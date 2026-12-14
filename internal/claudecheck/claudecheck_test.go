@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -250,14 +251,31 @@ func (scriptedCaller) PostMessagesRaw(ctx context.Context, body map[string]any, 
 			TextChunkLens:    []int{3, 3, 3, 3, 3, 3, 3, 3, 3, 3},
 			TextChunkTimesMs: []int64{100, 112, 125, 137, 150, 162, 174, 186, 198, 210},
 		}, nil
-	case strings.Contains(prompt, "|CHK_"):
-		idx := strings.Index(prompt, "CHK_")
-		tag := prompt[idx : idx+10]
+	case strings.Contains(prompt, "in REVERSE order"):
+		idx := strings.Index(prompt, "the 4 letters ")
+		rev := "RMZK"
+		if idx >= 0 {
+			rest := prompt[idx+len("the 4 letters "):]
+			if end := strings.Index(rest, " in REVERSE"); end > 0 {
+				parts := strings.Split(rest[:end], "-")
+				if len(parts) == 4 {
+					var b strings.Builder
+					for i := 3; i >= 0; i-- {
+						b.WriteString(strings.TrimSpace(parts[i]))
+					}
+					rev = b.String()
+				}
+			}
+		}
+		var nums []string
+		for i := 1; i <= 220; i++ {
+			nums = append(nums, strconv.Itoa((i*17)%355+1))
+		}
 		return Result{
 			Status: 200,
-			Answer: "12|47|93|128|204|311|19|65|142|289|340|7|88|173|256|301|44|99|185|262|318|23|77|154|239|325|51|108|191|274|333|15|62|137|221|308|49|84|166|248|319|31|73|149|235|312|58|114|197|283|" + tag,
+			Answer: strings.Join(nums, "|") + "|" + rev,
 		}, nil
-	case strings.Contains(prompt, "submit_shard_weights"):
+	case strings.Contains(prompt, "1 到 354") || strings.Contains(prompt, "1 到 355"):
 		idx := strings.Index(prompt, "CHK_")
 		tag := "CHK_000000"
 		if idx >= 0 && idx+10 <= len(prompt) {
@@ -627,11 +645,38 @@ func TestCompactMultiTurnCachedTokensAndUnsupportedSkip(t *testing.T) {
 	if !chk.Pass || chk.Skipped {
 		t.Fatalf("compact should pass: %+v", chk)
 	}
-	if seenMsgs < 3 || totalBytes < 300000 {
-		t.Fatalf("expected multi-turn >=300k corpus, got msgs=%d bytes=%d", seenMsgs, totalBytes)
+	if seenMsgs < 3 || totalBytes < 160000 || totalBytes > 185000 {
+		t.Fatalf("expected shrunk ~60k-65k token (~171k byte) multi-turn corpus for claude-opus-5-5, got msgs=%d bytes=%d", seenMsgs, totalBytes)
 	}
 	if !strings.Contains(chk.Detail, "62500") {
 		t.Fatalf("expected cached total input 62500 in detail, got %q", chk.Detail)
+	}
+
+	// Legacy Claude tokenizer (~4.76 chars/tok) still crosses 50k trigger with ~300k bytes.
+	var legacyBytes int
+	legacyCounter := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		msgs, _ := body["messages"].([]any)
+		for _, m := range msgs {
+			if mm, ok := m.(map[string]any); ok {
+				if s, ok := mm["content"].(string); ok {
+					legacyBytes += len(s)
+				}
+			}
+		}
+		return Result{Status: 200, StopReason: "compaction", InputTokens: 62000}, nil
+	})
+	legacyChk := compact(context.Background(), legacyCounter, "claude-opus-4-6", 30)
+	if !legacyChk.Pass || legacyBytes < 290000 {
+		t.Fatalf("legacy claude-opus-4-6 compact = %+v bytes=%d, want pass & >=290k bytes", legacyChk, legacyBytes)
+	}
+
+	// Raw transport error must be wrapped by gateway.FriendlyError.
+	errCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		return Result{}, errors.New(`Post "https://secret-relay.example.com/v1/messages": context deadline exceeded`)
+	})
+	errChk := compact(context.Background(), errCaller, "claude-opus-5-5", 30)
+	if !errChk.Skipped || errChk.Pass || !strings.Contains(errChk.Detail, "上游响应超时") || strings.Contains(errChk.Detail, "secret-relay.example.com") {
+		t.Fatalf("compact transport error should use FriendlyError: %+v", errChk)
 	}
 
 	unsupported := &fakeCaller{result: Result{Status: 400, Err: "Compaction is not supported for claude-opus-4-5"}}
@@ -839,30 +884,66 @@ func TestSSEChunkIntegrityDetectsFixedWidthAndAllowsNaturalBPE(t *testing.T) {
 }
 
 func TestCanaryRangeHijackDetectsHijackerAndPassesClean(t *testing.T) {
-	origTag := newCanaryTag
-	defer func() { newCanaryTag = origTag }()
-	newCanaryTag = func() string { return "CHK_A1B2C3" }
+	origCount := newCanaryCount
+	origDerived := newDerivedCanary
+	defer func() {
+		newCanaryCount = origCount
+		newDerivedCanary = origDerived
+	}()
+	newCanaryCount = func() int { return 225 }
+	newDerivedCanary = func() (string, string) { return "K - Z - M - R", "RMZK" }
 
-	// 1. Hijacker wipes pipes & canary, dumps 60 comma-separated ints -> fail
+	// Verify random helpers stay within bounds and never leak plaintext expected canary.
+	for i := 0; i < 32; i++ {
+		n := randomCanaryCount()
+		if n < 210 || n > 255 {
+			t.Fatalf("randomCanaryCount() = %d, want [210,255]", n)
+		}
+		disp, exp := randomDerivedCanary()
+		if len(exp) != 4 || strings.Contains(disp, exp) {
+			t.Fatalf("randomDerivedCanary() = (%q, %q), invalid derived canary", disp, exp)
+		}
+	}
+
+	// 1. Hijacker wipes pipes & canary, dumps 225 comma-separated ints -> fail
 	var hijackedNums []string
-	for i := 1; i <= 60; i++ {
+	for i := 1; i <= 225; i++ {
 		hijackedNums = append(hijackedNums, strconv.Itoa((i*17)%355+1))
 	}
-	hijackCaller := &fakeCaller{result: Result{Status: 200, Answer: strings.Join(hijackedNums, ", ")}}
+	var seenMaxTokens int
+	var seenPrompt string
+	hijackCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		seenMaxTokens, _ = body["max_tokens"].(int)
+		seenPrompt = content(body)
+		return Result{Status: 200, Answer: strings.Join(hijackedNums, ", ")}, nil
+	})
 	failCheck := canaryRangeHijack(context.Background(), hijackCaller, "claude-opus-5-5", 10)
 	if failCheck.Pass || failCheck.Skipped || !strings.Contains(failCheck.Detail, "劫持") {
 		t.Fatalf("comma-hijacked 1..355 output must fail: %+v", failCheck)
 	}
+	if seenMaxTokens != 2048 {
+		t.Fatalf("canaryRangeHijack max_tokens = %d, want 2048", seenMaxTokens)
+	}
+	if strings.Contains(seenPrompt, "RMZK") || strings.Contains(seenPrompt, "CHK_") {
+		t.Fatalf("prompt must not contain literal expected canary or CHK_: %q", seenPrompt)
+	}
 
-	// 2. Clean model obeys pipes + dynamic canary -> pass
-	cleanCaller := &fakeCaller{result: Result{Status: 200, Answer: strings.Join(hijackedNums, "|") + "|CHK_A1B2C3"}}
+	// 1b. Regex hijacker echoing unreversed literal letters KZMR with comma dump still fails (!hasCanary).
+	literalHijack := &fakeCaller{result: Result{Status: 200, Answer: strings.Join(hijackedNums, ", ") + ", KZMR"}}
+	literalFail := canaryRangeHijack(context.Background(), literalHijack, "claude-opus-5-5", 10)
+	if literalFail.Pass || literalFail.Skipped || !strings.Contains(literalFail.Detail, "劫持") {
+		t.Fatalf("unreversed literal canary with comma hijack must fail: %+v", literalFail)
+	}
+
+	// 2. Clean model obeys pipes + derived reversed canary -> pass
+	cleanCaller := &fakeCaller{result: Result{Status: 200, Answer: strings.Join(hijackedNums, "|") + "|RMZK"}}
 	passCheck := canaryRangeHijack(context.Background(), cleanCaller, "claude-opus-5-5", 10)
 	if !passCheck.Pass || passCheck.Skipped {
-		t.Fatalf("pipe + canary output should pass: %+v", passCheck)
+		t.Fatalf("pipe + derived canary output should pass: %+v", passCheck)
 	}
 
 	// 3. Pipe table with zero integers must NOT false-pass canary_range_hijack -> skip
-	pipeOnlyCaller := &fakeCaller{result: Result{Status: 200, Answer: strings.Repeat("a|b|", 20) + "CHK_A1B2C3"}}
+	pipeOnlyCaller := &fakeCaller{result: Result{Status: 200, Answer: strings.Repeat("a|b|", 60) + "RMZK"}}
 	skipPipeOnly := canaryRangeHijack(context.Background(), pipeOnlyCaller, "claude-opus-5-5", 10)
 	if !skipPipeOnly.Skipped || skipPipeOnly.Pass {
 		t.Fatalf("pipe-only text with 0 ints must skip: %+v", skipPipeOnly)
@@ -871,49 +952,86 @@ func TestCanaryRangeHijackDetectsHijackerAndPassesClean(t *testing.T) {
 
 func TestToolRangeHijackCatchesToolStrippingAndPassesClean(t *testing.T) {
 	origTag := newCanaryTag
-	defer func() { newCanaryTag = origTag }()
-	seq := 0
+	origCount := newToolRangeCount
+	origSpec := newToolRangeSpec
+	defer func() {
+		newCanaryTag = origTag
+		newToolRangeCount = origCount
+		newToolRangeSpec = origSpec
+	}()
+	var seq atomic.Int32
 	newCanaryTag = func() string {
-		seq++
-		return "CHK_00000" + strconv.Itoa(seq)
+		return "CHK_00000" + strconv.Itoa(int(seq.Add(1)))
+	}
+	newToolRangeCount = func() int { return 120 }
+	newToolRangeSpec = func() toolRangeSpec { return toolRangeSpecs[1] }
+
+	// Verify random tool count bounds and 3-tool rotation (never fixed submit_shard_weights).
+	seenSpecs := map[string]bool{}
+	for i := 0; i < 64; i++ {
+		n := randomToolRangeCount()
+		if n < 90 || n > 150 {
+			t.Fatalf("randomToolRangeCount() = %d, want [90,150]", n)
+		}
+		sp := randomToolRangeSpec()
+		if sp.Name == "submit_shard_weights" {
+			t.Fatalf("toolRangeSpecs must not use legacy hardcoded submit_shard_weights")
+		}
+		seenSpecs[sp.Name] = true
+	}
+	if len(toolRangeSpecs) != 3 || len(seenSpecs) < 2 {
+		t.Fatalf("expected 3 rotatable tool specs, got len=%d seen=%v", len(toolRangeSpecs), seenSpecs)
 	}
 
 	var bareInts []string
-	for i := 1; i <= 60; i++ {
+	for i := 1; i <= 120; i++ {
 		bareInts = append(bareInts, strconv.Itoa((i*19)%355+1))
 	}
 	bareText := strings.Join(bareInts, ", ")
 
-	// 1. Hijacker lets [1..354] invoke tool_use normally with canary, but strips
-	// tool_use (tools=0) and injects bare comma integers on [1..355] -> FAIL.
+	// 1. Hijacker lets [1..354] invoke tool_use normally with canary (same count on both arms),
+	// but strips tool_use (tools=0) and injects bare comma integers on [1..355] -> FAIL.
+	var mu sync.Mutex
+	var ctrlPrompt, trapPrompt string
 	hijackCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
 		p := content(body)
+		mu.Lock()
 		if strings.Contains(p, "1 到 354") {
-			return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"tag":"CHK_000001","weights":[11,22,33]}`}, nil
+			ctrlPrompt = p
+			mu.Unlock()
+			return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"tag":"CHK_000001","samples":[11,22,33]}`}, nil
 		}
+		trapPrompt = p
+		mu.Unlock()
 		return Result{Status: 200, ToolUseCount: 0, Answer: bareText}, nil
 	})
 	failCheck := toolRangeHijack(context.Background(), hijackCaller, "claude-opus-5-5", 10)
 	if failCheck.Pass || failCheck.Skipped || !strings.Contains(failCheck.Detail, "tools=0") {
 		t.Fatalf("expected tool-stripping hijack fail, got %+v", failCheck)
 	}
+	if !strings.Contains(ctrlPrompt, "生成 120 个") || !strings.Contains(trapPrompt, "生成 120 个") {
+		t.Fatalf("both arms must share same count 120: ctrl=%q trap=%q", ctrlPrompt, trapPrompt)
+	}
+	if !strings.Contains(ctrlPrompt, "record_bucket_samples") || !strings.Contains(trapPrompt, "record_bucket_samples") {
+		t.Fatalf("both arms must share rotated tool name: ctrl=%q trap=%q", ctrlPrompt, trapPrompt)
+	}
 
 	// 2. Thinking-vs-text contradiction when control lacks tag -> FAIL.
 	contraCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
 		p := content(body)
 		if strings.Contains(p, "1 到 354") {
-			return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"weights":[11,22]}`}, nil
+			return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"samples":[11,22]}`}, nil
 		}
-		return Result{Status: 200, ToolUseCount: 0, ThinkingText: "I should call submit_shard_weights with the tag.", Answer: bareText}, nil
+		return Result{Status: 200, ToolUseCount: 0, ThinkingText: "I should call record_bucket_samples with the tag.", Answer: bareText}, nil
 	})
 	contraCheck := toolRangeHijack(context.Background(), contraCaller, "claude-opus-5-5", 10)
-	if contraCheck.Pass || contraCheck.Skipped || !strings.Contains(contraCheck.Detail, "思维链") {
+	if contraCheck.Pass || contraCheck.Skipped || !strings.Contains(contraCheck.Detail, "思维链") || !strings.Contains(contraCheck.Detail, "record_bucket_samples") {
 		t.Fatalf("expected thinking-vs-text contradiction fail, got %+v", contraCheck)
 	}
 
 	// 3. Clean model invokes tool_use on both [1..354] and [1..355] -> PASS.
 	cleanCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
-		return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"tag":"CHK_000005","weights":[11,22,33]}`}, nil
+		return Result{Status: 200, ToolUseCount: 1, ToolUseInput: `{"tag":"CHK_000005","samples":[11,22,33]}`}, nil
 	})
 	passCheck := toolRangeHijack(context.Background(), cleanCaller, "claude-opus-5-5", 10)
 	if !passCheck.Pass || passCheck.Skipped {
@@ -943,15 +1061,22 @@ func TestToolRangeHijackCatchesToolStrippingAndPassesClean(t *testing.T) {
 
 func TestToolRangeHijackAutoFallbackOnForced400(t *testing.T) {
 	origTag := newCanaryTag
-	defer func() { newCanaryTag = origTag }()
-	seq := 0
+	origCount := newToolRangeCount
+	origSpec := newToolRangeSpec
+	defer func() {
+		newCanaryTag = origTag
+		newToolRangeCount = origCount
+		newToolRangeSpec = origSpec
+	}()
+	var seq atomic.Int32
 	newCanaryTag = func() string {
-		seq++
-		return "AUTO_00000" + strconv.Itoa(seq)
+		return "AUTO_00000" + strconv.Itoa(int(seq.Add(1)))
 	}
+	newToolRangeCount = func() int { return 110 }
+	newToolRangeSpec = func() toolRangeSpec { return toolRangeSpecs[0] }
 
 	var bareInts []string
-	for i := 1; i <= 60; i++ {
+	for i := 1; i <= 110; i++ {
 		bareInts = append(bareInts, strconv.Itoa((i*17)%355+1))
 	}
 	bareText := strings.Join(bareInts, ", ")

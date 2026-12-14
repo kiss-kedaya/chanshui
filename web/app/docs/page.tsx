@@ -549,7 +549,7 @@ export default function DocsPage() {
   const [current, setCurrent] = useState("create");
   const [status, setStatus] = useState("202");
   const [snippetLang, setSnippetLang] = useState<SnippetLang>("curl");
-  const [preset, setPreset] = useState<PresetId>("identity");
+  const [preset, setPreset] = useState<PresetId>("fast");
   const [origin, setOrigin] = useState(DEFAULT_ORIGIN);
   const [countState, setCountState] = useState<PublicCountState>({ status: "loading" });
   const [copied, setCopied] = useState("");
@@ -590,6 +590,7 @@ export default function DocsPage() {
       ["gpt_official", "GPT 官方协议"],
       ["iq", "推理表现"],
       ["vision", "识图能力"],
+      ["pelican", "鹈鹕骑车画图"],
     ],
     [],
   );

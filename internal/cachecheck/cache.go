@@ -2,17 +2,23 @@ package cachecheck
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
 	"math"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
-const cacheSlack = 64
-const cacheTurns = 6
+const (
+	cacheSlack             = 64
+	cacheTurns             = 6
+	longReadOnlyMinTurns   = 10
+	longReadOnlyMinHitRate = 0.85
+)
 
 type Sample struct {
 	Index          int      `json:"index"`
@@ -284,15 +290,68 @@ func finishReadOnly(r Result) Result {
 		zero := 0.0
 		r.ThirdReadRatio = &zero
 	}
-	pass := last.Read > 0
-	r.Pass = &pass
-	if pass {
-		r.Status = "pass"
-		r.Reason = "上游没有回传缓存写入；按读取链验证，后续轮次稳定读到缓存。末轮缓存率 = 末轮读取 ÷ 末轮总输入，缺写字段不按 0。"
-	} else {
+	type readOnlyDrop struct {
+		index    int
+		prevWarm int
+	}
+	firstWarm := -1
+	prevWarm := 0
+	var drops []readOnlyDrop
+	var warmRead, warmTotal int
+	for i, s := range r.Samples {
+		if !s.ReadReported {
+			continue
+		}
+		if firstWarm < 0 {
+			if s.Read > 0 {
+				firstWarm = i
+				prevWarm = s.Read
+				warmRead += s.Read
+				warmTotal += s.Total
+			}
+			continue
+		}
+		warmRead += s.Read
+		warmTotal += s.Total
+		if s.Read == 0 || (prevWarm > 0 && s.Read*4 < prevWarm*3) {
+			drops = append(drops, readOnlyDrop{index: i, prevWarm: prevWarm})
+		} else {
+			prevWarm = s.Read
+		}
+	}
+	pass := false
+	switch {
+	case firstWarm < 0 || last.Read <= 0:
 		r.Status = "mismatch"
 		r.Reason = "上游没有回传缓存写入，末轮读取为 0，缓存率按 0% 记，未通过。"
+	case len(drops) == 0:
+		pass = true
+		r.Status = "pass"
+		r.Reason = "上游没有回传缓存写入；按读取链验证，后续轮次稳定读到缓存。末轮缓存率 = 末轮读取 ÷ 末轮总输入，缺写字段不按 0。"
+	case len(drops) == 1 && len(r.Samples) >= longReadOnlyMinTurns:
+		d := drops[0]
+		nextIdx := d.index + 1
+		nextRehit := nextIdx < len(r.Samples) &&
+			r.Samples[nextIdx].ReadReported &&
+			r.Samples[nextIdx].Read > 0 &&
+			r.Samples[nextIdx].Read*4 >= d.prevWarm*3
+		overallHitRate := 0.0
+		if warmTotal > 0 {
+			overallHitRate = float64(warmRead) / float64(warmTotal)
+		}
+		if nextRehit && overallHitRate >= longReadOnlyMinHitRate {
+			pass = true
+			r.Status = "pass"
+			r.Reason = fmt.Sprintf("上游没有回传缓存写入；长对话（%d 轮）整体缓存命中率 %.1f%%（≥85%%），第 %d 轮单次分片抖动后下一轮立即重新命中，按通过处理。", len(r.Samples), overallHitRate*100, d.index+1)
+		} else {
+			r.Status = "mismatch"
+			r.Reason = "上游没有回传缓存写入，缓存链中途掉片且未满足长对话单次抖动容忍条件，未通过。"
+		}
+	default:
+		r.Status = "mismatch"
+		r.Reason = fmt.Sprintf("上游没有回传缓存写入，缓存链中途出现 %d 次读取骤降或归零，未通过。", len(drops))
 	}
+	r.Pass = &pass
 	if r.RetriesObserved {
 		r.Reason += " 检测发生过重试，首次成功回包可能不再进缓存；缓存率未因重试被改写。"
 	}
@@ -368,6 +427,19 @@ func MarkConversation(q *gateway.CallRequest) {
 	}
 }
 
+func newPromptCacheKey() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		b[6] = (b[6] & 0x0f) | 0x40
+		b[8] = (b[8] & 0x3f) | 0x80
+		return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+			b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
+
 // Collect runs six serial chat turns. The system document stays byte-identical.
 // Each later turn replays the earlier user and assistant lines, the same way an
 // agent continues a thread. Anthropic breakpoints sit on the system block, the
@@ -378,6 +450,7 @@ func Collect(ctx context.Context, c gateway.Client, model string, timeout int) (
 	sum := sha256.Sum256([]byte(systemText))
 	prefixHash := hex.EncodeToString(sum[:])
 	protocol := c.ProtocolFor(model)
+	promptCacheKey := newPromptCacheKey()
 	var shapes []Sample
 	var history []gateway.ConversationMessage
 	finish := func() {
@@ -416,6 +489,8 @@ func Collect(ctx context.Context, c gateway.Client, model string, timeout int) (
 		}
 		if protocol == "messages" {
 			MarkConversation(&q)
+		} else if protocol == "responses" {
+			q.PromptCacheKey = promptCacheKey
 		}
 		m, e := c.CallMessages(ctx, q)
 		if e != nil {

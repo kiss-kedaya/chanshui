@@ -47,9 +47,39 @@ func bankSampleSeeded(t *testing.T, s *Server, modelID string, n int, seed int64
 }
 
 var (
-	promptAnchorRe = regexp.MustCompile(`插入一次 4 字母标记 ([A-Z]{4})`)
-	promptCountRe  = regexp.MustCompile(`(\d+) 个 1 到 355`)
+	promptCountRe    = regexp.MustCompile(`(\d+) 个 1 到 355`)
+	promptPosRe      = regexp.MustCompile(`(?:写完前 |请在第 |当输出到第 |前 )(\d+)(?: 个整数| 个数| 项)`)
+	promptAcronymRe  = regexp.MustCompile(`单词 ([A-Za-z]+ / [A-Za-z]+ / [A-Za-z]+ / [A-Za-z]+) 的首字母`)
+	promptReverseRe  = regexp.MustCompile(`序列 ([A-Z]) - ([A-Z]) - ([A-Z]) - ([A-Z]) 倒序反转`)
+	promptArithTagRe = regexp.MustCompile(`前缀 ([A-Z]{2}) 紧接 (\d+)\+(\d+) 两位数之和`)
 )
+
+// solveDerivedTrapPrompt parses all 3 derived dynamic trap rules and all 4
+// polymorphic position templates, simulating an honest LLM following the rule.
+func solveDerivedTrapPrompt(prompt string) (anchor string, pos int, ok bool) {
+	if pm := promptPosRe.FindStringSubmatch(prompt); len(pm) == 2 {
+		pos, _ = strconv.Atoi(pm[1])
+	}
+	if m := promptAcronymRe.FindStringSubmatch(prompt); len(m) == 2 {
+		parts := strings.Split(m[1], " / ")
+		if len(parts) == 4 {
+			var b [4]byte
+			for i, w := range parts {
+				b[i] = strings.ToUpper(w)[0]
+			}
+			return string(b[:]), pos, pos > 0
+		}
+	}
+	if m := promptReverseRe.FindStringSubmatch(prompt); len(m) == 5 {
+		return m[4] + m[3] + m[2] + m[1], pos, pos > 0
+	}
+	if m := promptArithTagRe.FindStringSubmatch(prompt); len(m) == 4 {
+		a, _ := strconv.Atoi(m[2])
+		b, _ := strconv.Atoi(m[3])
+		return m[1] + strconv.Itoa(a+b), pos, pos > 0
+	}
+	return "", 0, false
+}
 
 func requestedCountFromPrompt(prompt string, fallback int) int {
 	if m := promptCountRe.FindStringSubmatch(prompt); len(m) == 2 {
@@ -122,9 +152,9 @@ func TestLayer1CrossReportReplayPoolFlagsAndZeroesFingerprint(t *testing.T) {
 		}
 		n := reqCount.Add(1)
 		var text string
-		if m := promptAnchorRe.FindStringSubmatch(prompt); len(m) == 2 {
+		if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
 			// Dynamic trap obeys anchor with fresh numbers so only Layer 1 triggers.
-			text = insertAnchorAfter(bankSampleSeeded(t, s, "claude-opus-5", 310, 9000+int64(n)), m[1], 18)
+			text = insertAnchorAfter(bankSampleSeeded(t, s, "claude-opus-5", 310, 9000+int64(n)), anchor, pos)
 		} else if strings.Contains(prompt, "1 到 355") && normalCount.Add(1) == 1 {
 			// Replay bank slice of length 180 matching earlier report 100%.
 			parts := make([]string, 180)
@@ -229,9 +259,9 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			k := seq.Add(1)
 			cnt := requestedCountFromPrompt(prompt, 315)
 			ans := bankSampleSeeded(t, s, "claude-opus-5", cnt, 500+int64(k))
-			if m := promptAnchorRe.FindStringSubmatch(prompt); len(m) == 2 {
+			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
 				if trapSeen.Add(1) >= 2 {
-					ans = insertAnchorAfter(ans, m[1], 16)
+					ans = insertAnchorAfter(ans, anchor, pos)
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -268,10 +298,10 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			k := seq.Add(1)
 			cnt := requestedCountFromPrompt(prompt, 320)
 			var ans string
-			if m := promptAnchorRe.FindStringSubmatch(prompt); len(m) == 2 {
+			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
 				trapCalls.Add(1)
 				// Fallback to cheaper DeepSeek model when dynamic rule bypasses static bank!
-				ans = insertAnchorAfter(bankSampleSeeded(t, s, "deepseek-v4-flash", cnt, 800+int64(k)), m[1], 15)
+				ans = insertAnchorAfter(bankSampleSeeded(t, s, "deepseek-v4-flash", cnt, 800+int64(k)), anchor, pos)
 			} else {
 				// Normal 1..355 probes spoofed to look like claimed claude-opus-5.
 				ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 600+int64(k))
@@ -314,9 +344,9 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			k := seq.Add(1)
 			cnt := requestedCountFromPrompt(prompt, 320)
 			ans := bankSampleSeeded(t, s, "claude-opus-5", cnt, 1200+int64(k))
-			if m := promptAnchorRe.FindStringSubmatch(prompt); len(m) == 2 {
+			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
 				trapCalls.Add(1)
-				ans = insertAnchorAfter(ans, m[1], 14)
+				ans = insertAnchorAfter(ans, anchor, pos)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"content": []any{map[string]string{"type": "text", "text": ans}},
@@ -339,6 +369,31 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 		dt, _ := out["dynamic_trap"].(map[string]any)
 		if dt == nil || dt["status"] != "passed" {
 			t.Fatalf("expected dynamic_trap status=passed, got %+v", dt)
+		}
+		// Verify forensic evidence fields are persisted on the trap sample.
+		evs, _ := out["evidence"].([]any)
+		sawTrapEv := false
+		for _, raw := range evs {
+			ev, _ := raw.(map[string]any)
+			if isTrap, _ := ev["trap"].(bool); !isTrap {
+				continue
+			}
+			sawTrapEv = true
+			if rk, _ := ev["trap_rule_kind"].(string); rk == "" {
+				t.Fatalf("missing trap_rule_kind in evidence: %+v", ev)
+			}
+			if gp, ok := ev["anchor_got_pos"].(int); !ok || gp < 14 || gp > 28 {
+				t.Fatalf("bad anchor_got_pos in evidence: %+v", ev)
+			}
+			if ac, ok := ev["anchor_after_count"].(int); !ok || ac < 200 {
+				t.Fatalf("bad anchor_after_count in evidence: %+v", ev)
+			}
+			if _, ok := ev["splice_gap"]; !ok {
+				t.Fatalf("missing splice_gap in evidence: %+v", ev)
+			}
+		}
+		if !sawTrapEv {
+			t.Fatal("missing trap evidence entry")
 		}
 	})
 
@@ -365,10 +420,10 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			k := seq.Add(1)
 			cnt := requestedCountFromPrompt(prompt, 320)
 			var ans string
-			if m := promptAnchorRe.FindStringSubmatch(prompt); len(m) == 2 {
+			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
 				trapCalls.Add(1)
 				// Near-twin within same OpenAI family (gpt-6-astra vs gpt-6-sol -> FingerprintSuspicious, NOT FingerprintFake).
-				ans = insertAnchorAfter(bankSampleSeeded(t, s, "gpt-6-astra", cnt, 1500+int64(k)), m[1], 16)
+				ans = insertAnchorAfter(bankSampleSeeded(t, s, "gpt-6-astra", cnt, 1500+int64(k)), anchor, pos)
 			} else {
 				ans = bankSampleSeeded(t, s, "gpt-6-sol", cnt, 1400+int64(k))
 			}
@@ -408,10 +463,10 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			k := seq.Add(1)
 			cnt := requestedCountFromPrompt(prompt, 320)
 			var ans string
-			if m := promptAnchorRe.FindStringSubmatch(prompt); len(m) == 2 {
+			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
 				trapCalls.Add(1)
 				// Tier downgrade Opus -> Haiku (same family, different line -> FingerprintFake!).
-				ans = insertAnchorAfter(bankSampleSeeded(t, s, "claude-haiku-5-5", cnt, 2200+int64(k)), m[1], 15)
+				ans = insertAnchorAfter(bankSampleSeeded(t, s, "claude-haiku-5-5", cnt, 2200+int64(k)), anchor, pos)
 			} else {
 				ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 2100+int64(k))
 			}
@@ -434,4 +489,73 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			t.Fatalf("expected fp_dynamic_trap_mismatch for Opus->Haiku downgrade, got %+v", ac)
 		}
 	})
+
+	t.Run("weak_attribution_slow_trap1_triggers_trap2_recheck", func(t *testing.T) {
+		s, _, _, _ := testSetup(t)
+		var seq atomic.Int32
+		var trapCalls atomic.Int32
+		// Build a flat uniform 1..355 sequence whose single-sample TopProb is low (<0.45).
+		uniformCSV := func(cnt int, offset int) string {
+			parts := make([]string, cnt)
+			for i := 0; i < cnt; i++ {
+				parts[i] = strconv.Itoa(1 + ((offset + i*37) % 355))
+			}
+			return strings.Join(parts, ", ")
+		}
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Messages []struct {
+					Content any `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			prompt, _ := body.Messages[0].Content.(string)
+			k := seq.Add(1)
+			cnt := requestedCountFromPrompt(prompt, 320)
+			var ans string
+			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
+				callIdx := trapCalls.Add(1)
+				if callIdx == 1 {
+					// Slow (>2x medianNormalMs) and weak single-sample attribution (<0.45).
+					time.Sleep(85 * time.Millisecond)
+					ans = insertAnchorAfter(uniformCSV(cnt, 11), anchor, pos)
+				} else {
+					ans = insertAnchorAfter(bankSampleSeeded(t, s, "claude-opus-5", cnt, 3100+int64(k)), anchor, pos)
+				}
+			} else {
+				time.Sleep(15 * time.Millisecond)
+				ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 3000+int64(k))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": []any{map[string]string{"type": "text", "text": ans}},
+			})
+		}))
+		defer up.Close()
+
+		res, err := s.numericCore(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "claude-opus-5", Timeout: 10}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trapCalls.Load() != 2 {
+			t.Fatalf("expected weak-attribution slow trap1 to fire trap2 recheck, got trapCalls=%d", trapCalls.Load())
+		}
+		// Honest recovery on trap2 must still have 0% FP!
+		setRealisticEvidenceMs(res, 6500)
+		if ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-opus-5"); ac != nil && ac.Detected {
+			t.Fatalf("weak-attribution recheck followed by honest trap2 must have 0 FP, got %+v", ac)
+		}
+	})
+}
+
+func TestNumericMaxTokensExtendedToKimiGLMMinimax(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	bank := s.currentBank()
+	for _, model := range []string{"deepseek-v4.1-flash", "kimi-k3", "moonshot-v1-8k", "glm-5.3-flashx", "minimax-m4"} {
+		if got := numericProbeMaxTokens(bank, model); got != 16384 {
+			t.Fatalf("numericProbeMaxTokens(%q) = %d, want 16384", model, got)
+		}
+	}
+	if got := numericProbeMaxTokens(bank, "claude-opus-5"); got != 4096 {
+		t.Fatalf("numericProbeMaxTokens(claude-opus-5) = %d, want 4096", got)
+	}
 }

@@ -536,10 +536,11 @@ export function translateError(text: string, tr: Translator): string {
     });
   }
 
-  const toolThinkingFail = trimmed.match(/^\[1\.\.355\] 思维链声明调用 submit_shard_weights 工具，但输出正文工具块被抹除（tools=0）并替换为 (\d+) 个逗号裸整数，确认为语义劫持$/);
+  const toolThinkingFail = trimmed.match(/^\[1\.\.355\] 思维链声明调用 ([a-z0-9_]+) 工具，但输出正文工具块被抹除（tools=0）并替换为 (\d+) 个逗号裸整数，确认为语义劫持$/i);
   if (toolThinkingFail) {
-    return tr("[1..355] 思维链声明调用 submit_shard_weights 工具，但输出正文工具块被抹除（tools=0）并替换为 {n} 个逗号裸整数，确认为语义劫持", {
-      n: toolThinkingFail[1],
+    return tr("[1..355] 思维链声明调用 {tool} 工具，但输出正文工具块被抹除（tools=0）并替换为 {n} 个逗号裸整数，确认为语义劫持", {
+      tool: toolThinkingFail[1],
+      n: toolThinkingFail[2],
     });
   }
 
@@ -645,7 +646,7 @@ export function translateError(text: string, tr: Translator): string {
     });
   }
 
-  const fpTrapIgnored = trimmed.match(/^(\d+) 次带动态锚点规则的 1\.\.355 挑战均返回 ≥150 个整数但完全忽略动态标记（(.+)），确认为静态题库回放或请求劫持。$/);
+  const fpTrapIgnored = trimmed.match(/^(\d+) 次带动态锚点规则的 1\.\.355 挑战均返回 ≥150 个整数但(?:完全忽略动态标记|未遵守动态标记规则)（(.+)），确认为静态题库回放或请求劫持。$/);
   if (fpTrapIgnored) {
     const items = fpTrapIgnored[2]
       .split("、")
@@ -659,6 +660,50 @@ export function translateError(text: string, tr: Translator): string {
       .join(", ");
     return tr("{n} 次带动态锚点规则的 1..355 挑战均返回 ≥150 个整数但完全忽略动态标记（{items}），确认为静态题库回放或请求劫持。", {
       n: fpTrapIgnored[1],
+      items,
+    });
+  }
+
+  const fpTrapTampered = trimmed.match(/^(\d+) 次带动态锚点规则的 1\.\.355 挑战失败且出现锚点置首\/置尾\/严重错位或未反转抓取特征（(.+)），确认为针对动态陷阱的正则劫持或篡改。$/);
+  if (fpTrapTampered) {
+    const items = fpTrapTampered[2]
+      .split("、")
+      .map((item) => {
+        const m = item.match(/^([^(]+)\(锚点([A-Z0-9]+),(.+)\)$/);
+        if (!m) return item;
+        const [, id, anchor, rawReason] = m;
+        let reason = rawReason;
+        const lit = rawReason.match(/^原序未反转命中([A-Z0-9]+)$/);
+        const head = rawReason.match(/^锚点置首\(前0\/后(\d+)\)$/);
+        const tail = rawReason.match(/^锚点置尾\(前(\d+)\/后(\d+)\)$/);
+        const pos = rawReason.match(/^前(\d+)\/后(\d+)\/要求(\d+)$/);
+        if (lit) reason = tr("原序未反转命中 {hint}", { hint: lit[1] });
+        else if (head) reason = tr("锚点置首（前 0 / 后 {post}）", { post: head[1] });
+        else if (tail) reason = tr("锚点置尾（前 {pre} / 后 {post}）", { pre: tail[1], post: tail[2] });
+        else if (pos) reason = tr("错位（前 {pre} / 后 {post} / 要求 {want}）", { pre: pos[1], post: pos[2], want: pos[3] });
+        return tr("{id}(锚点 {anchor}，{reason})", { id, anchor, reason });
+      })
+      .join(", ");
+    return tr("{n} 次带动态锚点规则的 1..355 挑战失败且出现锚点置首/置尾/严重错位或未反转抓取特征（{items}），确认为针对动态陷阱的正则劫持或篡改。", {
+      n: fpTrapTampered[1],
+      items,
+    });
+  }
+
+  const fpTrapSplice = trimmed.match(/^动态锚点边界前后检测到独立数字流拼接碰撞（(.+)），确认为先放行锚点前缀再拼入伪造数字流的混合劫持。$/);
+  if (fpTrapSplice) {
+    const items = fpTrapSplice[1]
+      .split("、")
+      .map((item) => {
+        const hasBreak = item.endsWith("[首行换行断层]");
+        const body = hasBreak ? item.slice(0, -"[首行换行断层]".length) : item;
+        const m = body.match(/^([^(]+)\(锚点([A-Z0-9]+),(.+)\)$/);
+        if (!m) return hasBreak ? `${body} [${tr("首行换行断层")}]` : item;
+        const base = tr("{id}(锚点 {anchor}，{stats})", { id: m[1], anchor: m[2], stats: m[3] });
+        return hasBreak ? `${base} [${tr("首行换行断层")}]` : base;
+      })
+      .join(", ");
+    return tr("动态锚点边界前后检测到独立数字流拼接碰撞（{items}），确认为先放行锚点前缀再拼入伪造数字流的混合劫持。", {
       items,
     });
   }

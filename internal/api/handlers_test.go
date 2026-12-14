@@ -202,6 +202,67 @@ func TestValidationAndModels(t *testing.T) {
 	}
 }
 
+func TestNormalizeAPIKeyAndForwarding(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"  sk-abc123 \r\n", "sk-abc123"},
+		{"Bearer sk-abc123", "sk-abc123"},
+		{"bearer   sk-abc123", "sk-abc123"},
+		{"BEARER\tsk-abc123", "sk-abc123"},
+		{"x-api-key: sk-abc123", "sk-abc123"},
+		{"X-API-Key:sk-abc123", "sk-abc123"},
+		{"Authorization: Bearer sk-abc123", "sk-abc123"},
+		{`"Bearer sk-abc123"`, "sk-abc123"},
+		{`'x-api-key: "sk-abc123"'`, "sk-abc123"},
+		{"“sk-abc123”", "sk-abc123"},
+		{"`Bearer sk-abc123`", "sk-abc123"},
+		{"bearer-literal-token", "bearer-literal-token"},
+		{`"unmatched-quote`, `"unmatched-quote`},
+		{"Bearer   ", ""},
+		{"x-api-key:   ", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeAPIKey(tc.raw); got != tc.want {
+			t.Errorf("normalizeAPIKey(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	// Verify /api/models strips Bearer/quotes before forwarding Authorization header.
+	var gotAuth string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		fmt.Fprint(w, `{"data":[{"id":"gpt-6-astra"}]}`)
+	}))
+	defer up.Close()
+
+	db, err := history.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s, err := New(db, Options{AllowPrivate: true, HTTP: up.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+
+	w := post(t, s, "/api/models", Request{BaseURL: up.URL, Key: `  "Bearer sk-clean-token"  `})
+	if w.Code != 200 {
+		t.Fatalf("/api/models status=%d body=%s", w.Code, w.Body.String())
+	}
+	if gotAuth != "Bearer sk-clean-token" {
+		t.Fatalf("upstream Authorization = %q, want %q", gotAuth, "Bearer sk-clean-token")
+	}
+
+	// Empty key after stripping prefix must be rejected with 400.
+	wBad := post(t, s, "/api/models", Request{BaseURL: up.URL, Key: "Bearer   "})
+	if wBad.Code != 400 {
+		t.Fatalf("empty-after-strip key status=%d, want 400", wBad.Code)
+	}
+}
+
 func TestBankStatsNormalizesClaudeDotsToHyphens(t *testing.T) {
 	s, _, _, _ := testSetup(t)
 	r := httptest.NewRequest("GET", "/api/bank/stats", nil)

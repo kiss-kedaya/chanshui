@@ -50,7 +50,7 @@ test("a confirmed swap is fake whatever the score says", () => {
   const r = reportVerdict(clean({ fingerprint: { ...clean().fingerprint, top_model: "claude-haiku-4-5", top_prob: 0.9997 } }), "fake");
   assert.equal(r.level, "fake");
   assert.equal(r.tone, "bad");
-  assert.deepEqual(r.findings[0], { tone: "bad", text: "指纹显示实际是 {model}（{p}%）", vars: { model: "claude-haiku-4-5", p: "100.0" } });
+  assert.deepEqual(r.findings[0], { tone: "bad", text: "指纹显示实际是 {model}（{p}%）", vars: { model: "claude-haiku-4-5", p: "100.0" }, targetCard: "fingerprint" });
 });
 
 test("a suspicious name mismatch is caution, never fake", () => {
@@ -96,7 +96,7 @@ test("lenient protocol checks are a note, not a reason for caution", () => {
   const thinking = (strictness) => ({ ...clean().thinking, strictness });
   const lenient = reportVerdict(clean({ thinking: thinking(strict(2, 10)) }), "match");
   assert.equal(lenient.level, "ok");
-  assert.deepEqual(lenient.findings, [{ tone: "note", text: "协议校验 {a}/{b}：渠道对非法请求偏宽松", vars: { a: 2, b: 10 } }]);
+  assert.deepEqual(lenient.findings, [{ tone: "note", text: "协议校验 {a}/{b}：渠道对非法请求偏宽松", vars: { a: 2, b: 10 }, targetCard: "strictness" }]);
   assert.deepEqual(texts(reportVerdict(clean({ thinking: thinking(strict(8, 10)) }), "match")), []);
   // Skipped checks are not failures.
   const skipped = strict(0, 4).map((c) => ({ ...c, skipped: true }));
@@ -685,7 +685,7 @@ test("channel mode decouples IQ warning from main score unless unverified and be
   assert.equal(ok55.level, "ok");
   assert.equal(ok55.tone, "ok");
   assert.deepEqual(ok55.findings, [
-    { tone: "note", text: "当前模型未覆盖数字指纹，仅作行为参考" },
+    { tone: "note", text: "当前模型未覆盖数字指纹，仅作行为参考", targetCard: "fingerprint" },
   ]);
 
   // iq=30 WITHOUT confirmed numeric match warns on capability anomaly (plus behavioral note).
@@ -698,8 +698,8 @@ test("channel mode decouples IQ warning from main score unless unverified and be
   );
   assert.equal(warn30.level, "caution");
   assert.deepEqual(warn30.findings, [
-    { tone: "warn", text: "能力实测异常偏低：推理 {n}/100", vars: { n: 30 } },
-    { tone: "note", text: "当前模型未覆盖数字指纹，仅作行为参考" },
+    { tone: "warn", text: "能力实测异常偏低：推理 {n}/100", vars: { n: 30 }, targetCard: "iq" },
+    { tone: "note", text: "当前模型未覆盖数字指纹，仅作行为参考", targetCard: "fingerprint" },
   ]);
 
   // iq=30 WITH confirmed numeric match stays ok.

@@ -1,7 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Icon from "@/components/Icon";
-import Link from "next/link";
 import { CertMeta, DetectVerdict, reportBadgeURL } from "@/lib/api";
 import {
   buildBattleReportMarkdown,
@@ -384,15 +383,18 @@ export default function ReportShare({
           <Icon name={copiedKey === "link" ? "check" : "link"} width="15" height="15" />
           <span>{tr("复制链接")}</span>
         </button>
-        <Link
-          className="btn-secondary"
-          aria-label={tr("打开独立报告")}
-          title={tr("打开独立报告")}
-          href={reportPath(id)}
-        >
-          <Icon name="arrow" width="15" height="15" />
-          <span>{tr("独立报告")}</span>
-        </Link>
+        {canExportCert && (
+          <button
+            type="button"
+            className="btn-secondary report-copy-md"
+            aria-label={tr("复制战报 MD")}
+            title={tr("复制战报 MD")}
+            onClick={handleCopyBattleMD}
+          >
+            <Icon name={copiedKey === "md" ? "check" : "copy"} width="15" height="15" />
+            <span>{copiedKey === "md" ? tr("已复制战报") : tr("复制战报 MD")}</span>
+          </button>
+        )}
         {onExportJSON && (
           <button
             type="button"

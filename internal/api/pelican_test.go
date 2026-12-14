@@ -585,3 +585,106 @@ func TestPelicanProbeIsOptInByDefaultForStandardAndPublicAPI(t *testing.T) {
 		t.Fatal("explicit sections=['vision','pelican'] must enable pelican")
 	}
 }
+
+func TestPelicanMaxTokensBudgetFallbackAndTruncationNote(t *testing.T) {
+	// 1. Verify budget mapping across reasoning/chat/responses/claude families.
+	for _, model := range []string{"deepseek-v4.1-flash", "glm-5.3-flashx", "kimi-k3", "minimax-m4"} {
+		if got := pelicanMaxTokens(model, "chat"); got != 32768 {
+			t.Fatalf("pelicanMaxTokens(%q, chat) = %d, want 32768", model, got)
+		}
+	}
+	if got := pelicanMaxTokens("gpt-6-astra", "responses"); got != 24576 {
+		t.Fatalf("pelicanMaxTokens(gpt-6-astra, responses) = %d, want 24576", got)
+	}
+	if got := pelicanMaxTokens("claude-opus-5", "messages"); got != 12288 {
+		t.Fatalf("pelicanMaxTokens(claude-opus-5, messages) = %d, want 12288", got)
+	}
+
+	// 2. Truncation with finish_reason="length" and 0B SVG surfaces honest truncation note.
+	t.Run("length_truncation_surfaces_honest_note", func(t *testing.T) {
+		s, _, _, _ := testSetup(t)
+		var sawMaxTokens atomic.Int64
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if mt, ok := body["max_tokens"].(float64); ok {
+				sawMaxTokens.Store(int64(mt))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message": map[string]any{
+						"content":           `<svg viewBox="0 0 1000 640"></svg><script>const x = 1`,
+						"reasoning_content": "long reasoning trace...",
+					},
+					"finish_reason": "length",
+				}},
+				"usage": map[string]int{"prompt_tokens": 200, "completion_tokens": 32768},
+			})
+		}))
+		defer up.Close()
+
+		g, err := s.client(Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "deepseek-v4.1-flash", Timeout: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.runPelicanProbe(context.Background(), g, Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "deepseek-v4.1-flash", Timeout: 10}, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "web", time.Now().UTC().Format(time.RFC3339), time.Now().Add(time.Hour).Unix(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sawMaxTokens.Load() != 32768 {
+			t.Fatalf("expected DeepSeek pelican max_tokens=32768, got %d", sawMaxTokens.Load())
+		}
+		ps, ok := res.(pelicanSummary)
+		if !ok {
+			t.Fatalf("unexpected result type %T", res)
+		}
+		if ps.Status != "invalid_svg" || !ps.Truncated || ps.StopReason != "max_tokens" {
+			t.Fatalf("expected truncated invalid_svg with stop_reason=max_tokens, got %+v", ps)
+		}
+		if !strings.Contains(ps.Note, "max_tokens") || !strings.Contains(ps.Note, "截断") {
+			t.Fatalf("expected honest truncation note, got %q", ps.Note)
+		}
+	})
+
+	// 3. Fallback from 32768 -> 12288 if upstream rejects high max_tokens with 400.
+	t.Run("max_tokens_400_falls_back_to_12288", func(t *testing.T) {
+		s, _, _, _ := testSetup(t)
+		var seen []int
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				MaxTokens int `json:"max_tokens"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			seen = append(seen, body.MaxTokens)
+			if body.MaxTokens > 16384 {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"max_tokens must be <= 16384"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message":       map[string]any{"content": samplePelicanHTML("1234", "#dbeafe", "#2563eb")},
+					"finish_reason": "stop",
+				}},
+				"usage": map[string]int{"prompt_tokens": 180, "completion_tokens": 410},
+			})
+		}))
+		defer up.Close()
+
+		g, err := s.client(Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "glm-5.3-flashx", Timeout: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.runPelicanProbe(context.Background(), g, Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "glm-5.3-flashx", Timeout: 10}, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "web", time.Now().UTC().Format(time.RFC3339), time.Now().Add(time.Hour).Unix(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, ok := res.(pelicanSummary)
+		if !ok || ps.Status != "ok" || !ps.HasSVG {
+			t.Fatalf("expected successful fallback to 12288, got %+v", res)
+		}
+		if len(seen) != 2 || seen[0] != 32768 || seen[1] != 12288 {
+			t.Fatalf("expected max_tokens sequence [32768 12288], got %v", seen)
+		}
+	})
+}

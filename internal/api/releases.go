@@ -63,6 +63,14 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.122", Title: "掺水？ v0.1.122", PublishedAt: "2026-12-14T21:10:00Z", Date: "2026-12-15",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.122",
+		Items: []string{
+			"升级反劫持多态动态陷阱与拼接篡改拦截，校准多模型误判",
+			"支持 cURL 粘贴解析、仅重试失败项、疑点直达与历史分页",
+		},
+	},
+	{
 		Tag: "v0.1.121", Title: "掺水？ v0.1.121", PublishedAt: "2026-12-14T17:40:00Z", Date: "2026-12-15",
 		URL:   "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.121",
 		Items: []string{"精简首页更新日志展示，简明扼要一目了然"},

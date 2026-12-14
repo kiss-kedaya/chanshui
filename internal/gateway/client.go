@@ -154,6 +154,7 @@ type Metrics struct {
 	CacheCreation5m        int
 	CacheCreation1h        int
 	CacheRead              int
+	promptCacheMissTokens  int
 	ThinkLen               int
 	SigLen                 int
 	ThinkingText           string

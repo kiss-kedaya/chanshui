@@ -22,6 +22,7 @@ import {
   hasSavedKey,
 } from "@/lib/keyvault";
 import { startDetect, getBankStats, getModels, ask, BankStats, Metrics } from "@/lib/api";
+import { cleanApiKey, cleanBaseUrl, parseCurlSnippet } from "@/lib/input-clean";
 import { saveJobControl } from "@/lib/job-controls";
 import AuditHero from "@/components/AuditHero";
 import Hint from "@/components/Hint";
@@ -56,6 +57,7 @@ export default function DetectPage() {
   const [models, setModels] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [inputNotice, setInputNotice] = useState("");
   const [modelBusy, setModelBusy] = useState(false);
   const [modelStatus, setModelStatus] = useState<{
     tone: "loading" | "ok" | "warn" | "error";
@@ -82,6 +84,43 @@ export default function DetectPage() {
   const claudeDeepChipRef = useRef<HTMLDivElement | null>(null);
   const spotlightTimer = useRef<number | null>(null);
   const copyTimer = useRef<number | null>(null);
+  const noticeTimer = useRef<number | null>(null);
+
+  const flashInputNotice = (text: string) => {
+    setInputNotice(text);
+    if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => {
+      if (alive.current) setInputNotice("");
+    }, 3600);
+  };
+
+  const applyParsedCurl = (raw: string): boolean => {
+    const parsed = parseCurlSnippet(raw);
+    if (!parsed) return false;
+    const filled: string[] = [];
+    if (parsed.baseUrl) {
+      setBaseUrl(parsed.baseUrl);
+      filled.push(tr("接口地址"));
+    }
+    if (parsed.key) {
+      setKey(parsed.key);
+      filled.push("API Key");
+    }
+    if (parsed.model) {
+      setModel(parsed.model);
+      filled.push(tr("目标模型"));
+    }
+    if (parsed.protocol) {
+      setProtocol(parsed.protocol);
+      filled.push(tr("接口格式"));
+    }
+    setModels(null);
+    setModelStatus(null);
+    if (filled.length > 0) {
+      flashInputNotice(tr("已从 cURL 自动填入：{fields}", { fields: filled.join(" · ") }));
+    }
+    return true;
+  };
 
   useEffect(() => {
     alive.current = true;
@@ -192,9 +231,19 @@ export default function DetectPage() {
 
     try {
       const qs = new URLSearchParams(window.location.search);
+      let mutated = false;
+      const prefillModel = (qs.get("model") || "").trim();
+      if (prefillModel) {
+        setModel(prefillModel);
+        qs.delete("model");
+        mutated = true;
+      }
       if (qs.get("try") === "claude-deep") {
         activateClaudeDeep();
         qs.delete("try");
+        mutated = true;
+      }
+      if (mutated) {
         const cleanUrl = window.location.pathname + (qs.toString() ? "?" + qs.toString() : "");
         window.history.replaceState(null, "", cleanUrl);
       }
@@ -207,6 +256,7 @@ export default function DetectPage() {
       window.removeEventListener("chanshui:activate-claude-deep", activateClaudeDeep);
       if (spotlightTimer.current) window.clearTimeout(spotlightTimer.current);
       if (copyTimer.current) window.clearTimeout(copyTimer.current);
+      if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
     };
   }, []);
 
@@ -227,11 +277,13 @@ export default function DetectPage() {
   };
 
   const settings = () => {
+    const cleanUrl = cleanBaseUrl(baseUrl).value;
+    const cleanKey = cleanApiKey(key).value;
     const claude = modelFamily(model) === "claude";
     if (iqVisionOnly) {
       return {
-        base_url: baseUrl.trim(),
-        key: key.trim(),
+        base_url: cleanUrl,
+        key: cleanKey,
         model: model.trim(),
         protocol,
         concurrency,
@@ -243,8 +295,8 @@ export default function DetectPage() {
     }
     if (preset === "fast") {
       return {
-        base_url: baseUrl.trim(),
-        key: key.trim(),
+        base_url: cleanUrl,
+        key: cleanKey,
         model: model.trim(),
         protocol,
         preset: "fast" as const,
@@ -257,8 +309,8 @@ export default function DetectPage() {
     }
     if (preset === "deep") {
       return {
-        base_url: baseUrl.trim(),
-        key: key.trim(),
+        base_url: cleanUrl,
+        key: cleanKey,
         model: model.trim(),
         protocol,
         preset: "deep" as const,
@@ -272,8 +324,8 @@ export default function DetectPage() {
       };
     }
     return {
-      base_url: baseUrl.trim(),
-      key: key.trim(),
+      base_url: cleanUrl,
+      key: cleanKey,
       model: model.trim(),
       protocol,
       preset: "standard" as const,
@@ -290,13 +342,17 @@ export default function DetectPage() {
   // 首页只负责“新建检测”：提交成功后直接跳到报告页，结果、重跑都在 /history 处理。
   const run = async () => {
     setError("");
+    const cleanedUrl = cleanBaseUrl(baseUrl);
+    const cleanedKey = cleanApiKey(key);
+    if (cleanedUrl.changed) setBaseUrl(cleanedUrl.value);
+    if (cleanedKey.changed) setKey(cleanedKey.value);
     setBusy(true);
     try {
       try {
         localStorage.setItem(
           "chanshui-settings",
           JSON.stringify({
-            base_url: baseUrl.trim(),
+            base_url: cleanedUrl.value,
             model,
             protocol,
             preset,
@@ -312,7 +368,7 @@ export default function DetectPage() {
       // 默认仅留内存；只有用户显式勾选「记住密钥」时才以 AES-GCM 加密写入本机浏览器。
       if (rememberKey) {
         const saved = await saveKey(key);
-        if (alive.current) setHasPersistedKey(saved && Boolean(key.trim()));
+        if (alive.current) setHasPersistedKey(saved && Boolean(cleanedKey.value));
       } else {
         if (hasPersistedKey || hasSavedKey()) {
           await clearKey();
@@ -360,10 +416,14 @@ export default function DetectPage() {
     setModelBusy(true);
     setError("");
     setModelStatus({ tone: "loading", text: tr("正在刷新…") });
+    const cleanedUrl = cleanBaseUrl(baseUrl);
+    const cleanedKey = cleanApiKey(key);
+    if (cleanedUrl.changed) setBaseUrl(cleanedUrl.value);
+    if (cleanedKey.changed) setKey(cleanedKey.value);
     try {
       const d = await getModels({
-        base_url: baseUrl.trim(),
-        key: key.trim(),
+        base_url: cleanedUrl.value,
+        key: cleanedKey.value,
         protocol,
       });
       setModels(d.models);
@@ -519,12 +579,45 @@ export default function DetectPage() {
               </div>
               <input
                 id="gateway"
-                placeholder={tr("网关地址")}
+                placeholder={tr("网关地址（支持直接粘贴 cURL）")}
                 value={baseUrl}
                 onChange={(e) => {
                   setBaseUrl(e.target.value);
                   setModels(null);
                   setModelStatus(null);
+                }}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData("text") || "";
+                  if (!pasted) return;
+                  if (applyParsedCurl(pasted)) {
+                    e.preventDefault();
+                    return;
+                  }
+                  const cleaned = cleanBaseUrl(pasted);
+                  if (cleaned.changed && cleaned.value) {
+                    e.preventDefault();
+                    setBaseUrl(cleaned.value);
+                    if (cleaned.protocol && protocol === "auto") {
+                      setProtocol(cleaned.protocol);
+                    }
+                    setModels(null);
+                    setModelStatus(null);
+                    flashInputNotice(tr("已自动清理接口地址"));
+                  }
+                }}
+                onBlur={() => {
+                  if (!baseUrl.trim()) return;
+                  if (applyParsedCurl(baseUrl)) return;
+                  const cleaned = cleanBaseUrl(baseUrl);
+                  if (cleaned.changed) {
+                    setBaseUrl(cleaned.value);
+                    if (cleaned.protocol && protocol === "auto") {
+                      setProtocol(cleaned.protocol);
+                    }
+                    setModels(null);
+                    setModelStatus(null);
+                    flashInputNotice(tr("已自动清理接口地址"));
+                  }
                 }}
                 disabled={busy}
                 spellCheck={false}
@@ -548,6 +641,33 @@ export default function DetectPage() {
                     setModels(null);
                     setModelStatus(null);
                   }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData("text") || "";
+                    if (!pasted) return;
+                    if (applyParsedCurl(pasted)) {
+                      e.preventDefault();
+                      return;
+                    }
+                    const cleaned = cleanApiKey(pasted);
+                    if (cleaned.changed && cleaned.value) {
+                      e.preventDefault();
+                      setKey(cleaned.value);
+                      setModels(null);
+                      setModelStatus(null);
+                      flashInputNotice(tr("已自动清理 API Key 前缀与空白"));
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!key) return;
+                    if (applyParsedCurl(key)) return;
+                    const cleaned = cleanApiKey(key);
+                    if (cleaned.changed) {
+                      setKey(cleaned.value);
+                      setModels(null);
+                      setModelStatus(null);
+                      flashInputNotice(tr("已自动清理 API Key 前缀与空白"));
+                    }
+                  }}
                   disabled={busy}
                   spellCheck={false}
                 />
@@ -562,6 +682,12 @@ export default function DetectPage() {
               </div>
             </div>
           </div>
+          {inputNotice && (
+            <p className="input-clean-toast" role="status" aria-live="polite">
+              <Icon name="spark" width="13" height="13" />
+              <span>{inputNotice}</span>
+            </p>
+          )}
           <div className="key-storage-row">
             <label className="key-remember-toggle" htmlFor="remember-key">
               <input
@@ -615,6 +741,7 @@ export default function DetectPage() {
                 disabled={busy}
                 loading={modelBusy}
                 refreshDisabled={!baseUrl || !key || busy || modelBusy}
+                hasFetchedModels={models !== null}
                 onRefresh={loadModels}
                 placeholder={tr("例如 claude-sonnet-5-5")}
                 statusTone={modelStatus?.tone}
@@ -674,6 +801,10 @@ export default function DetectPage() {
                 });
                 const showCustomized =
                   isSelected && customOverrideCount > 0;
+                const presetSummary =
+                  spec.id === "deep" && !showClaudeOptions
+                    ? "完整体检 + 缓存读写 + 多轮切池检测"
+                    : spec.summary;
                 return (
                   <button
                     key={spec.id}
@@ -682,7 +813,7 @@ export default function DetectPage() {
                     aria-checked={isSelected}
                     data-preset={spec.id}
                     disabled={busy}
-                    title={tr(spec.summary)}
+                    title={tr(presetSummary)}
                     className={"preset-card" + (isSelected ? " is-selected" : "")}
                     onClick={() => selectPreset(spec.id)}
                   >
@@ -696,7 +827,7 @@ export default function DetectPage() {
                         <span className="preset-badge">{tr(spec.badge)}</span>
                       ) : null}
                     </div>
-                    <p className="preset-desc">{tr(spec.summary)}</p>
+                    <p className="preset-desc">{tr(presetSummary)}</p>
                     <div className="preset-meta">
                       <span className="preset-meta-primary">
                         <span>{tr(spec.duration)}</span>

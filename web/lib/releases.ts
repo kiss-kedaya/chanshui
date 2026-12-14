@@ -6,6 +6,17 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.122",
+    title: "掺水？ v0.1.122",
+    published_at: "2026-12-14T21:10:00Z",
+    date: "2026-12-15",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.122",
+    items: [
+      "升级反劫持多态动态陷阱与拼接篡改拦截，校准多模型误判",
+      "支持 cURL 粘贴解析、仅重试失败项、疑点直达与历史分页",
+    ],
+  },
+  {
     tag: "v0.1.121",
     title: "掺水？ v0.1.121",
     published_at: "2026-12-14T17:40:00Z",
@@ -258,6 +269,10 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.122": [
+    "Polymorphic anti-hijack traps & multi-model FP fixes",
+    "cURL paste, failed-only retry, jump-to-card & paging",
+  ],
   "v0.1.121": ["Simplified homepage changelog to crisp 1-2 line summaries"],
   "v0.1.120": [
     "Made Pelican SVG drawing opt-in (off by default)",

@@ -65,8 +65,21 @@ type pelicanSummary struct {
 	BestMatch             *pelicanMatchBrief   `json:"best_match,omitempty"`
 	SameModelCount        int                  `json:"same_model_count"`
 	ExternalStripped      bool                 `json:"external_stripped,omitempty"`
+	StopReason            string               `json:"stop_reason,omitempty"`
+	Truncated             bool                 `json:"truncated,omitempty"`
 	Note                  string               `json:"note,omitempty"`
 	Error                 string               `json:"error,omitempty"`
+}
+
+func pelicanMaxTokens(model, protocol string) int {
+	switch integrity.ModelFamily(model) {
+	case "deepseek", "glm", "kimi", "minimax", "qwen", "gemini", "grok", "seed", "step", "mimo", "hunyuan":
+		return 32768
+	}
+	if protocol == "chat" || protocol == "responses" {
+		return 24576
+	}
+	return 12288
 }
 
 type pelicanSlidePayload struct {
@@ -140,19 +153,20 @@ func (s *Server) runPelicanProbe(
 		Rand:      rng,
 	})
 
-	callPelican := func(p string, h []gateway.ConversationMessage) (gateway.Metrics, error) {
+	maxTokens := pelicanMaxTokens(q.Model, g.ProtocolFor(q.Model))
+	callPelican := func(p string, h []gateway.ConversationMessage, mt int) (gateway.Metrics, error) {
 		return g.CallMessages(ctx, gateway.CallRequest{
 			Model:                 q.Model,
 			Prompt:                p,
 			History:               h,
-			MaxTokens:             12288,
+			MaxTokens:             mt,
 			Stream:                true,
 			TimeoutSeconds:        q.Timeout,
 			SuppressDefaultEffort: true,
 		})
 	}
 
-	m, err := callPelican(prompt, hist)
+	m, err := callPelican(prompt, hist, maxTokens)
 	// Fallback gracefully if a proxy accepted Turn 1 image but rejects image blocks in multi-turn history.
 	if len(hist) > 0 && (m.Status == 400 || m.Status == 422) {
 		errMsg := m.Err
@@ -165,7 +179,21 @@ func (s *Server) runPelicanProbe(
 			expectedSum = ""
 			visionAnsSum = ""
 			prompt, dynamicCode = pelican.BuildPrompt(pelican.PromptOptions{BindKLine: false, Rand: rng})
-			m, err = callPelican(prompt, nil)
+			hist = nil
+			m, err = callPelican(prompt, nil, maxTokens)
+		}
+	}
+	// Fallback gracefully to 12288 if a proxy caps max_tokens below our higher
+	// reasoning/chat budget.
+	if maxTokens > 12288 && (m.Status == 400 || m.Status == 422) {
+		errMsg := m.Err
+		if errMsg == "" && err != nil {
+			errMsg = err.Error()
+		}
+		lowerErr := strings.ToLower(errMsg)
+		if strings.Contains(lowerErr, "max_tokens") || strings.Contains(lowerErr, "max_output_tokens") || strings.Contains(lowerErr, "max_completion_tokens") {
+			maxTokens = 12288
+			m, err = callPelican(prompt, hist, maxTokens)
 		}
 	}
 	if err != nil {
@@ -203,15 +231,21 @@ func (s *Server) runPelicanProbe(
 	jevFlags := pelican.EvaluateJEV(art, binding, m.Ms, m.InputTokens, m.OutputTokens, m.UsagePresent, m.OutputReported, maxSkelSim, cloneShortID)
 	confirmedReplay := pelican.IsConfirmedStaticReplay(jevFlags, m.Ms)
 
+	truncatedByTokens := strings.EqualFold(m.StopReason, "max_tokens") || strings.EqualFold(m.StopReason, "length")
 	status := "ok"
 	note := "单文件内联 SVG 鹈鹕骑车二维循环动画生成成功，已在隔离沙箱中完成 K 线融合核验与全站相似度匹配。"
 	if !art.HasSVG {
 		status = "invalid_svg"
-		if art.Truncated {
+		switch {
+		case art.Truncated:
 			note = "模型返回的 HTML 超过 160 KB 上限，未予存储展示。"
-		} else {
+		case truncatedByTokens:
+			note = fmt.Sprintf("模型输出触及 max_tokens（%d）上限被截断（stop_reason=%s），未能在上限内输出完整的内联 SVG 动画代码。", maxTokens, m.StopReason)
+		default:
 			note = "模型未返回有效的内联 SVG 鹈鹕动画代码。"
 		}
+	} else if truncatedByTokens {
+		note += fmt.Sprintf("（注意：上游返回 stop_reason=%s，输出触及 max_tokens=%d 上限，代码或动画可能存在截断。）", m.StopReason, maxTokens)
 	}
 
 	if art.HasSVG && s.store != nil && taskID != "" {
@@ -255,6 +289,8 @@ func (s *Server) runPelicanProbe(
 		BestMatch:             bestMatch,
 		SameModelCount:        sameModelCount,
 		ExternalStripped:      art.ExternalStripped,
+		StopReason:            m.StopReason,
+		Truncated:             art.Truncated || truncatedByTokens,
 		Note:                  note,
 	}, nil
 }

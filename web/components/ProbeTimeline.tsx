@@ -10,11 +10,13 @@ export default function ProbeTimeline({
   status,
   children,
   timing,
+  retrySlot,
 }: {
   probes: Probe[];
   status: string;
   children?: ReactNode;
   timing?: DetectionTiming;
+  retrySlot?: ReactNode;
 }) {
   const { t: tr } = useI18n();
   const questionProbes = probes.filter((p) => /^Q\d+$/.test(p.id));
@@ -39,6 +41,7 @@ export default function ProbeTimeline({
               : tr("检测报告已生成");
   return (
     <section
+      id="probe-timeline"
       className={
         "timeline " + (active ? "timeline-active" : "timeline-settled")
       }
@@ -77,7 +80,7 @@ export default function ProbeTimeline({
           <div>
             <h2>{title}</h2>
             <p className="timeline-caption">
-              {timing ? <ElapsedTime timing={timing} active={active} /> : active ? tr("Job 已创建，可以分享。") : ""}
+              {timing ? <ElapsedTime timing={timing} active={active} /> : active ? tr("检测已启动，链接可随时分享") : ""}
             </p>
           </div>
         </div>
@@ -126,6 +129,7 @@ export default function ProbeTimeline({
           </div>
         ))}
       </div>
+      {retrySlot}
       <span className="sr-only" role="status">
         {tr("{title}，已完成 {done} 项，共 {total} 项", { title, done: finished, total: probes.length })}
       </span>

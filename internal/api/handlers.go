@@ -327,9 +327,46 @@ func reply(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+// normalizeAPIKey trims surrounding whitespace, matching quote pairs, and
+// accidental auth-header prefixes ("Authorization:", "Bearer ", "x-api-key:")
+// case-insensitively before forwarding to upstream gateways.
+func normalizeAPIKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	for i := 0; i < 4 && s != ""; i++ {
+		prev := s
+		for _, pair := range [][2]string{
+			{`"`, `"`},
+			{`'`, `'`},
+			{"`", "`"},
+			{"“", "”"},
+			{"‘", "’"},
+		} {
+			if strings.HasPrefix(s, pair[0]) && strings.HasSuffix(s, pair[1]) && len(s) >= len(pair[0])+len(pair[1]) {
+				s = strings.TrimSpace(s[len(pair[0]) : len(s)-len(pair[1])])
+			}
+		}
+		lower := strings.ToLower(s)
+		switch {
+		case strings.HasPrefix(lower, "authorization:"):
+			s = strings.TrimSpace(s[len("authorization:"):])
+		case strings.HasPrefix(lower, "x-api-key:"):
+			s = strings.TrimSpace(s[len("x-api-key:"):])
+		case len(s) > len("bearer") && strings.HasPrefix(lower, "bearer") && (s[len("bearer")] == ' ' || s[len("bearer")] == '\t'):
+			s = strings.TrimSpace(s[len("bearer"):])
+		case lower == "bearer":
+			s = ""
+		}
+		if s == prev {
+			break
+		}
+	}
+	return s
+}
+
 func (s *Server) validate(q *Request, model bool) error {
 	q.BaseURL = strings.TrimRight(strings.TrimSpace(q.BaseURL), "/")
-	q.Key = strings.TrimSpace(q.Key)
+	q.Key = normalizeAPIKey(q.Key)
 	q.Model = strings.TrimSpace(q.Model)
 	if q.Protocol == "" {
 		q.Protocol = "auto"

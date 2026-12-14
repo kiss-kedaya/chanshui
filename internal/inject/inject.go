@@ -181,6 +181,40 @@ func measureClaudeThreshold(ctx context.Context, gw gateway.Client, model string
 		}
 	}
 	if wrote == 0 {
+		sort.Slice(points, func(i, j int) bool { return points[i].N < points[j].N })
+		if len(points) >= 2 && points[len(points)-1].N > points[0].N {
+			fallbackPts := []Point{points[0], points[len(points)-1]}
+			fb := Result{
+				Points:   fallbackPts,
+				MaxScore: 10,
+				Nominal:  nominal,
+				Note:     fmt.Sprintf("两次独立采样估计固定开销（Claude 上游未建立 %d 缓存首写，已自动回退线性拟合）。", nominal),
+			}
+			if fallbackPts[0].Input+fallbackPts[0].Write == 0 && fallbackPts[1].Input+fallbackPts[1].Write == 0 {
+				fb.Reliable = false
+				fb.Note += " 输入全部计为缓存，无法拟合。"
+				return fb, nil
+			}
+			var raw int
+			fb.Slope, raw = fit(fallbackPts)
+			fb.Reliable = fb.Slope > 0 && fb.Slope <= 4 && raw >= 0 && raw <= 100000
+			if fb.Reliable {
+				if gw.ClaudeCodeMimic {
+					raw -= gateway.DefaultClaudeMimicSystemTokens
+					if raw < 0 {
+						raw = 0
+					}
+					fb.Note += " 已扣除兼容模拟固定系统提示开销。"
+				}
+				fb.Inj = raw
+				score := InjectionScore(fb.Inj)
+				fb.Score = &score
+			} else {
+				fb.Note += " 样本异常，不计分。"
+			}
+			return fb, nil
+		}
+		r.Points = points
 		return r, fmt.Errorf("Claude 缓存首写未建立：前缀已到 %d 字符", hi)
 	}
 	threshold := wrote
