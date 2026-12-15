@@ -18,6 +18,7 @@ import {
   thinkingHasFreshSignature,
   thinkingHasStaleSignature,
   VerdictLevel,
+  hasDecisiveAntiCheat,
 } from "@/lib/report-view";
 
 export interface GPTOfficialCheck {
@@ -330,7 +331,7 @@ function resolveSummary(input: CertificateInput): ResolvedSummary {
   }
 
   const cheated = Boolean(
-    (v.anticheat?.detected && (v.anticheat.signals?.length ?? 0) > 0) ||
+    hasDecisiveAntiCheat(v.anticheat) ||
       v.thinking?.sig_forged ||
       v.thinking?.replay_confessed ||
       detectVisionOCRInjection(v.vision) ||

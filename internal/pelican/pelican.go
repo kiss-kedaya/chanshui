@@ -3,6 +3,7 @@ package pelican
 import (
 	"fmt"
 	"hash/fnv"
+	stdhtml "html"
 	"math"
 	"math/rand"
 	"regexp"
@@ -92,6 +93,10 @@ type SanitizedArtwork struct {
 	ViewBox          string
 	ExternalStripped bool
 	Truncated        bool
+	// Repaired is true when the raw output lacked closing tags (typically a
+	// max_tokens cut) and was salvaged by closing a dangling <script>/<svg>/
+	// <body>/<html>. Repaired artworks are treated as truncated samples.
+	Repaired bool
 }
 
 // KLineBinding records how the dynamic K-line sum (or standalone dynamic code)
@@ -148,7 +153,6 @@ var (
 	// Comment & text extraction regexes
 	htmlCommentRe    = regexp.MustCompile(`(?s)<!--.*?-->`)
 	svgTitleRe       = regexp.MustCompile(`(?is)<title\b[^>]*>.*?</title>`)
-	svgTextElemRe    = regexp.MustCompile(`(?is)<text\b[^>]*>.*?</text>`)
 	stripTagsRe      = regexp.MustCompile(`(?s)<[^>]+>`)
 	scriptBodyRe     = regexp.MustCompile(`(?is)<script\b[^>]*>(.*?)</script>`)
 	captionExplainRe = regexp.MustCompile(`(?i)(?:k\s*线[^\n]{0,12}(?:总和|结果|收盘|识图)|收盘价|识图结果|数字总和|k-?line\s*sum|closing\s*(?:price\s*)?sum)`)
@@ -197,14 +201,15 @@ func ExtractAndSanitize(raw string) SanitizedArtwork {
 	}
 
 	var doc string
+	repaired := false
 	lowerCleaned := strings.ToLower(cleaned)
 	if m := doctypeOrHTMLRe.FindString(cleaned); m != "" {
 		doc = m
 	} else if idx := strings.Index(lowerCleaned, "<!doctype html"); idx >= 0 && svgBlockRe.MatchString(cleaned[idx:]) {
 		// Preserve <head><style> animations if max_tokens truncated right before </html>.
-		doc = closeTruncatedHTML(cleaned[idx:])
+		doc, repaired = closeTruncatedHTMLReport(cleaned[idx:])
 	} else if idx := strings.Index(lowerCleaned, "<html"); idx >= 0 && svgBlockRe.MatchString(cleaned[idx:]) {
-		doc = closeTruncatedHTML(cleaned[idx:])
+		doc, repaired = closeTruncatedHTMLReport(cleaned[idx:])
 	} else if svg := svgBlockRe.FindString(cleaned); svg != "" {
 		doc = wrapBareSVG(svg)
 	} else if svgIdx := strings.Index(lowerCleaned, "<svg"); svgIdx >= 0 && countSVGDrawElements(cleaned[svgIdx:]) >= 8 {
@@ -218,6 +223,8 @@ func ExtractAndSanitize(raw string) SanitizedArtwork {
 			fragment = wrapBareSVG(danglingTagRe.ReplaceAllString(cleaned[svgIdx:], "") + "</svg>")
 		}
 		doc = closeTruncatedHTML(fragment)
+		// The <svg> itself was cut before </svg>: always a truncated salvage.
+		repaired = true
 	} else {
 		return SanitizedArtwork{}
 	}
@@ -287,12 +294,13 @@ func ExtractAndSanitize(raw string) SanitizedArtwork {
 			HTMLBytes:        len(doc),
 			ExternalStripped: extStripped,
 			Truncated:        true,
+			Repaired:         repaired,
 		}
 	}
 
 	svgs := svgBlockRe.FindAllString(doc, -1)
 	if len(svgs) == 0 {
-		return SanitizedArtwork{ExternalStripped: extStripped}
+		return SanitizedArtwork{ExternalStripped: extStripped, Repaired: repaired}
 	}
 	elemCount := countSVGDrawElements(strings.Join(svgs, "\n"))
 	hasSVG := elemCount >= 2
@@ -300,27 +308,29 @@ func ExtractAndSanitize(raw string) SanitizedArtwork {
 	if m := viewBoxRe.FindStringSubmatch(svgs[0]); len(m) == 2 {
 		vb = strings.TrimSpace(m[1])
 	}
-	lowerDoc := strings.ToLower(doc)
-	hasAnim := strings.Contains(lowerDoc, "@keyframes") ||
-		strings.Contains(lowerDoc, "<animate") ||
-		strings.Contains(lowerDoc, "requestanimationframe") ||
-		strings.Contains(lowerDoc, "setinterval(") ||
-		strings.Contains(lowerDoc, "animation:") ||
-		strings.Contains(lowerDoc, "animation-name")
-
 	return SanitizedArtwork{
 		HTML:             doc,
 		HasSVG:           hasSVG,
-		HasAnimation:     hasAnim,
+		HasAnimation:     DetectAnimation(doc),
 		ElementCount:     elemCount,
 		HTMLBytes:        len(doc),
 		ViewBox:          vb,
 		ExternalStripped: extStripped,
 		Truncated:        truncated,
+		Repaired:         repaired,
 	}
 }
 
 func closeTruncatedHTML(doc string) string {
+	out, _ := closeTruncatedHTMLReport(doc)
+	return out
+}
+
+// closeTruncatedHTMLReport closes a truncated HTML document and reports
+// whether any repair (dropped dangling <script>, appended </svg>, </body> or
+// </html>) was required.
+func closeTruncatedHTMLReport(doc string) (string, bool) {
+	repaired := false
 	// If truncated inside an unclosed <script>, drop the dangling script fragment
 	// so CSS/SVG animations still render without JS SyntaxError.
 	lower := strings.ToLower(doc)
@@ -328,19 +338,23 @@ func closeTruncatedHTML(doc string) string {
 		if strings.LastIndex(lower, "</script") < lastOpen {
 			doc = doc[:lastOpen]
 			lower = strings.ToLower(doc)
+			repaired = true
 		}
 	}
 	if lastSVG := strings.LastIndex(lower, "<svg"); lastSVG >= 0 && strings.LastIndex(lower, "</svg") < lastSVG {
 		doc = danglingTagRe.ReplaceAllString(doc, "") + "</svg>"
 		lower = strings.ToLower(doc)
+		repaired = true
 	}
 	if !strings.Contains(lower, "</body>") {
 		doc += "</body>"
+		repaired = true
 	}
 	if !strings.Contains(lower, "</html>") {
 		doc += "</html>"
+		repaired = true
 	}
-	return doc
+	return doc, repaired
 }
 
 func maskHTMLComments(doc string) string {
@@ -425,32 +439,17 @@ func VerifyKLineBinding(html, expectedSum, visionAnswerSum, dynamicCode string) 
 	}
 
 	noComments := htmlCommentRe.ReplaceAllString(html, "")
-	svgs := svgBlockRe.FindAllString(noComments, -1)
-	svgJoined := svgTitleRe.ReplaceAllString(strings.Join(svgs, "\n"), "")
+	scene := analyzeSVGScene(noComments)
 
-	type svgTextNode struct {
-		spaced  string
-		compact string
-	}
-	var svgTexts []svgTextNode
-	for _, m := range svgTextElemRe.FindAllString(svgJoined, -1) {
-		spaced := strings.TrimSpace(stripTagsRe.ReplaceAllString(m, " "))
-		compact := strings.TrimSpace(stripTagsRe.ReplaceAllString(m, ""))
-		if spaced != "" || compact != "" {
-			svgTexts = append(svgTexts, svgTextNode{spaced: spaced, compact: compact})
-		}
-	}
-	// Also inspect inline script string literals if the model sets SVG textContent via JS.
+	// Inline script string literals that set SVG text via JS. Since 12-15 a
+	// number that only lives in JS is never "integrated" (it is invisible to
+	// static review and trivially injected by keyword routers): caption_only.
 	var scriptBodies []string
 	for _, m := range scriptBodyRe.FindAllStringSubmatch(noComments, -1) {
 		if len(m) >= 2 && strings.TrimSpace(m[1]) != "" {
 			scriptBodies = append(scriptBodies, m[1])
 		}
 	}
-	outerHTML := svgBlockRe.ReplaceAllString(noComments, " ")
-	outerHTML = scriptBodyRe.ReplaceAllString(outerHTML, " ")
-	outerHTML = svgTitleRe.ReplaceAllString(outerHTML, " ")
-	outerText := stripTagsRe.ReplaceAllString(outerHTML, " ")
 
 	checkPlacement := func(num string) (found bool, placement string) {
 		if num == "" {
@@ -458,7 +457,7 @@ func VerifyKLineBinding(html, expectedSum, visionAnswerSum, dynamicCode string) 
 		}
 		matchedSVGText := false
 		allExplainCaption := true
-		for _, node := range svgTexts {
+		for _, node := range scene.visibleTexts {
 			if containsStandaloneNumber(node.spaced, num) || containsStandaloneNumber(node.compact, num) {
 				matchedSVGText = true
 				if !captionExplainRe.MatchString(node.spaced) && !captionExplainRe.MatchString(node.compact) {
@@ -472,16 +471,29 @@ func VerifyKLineBinding(html, expectedSum, visionAnswerSum, dynamicCode string) 
 			}
 			return true, "integrated"
 		}
+		// Present in the SVG but not visibly rendered (display:none, opacity:0,
+		// transparent fill, ...) or in non-<text> SVG content such as
+		// <foreignObject>: found, but never integrated.
+		for _, node := range scene.hiddenTexts {
+			if containsStandaloneNumber(node.spaced, num) || containsStandaloneNumber(node.compact, num) {
+				return true, "caption_only"
+			}
+		}
+		for _, node := range scene.otherTexts {
+			if containsStandaloneNumber(node.spaced, num) || containsStandaloneNumber(node.compact, num) {
+				return true, "caption_only"
+			}
+		}
 		for _, js := range scriptBodies {
 			if containsStandaloneNumber(js, num) && (strings.Contains(js, "textContent") ||
 				strings.Contains(js, "createElementNS") ||
 				strings.Contains(js, "createTextNode") ||
 				strings.Contains(js, "innerHTML") ||
 				strings.Contains(js, "insertAdjacentHTML")) {
-				return true, "integrated"
+				return true, "caption_only"
 			}
 		}
-		if containsStandaloneNumber(outerText, num) {
+		if containsStandaloneNumber(scene.outerText, num) {
 			return true, "caption_only"
 		}
 		return false, "missing"
@@ -923,4 +935,826 @@ func Similarity(a, b Features) (float64, float64) {
 		code = winnowDice(a.Winnow, b.Winnow)
 	}
 	return math.Round(code*1000) / 10, math.Round(skel*1000) / 10
+}
+
+// ---------------------------------------------------------------------------
+// Animation detection, structural truncation and SVG text visibility (12-15).
+// ---------------------------------------------------------------------------
+
+var (
+	cssBlockCommentRe = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	jsLineCommentRe   = regexp.MustCompile(`(?m)(^|[\s;{}(),])//[^\n]*`)
+	styleBodyRe       = regexp.MustCompile(`(?is)<style\b[^>]*>(.*?)</style\s*>`)
+	styleBlockRe      = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
+	scriptBlockRe     = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
+	styleAttrRe       = regexp.MustCompile(`(?is)\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	keyframesNameRe   = regexp.MustCompile(`(?i)@(?:-webkit-|-moz-|-o-)?keyframes\s+("[^"]+"|'[^']+'|-?[a-zA-Z_][\w-]*)`)
+	animationDeclRe   = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:-webkit-|-moz-|-o-)?animation(-name)?\s*:\s*([^;{}]+)`)
+	smilAnimRe        = regexp.MustCompile(`(?i)<(?:animate|animateTransform|animateMotion|animateColor|set)\b`)
+	jsTimerRe         = regexp.MustCompile(`\b(?:requestAnimationFrame|setInterval|setTimeout)\s*\(`)
+	jsStyleAnimRe     = regexp.MustCompile("(?i)\\.style\\.(?:animation|animationName|webkitAnimation)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|`([^`]*)`)")
+	jsWAAPIRe         = regexp.MustCompile(`\.animate\s*\(\s*[\[{]`)
+	jsDOMMutationRe   = regexp.MustCompile(
+		`\.(?:set|remove)Attribute(?:NS)?\s*\(` +
+			`|\.style\s*(?:\.\s*[A-Za-z_$][\w$]*|\[[^\]]+\])\s*[-+*/]?=[^=]` +
+			`|\.style\.(?:setProperty|removeProperty)\s*\(` +
+			`|\.(?:textContent|innerHTML|innerText|outerHTML|className|nodeValue)\s*\+?=[^=]` +
+			`|\.classList\.(?:add|remove|toggle|replace)\s*\(` +
+			`|\.baseVal(?:\.(?:value|valueAsString|valueInSpecifiedUnits))?\s*[-+*/]?=[^=]` +
+			`|\.(?:setRotate|setTranslate|setScale|setMatrix|setSkewX|setSkewY|newValueSpecifiedUnits|convertToSpecifiedUnits)\s*\(` +
+			`|\.(?:appendChild|removeChild|replaceChildren|replaceChild|insertBefore|insertAdjacentHTML|insertAdjacentElement|replaceWith)\s*\(` +
+			`|Object\.assign\s*\(\s*[\w$.\[\]]*\.style\b`)
+	jsFuncDeclRe   = regexp.MustCompile(`\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(`)
+	jsFuncAssignRe = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*[:=]\s*`)
+	jsMethodRe     = regexp.MustCompile(`(?:^|[\s;{},])(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(`)
+	jsCallRe       = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*\(`)
+	jsIdentPathRe  = regexp.MustCompile(`^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*`)
+
+	svgOpenCloseRe = regexp.MustCompile(`(?i)<(/?)svg\b(?:[^>"']|"[^"]*"|'[^']*')*>`)
+	markupTagRe    = regexp.MustCompile(`<(/?)([a-zA-Z][a-zA-Z0-9:_.-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>`)
+	markupAttrRe   = regexp.MustCompile(`([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>/]+)))?`)
+	cdataRe        = regexp.MustCompile(`(?s)<!\[CDATA\[(.*?)\]\]>`)
+	markupDeclRe   = regexp.MustCompile(`(?s)<[!?][^>]*>`)
+	cssRuleRe      = regexp.MustCompile(`([^{}]+)\{([^{}]*)\}`)
+	cssClassRe     = regexp.MustCompile(`\.([A-Za-z_][\w-]*)`)
+	cssIDRe        = regexp.MustCompile(`#([A-Za-z_][\w-]*)`)
+	cssTagRe       = regexp.MustCompile(`^([A-Za-z][\w-]*)$`)
+	scaleZeroRe    = regexp.MustCompile(`(?i)scale(?:x)?\(\s*-?0*\.?0+\s*(?:[,\s)]|$)`)
+
+	gOpenRe        = regexp.MustCompile(`(?i)<g\b((?:[^>"']|"[^"]*"|'[^']*')*)>`)
+	gCloseRe       = regexp.MustCompile(`(?i)</g\s*>`)
+	emptyIDGroupRe = regexp.MustCompile(`(?is)<g\b[^>]*\bid\s*=[^>]*?(?:/>|>\s*</g\s*>)`)
+	pathTagRe      = regexp.MustCompile(`(?i)<path\b((?:[^>"']|"[^"]*"|'[^']*')*)>`)
+	pathDAttrRe    = regexp.MustCompile(`(?i)(?:^|\s)d\s*=`)
+	scriptCloseRe  = regexp.MustCompile(`(?i)</script\s*>`)
+)
+
+// DetectAnimation reports whether a sanitized pelican document contains a real,
+// effective animation. HTML/CSS/JS comments are ignored and inert values such
+// as `animation: none` never count. Accepted evidence:
+//   - an @keyframes block referenced by at least one non-none animation /
+//     animation-name declaration (stylesheet, inline style or JS style write);
+//   - SMIL <animate>, <animateTransform>, <animateMotion>, <animateColor>, <set>;
+//   - a requestAnimationFrame / setInterval / setTimeout callback (resolved
+//     through named functions up to a few call levels) that mutates the DOM,
+//     or a Web Animations API element.animate([...]) call.
+func DetectAnimation(doc string) bool {
+	if strings.TrimSpace(doc) == "" {
+		return false
+	}
+	clean := htmlCommentRe.ReplaceAllString(doc, " ")
+	clean = cssBlockCommentRe.ReplaceAllString(clean, " ")
+
+	var scripts []string
+	for _, m := range scriptBodyRe.FindAllStringSubmatch(clean, -1) {
+		if len(m) >= 2 && strings.TrimSpace(m[1]) != "" {
+			scripts = append(scripts, jsLineCommentRe.ReplaceAllString(m[1], "$1"))
+		}
+	}
+	markup := scriptBlockRe.ReplaceAllString(clean, " ")
+	if smilAnimRe.MatchString(markup) {
+		return true
+	}
+
+	var css strings.Builder
+	for _, m := range styleBodyRe.FindAllStringSubmatch(markup, -1) {
+		css.WriteString(m[1])
+		css.WriteByte('\n')
+	}
+	sources := []string{css.String()}
+	for _, m := range styleAttrRe.FindAllStringSubmatch(styleBlockRe.ReplaceAllString(markup, " "), -1) {
+		sources = append(sources, m[1]+m[2])
+	}
+	names := map[string]bool{}
+	for _, m := range keyframesNameRe.FindAllStringSubmatch(css.String(), -1) {
+		if name := strings.Trim(m[1], `"'`); name != "" {
+			names[name] = true
+		}
+	}
+	if len(names) > 0 {
+		for _, src := range sources {
+			for _, m := range animationDeclRe.FindAllStringSubmatch(src, -1) {
+				if animationValueRefs(m[2], names) {
+					return true
+				}
+			}
+		}
+		for _, js := range scripts {
+			for _, m := range jsStyleAnimRe.FindAllStringSubmatch(js, -1) {
+				if animationValueRefs(m[1]+m[2]+m[3], names) {
+					return true
+				}
+			}
+		}
+	}
+	for _, js := range scripts {
+		if jsWAAPIRe.MatchString(js) || jsTimerMutatesDOM(js) {
+			return true
+		}
+	}
+	return false
+}
+
+// LooksTruncated structurally detects a sanitized artwork that was cut by
+// max_tokens and auto-closed (used to backfill legacy rows that predate
+// stop_reason persistence): unbalanced <g> open/close tags, or JS hook
+// placeholders (empty id groups / <path> without d) while the document has no
+// complete </script> to ever populate them.
+func LooksTruncated(doc string) bool {
+	if strings.TrimSpace(doc) == "" {
+		return false
+	}
+	clean := htmlCommentRe.ReplaceAllString(doc, " ")
+	hasScript := scriptCloseRe.MatchString(clean)
+	markup := scriptBlockRe.ReplaceAllString(clean, " ")
+	markup = styleBlockRe.ReplaceAllString(markup, " ")
+
+	opens := 0
+	for _, m := range gOpenRe.FindAllStringSubmatch(markup, -1) {
+		if !strings.HasSuffix(strings.TrimSpace(m[1]), "/") {
+			opens++
+		}
+	}
+	if opens != len(gCloseRe.FindAllStringIndex(markup, -1)) {
+		return true
+	}
+	if hasScript {
+		return false
+	}
+	if emptyIDGroupRe.MatchString(markup) {
+		return true
+	}
+	for _, m := range pathTagRe.FindAllStringSubmatch(markup, -1) {
+		if !pathDAttrRe.MatchString(m[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func animationValueRefs(val string, names map[string]bool) bool {
+	val = strings.ReplaceAll(val, "!important", " ")
+	for _, item := range strings.Split(val, ",") {
+		for _, tok := range strings.Fields(item) {
+			tok = strings.Trim(tok, `"'`)
+			if tok == "" || strings.EqualFold(tok, "none") {
+				continue
+			}
+			if names[tok] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isJSIdentByte(c byte) bool {
+	return c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+func isJSIdentStart(c byte) bool {
+	return isJSIdentByte(c) && !(c >= '0' && c <= '9')
+}
+
+// skipJSString returns the index just past the string literal starting at i.
+func skipJSString(s string, i int) int {
+	q := s[i]
+	i++
+	for i < len(s) {
+		c := s[i]
+		if c == '\\' {
+			i += 2
+			continue
+		}
+		if c == q || (q != '`' && c == '\n') {
+			return i + 1
+		}
+		i++
+	}
+	return len(s)
+}
+
+// matchJSBracket returns the index of the bracket closing s[i], or -1.
+func matchJSBracket(s string, i int) int {
+	depth := 0
+	for i < len(s) {
+		switch s[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		case '"', '\'', '`':
+			i = skipJSString(s, i)
+			continue
+		}
+		i++
+	}
+	return -1
+}
+
+// jsBodyAfter extracts a function body starting at i, accepting
+// `function name?(...) {...}`, `(...) => ...`, `x => ...` and `(...) {...}`.
+func jsBodyAfter(js string, i int) (string, bool) {
+	n := len(js)
+	skipWS := func() {
+		for i < n && (js[i] == ' ' || js[i] == '\t' || js[i] == '\n' || js[i] == '\r') {
+			i++
+		}
+	}
+	keyword := func(kw string) bool {
+		if strings.HasPrefix(js[i:], kw) && (i+len(kw) >= n || !isJSIdentByte(js[i+len(kw)])) {
+			i += len(kw)
+			skipWS()
+			return true
+		}
+		return false
+	}
+	braced := func() (string, bool) {
+		end := matchJSBracket(js, i)
+		if end < 0 {
+			return js[i+1:], true
+		}
+		return js[i+1 : end], true
+	}
+	skipWS()
+	keyword("async")
+	if keyword("function") {
+		if i < n && js[i] == '*' {
+			i++
+			skipWS()
+		}
+		for i < n && isJSIdentByte(js[i]) {
+			i++
+		}
+		skipWS()
+		if i >= n || js[i] != '(' {
+			return "", false
+		}
+		end := matchJSBracket(js, i)
+		if end < 0 {
+			return "", false
+		}
+		i = end + 1
+		skipWS()
+		if i >= n || js[i] != '{' {
+			return "", false
+		}
+		return braced()
+	}
+	switch {
+	case i < n && js[i] == '(':
+		end := matchJSBracket(js, i)
+		if end < 0 {
+			return "", false
+		}
+		i = end + 1
+	case i < n && isJSIdentStart(js[i]):
+		for i < n && isJSIdentByte(js[i]) {
+			i++
+		}
+	default:
+		return "", false
+	}
+	skipWS()
+	arrow := false
+	if strings.HasPrefix(js[i:], "=>") {
+		arrow = true
+		i += 2
+		skipWS()
+	}
+	if i < n && js[i] == '{' {
+		return braced()
+	}
+	if !arrow {
+		return "", false
+	}
+	start, depth := i, 0
+	for i < n {
+		switch js[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth == 0 {
+				return js[start:i], true
+			}
+			depth--
+		case ',', ';', '\n':
+			if depth == 0 {
+				return js[start:i], true
+			}
+		case '"', '\'', '`':
+			i = skipJSString(js, i)
+			continue
+		}
+		i++
+	}
+	return js[start:], true
+}
+
+var jsNonFuncKeywords = map[string]bool{
+	"if": true, "for": true, "while": true, "switch": true, "catch": true, "with": true,
+	"return": true, "function": true, "typeof": true, "new": true, "do": true, "else": true,
+}
+
+func indexJSFunctions(js string) map[string][]string {
+	funcs := map[string][]string{}
+	add := func(name, body string) {
+		if name != "" && !jsNonFuncKeywords[name] {
+			funcs[name] = append(funcs[name], body)
+		}
+	}
+	for _, m := range jsFuncDeclRe.FindAllStringSubmatchIndex(js, -1) {
+		if body, ok := jsBodyAfter(js, m[1]-1); ok {
+			add(js[m[2]:m[3]], body)
+		}
+	}
+	for _, m := range jsFuncAssignRe.FindAllStringSubmatchIndex(js, -1) {
+		if m[1] < len(js) && js[m[1]] == '=' { // `==` comparison
+			continue
+		}
+		if body, ok := jsBodyAfter(js, m[1]); ok {
+			add(js[m[2]:m[3]], body)
+		}
+	}
+	for _, m := range jsMethodRe.FindAllStringSubmatchIndex(js, -1) {
+		name := js[m[2]:m[3]]
+		if jsNonFuncKeywords[name] {
+			continue
+		}
+		open := m[1] - 1
+		end := matchJSBracket(js, open)
+		if end < 0 {
+			continue
+		}
+		j := end + 1
+		for j < len(js) && (js[j] == ' ' || js[j] == '\t' || js[j] == '\n' || js[j] == '\r') {
+			j++
+		}
+		if j < len(js) && js[j] == '{' {
+			if body, ok := jsBodyAfter(js, open); ok {
+				add(name, body)
+			}
+		}
+	}
+	return funcs
+}
+
+func jsBodyMutatesDOM(body string, funcs map[string][]string, depth int, seen map[string]bool) bool {
+	if jsDOMMutationRe.MatchString(body) {
+		return true
+	}
+	if depth <= 0 {
+		return false
+	}
+	for _, m := range jsCallRe.FindAllStringSubmatch(body, -1) {
+		name := m[1]
+		bodies, ok := funcs[name]
+		if !ok || seen[name] {
+			continue
+		}
+		seen[name] = true
+		for _, b := range bodies {
+			if jsBodyMutatesDOM(b, funcs, depth-1, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// jsTimerMutatesDOM reports whether any rAF/setInterval/setTimeout callback in
+// js mutates DOM attributes/styles/text. Unresolvable callbacks fall back to a
+// whole-script mutation check.
+func jsTimerMutatesDOM(js string) bool {
+	locs := jsTimerRe.FindAllStringIndex(js, -1)
+	if len(locs) == 0 {
+		return false
+	}
+	funcs := indexJSFunctions(js)
+	wholeScript := jsDOMMutationRe.MatchString(js)
+	for _, loc := range locs {
+		i := loc[1]
+		for i < len(js) && (js[i] == ' ' || js[i] == '\t' || js[i] == '\n' || js[i] == '\r') {
+			i++
+		}
+		if i >= len(js) {
+			continue
+		}
+		var body string
+		resolved := false
+		switch c := js[i]; {
+		case c == '"' || c == '\'' || c == '`':
+			end := skipJSString(js, i)
+			if end-1 > i+1 {
+				body, resolved = js[i+1:end-1], true
+			}
+		default:
+			if b, ok := jsBodyAfter(js, i); ok {
+				body, resolved = b, true
+			} else if p := jsIdentPathRe.FindString(js[i:]); p != "" {
+				parts := strings.Split(p, ".")
+				name := strings.TrimSpace(parts[len(parts)-1])
+				if name == "bind" && len(parts) >= 2 {
+					name = strings.TrimSpace(parts[len(parts)-2])
+				}
+				if bodies, ok := funcs[name]; ok {
+					seen := map[string]bool{name: true}
+					for _, b := range bodies {
+						if jsBodyMutatesDOM(b, funcs, 4, seen) {
+							return true
+						}
+					}
+					continue
+				}
+			}
+		}
+		if resolved {
+			if jsBodyMutatesDOM(body, funcs, 4, map[string]bool{}) {
+				return true
+			}
+			continue
+		}
+		if wholeScript {
+			return true
+		}
+	}
+	return false
+}
+
+// --- SVG scene text visibility ---------------------------------------------
+
+type markupNode struct {
+	tag      string
+	attrs    map[string]string
+	text     string
+	children []*markupNode
+	parent   *markupNode
+}
+
+type sceneText struct {
+	spaced  string
+	compact string
+}
+
+type svgScene struct {
+	visibleTexts []sceneText // visibly rendered <text>/<tspan> content inside <svg>
+	hiddenTexts  []sceneText // <svg> text present but not visibly rendered
+	otherTexts   []sceneText // visible <svg> character data outside <text> (e.g. foreignObject)
+	outerText    string      // HTML text outside <svg>, <script>, <style>, <title>
+}
+
+type cssVisibility struct {
+	hidden   map[string]bool
+	animated map[string]bool
+}
+
+var htmlVoidTags = map[string]bool{
+	"br": true, "img": true, "hr": true, "input": true, "meta": true, "link": true,
+	"area": true, "col": true, "source": true, "wbr": true, "embed": true, "param": true, "track": true,
+}
+
+// Elements whose character data is never rendered and is ignored entirely.
+var sceneSkipTags = map[string]bool{
+	"title": true, "desc": true, "metadata": true, "script": true, "style": true,
+}
+
+// Elements that never render their content directly.
+var sceneNonRenderedTags = map[string]bool{
+	"clippath": true, "mask": true, "filter": true, "lineargradient": true, "radialgradient": true,
+}
+
+func analyzeSVGScene(doc string) svgScene {
+	var css strings.Builder
+	for _, m := range styleBodyRe.FindAllStringSubmatch(doc, -1) {
+		css.WriteString(cssBlockCommentRe.ReplaceAllString(m[1], " "))
+		css.WriteByte('\n')
+	}
+	rules := parseCSSVisibility(css.String())
+
+	src := scriptBlockRe.ReplaceAllString(doc, " ")
+	src = styleBlockRe.ReplaceAllString(src, " ")
+
+	var sc svgScene
+	var outer strings.Builder
+	depth, start, last := 0, -1, 0
+	for _, m := range svgOpenCloseRe.FindAllStringSubmatchIndex(src, -1) {
+		closing := src[m[2]:m[3]] == "/"
+		if !closing {
+			if strings.HasSuffix(src[m[0]:m[1]], "/>") {
+				continue
+			}
+			if depth == 0 {
+				start = m[0]
+				outer.WriteString(src[last:m[0]])
+				outer.WriteByte(' ')
+			}
+			depth++
+			continue
+		}
+		if depth == 0 {
+			continue
+		}
+		depth--
+		if depth == 0 {
+			walkSceneNode(parseMarkupTree(src[start:m[1]]), rules, false, &sc)
+			last = m[1]
+			start = -1
+		}
+	}
+	if depth > 0 && start >= 0 {
+		walkSceneNode(parseMarkupTree(src[start:]), rules, false, &sc)
+	} else {
+		outer.WriteString(src[last:])
+	}
+	outerHTML := svgTitleRe.ReplaceAllString(outer.String(), " ")
+	sc.outerText = stdhtml.UnescapeString(stripTagsRe.ReplaceAllString(outerHTML, " "))
+	return sc
+}
+
+func parseMarkupAttrs(raw string) map[string]string {
+	attrs := map[string]string{}
+	for _, m := range markupAttrRe.FindAllStringSubmatch(raw, -1) {
+		name := strings.ToLower(m[1])
+		if _, dup := attrs[name]; dup {
+			continue
+		}
+		attrs[name] = stdhtml.UnescapeString(m[2] + m[3] + m[4])
+	}
+	return attrs
+}
+
+func parseMarkupTree(region string) *markupNode {
+	region = cdataRe.ReplaceAllString(region, "$1")
+	region = markupDeclRe.ReplaceAllString(region, " ")
+	root := &markupNode{tag: "#root"}
+	cur := root
+	addText := func(raw string) {
+		if strings.TrimSpace(raw) == "" {
+			return
+		}
+		cur.children = append(cur.children, &markupNode{tag: "#text", text: stdhtml.UnescapeString(raw), parent: cur})
+	}
+	pos := 0
+	for _, m := range markupTagRe.FindAllStringSubmatchIndex(region, -1) {
+		if m[0] > pos {
+			addText(region[pos:m[0]])
+		}
+		pos = m[1]
+		tag := strings.ToLower(region[m[4]:m[5]])
+		if region[m[2]:m[3]] == "/" {
+			for n := cur; n != nil && n != root; n = n.parent {
+				if n.tag == tag {
+					cur = n.parent
+					break
+				}
+			}
+			continue
+		}
+		raw := region[m[6]:m[7]]
+		node := &markupNode{tag: tag, attrs: parseMarkupAttrs(raw), parent: cur}
+		cur.children = append(cur.children, node)
+		if !strings.HasSuffix(strings.TrimSpace(raw), "/") && !htmlVoidTags[tag] {
+			cur = node
+		}
+	}
+	if pos < len(region) {
+		addText(region[pos:])
+	}
+	return root
+}
+
+func parseCSSDecls(s string) map[string]string {
+	out := map[string]string{}
+	for _, part := range strings.Split(s, ";") {
+		k, v, ok := strings.Cut(part, ":")
+		if !ok {
+			continue
+		}
+		k = strings.ToLower(strings.TrimSpace(k))
+		v = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(v, "!important", "")))
+		if k != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func cssNumberNearZero(v string) bool {
+	v = strings.TrimSpace(strings.ToLower(v))
+	if v == "" {
+		return false
+	}
+	pct := strings.HasSuffix(v, "%")
+	for _, unit := range []string{"%", "px", "rem", "em", "pt", "vw", "vh"} {
+		v = strings.TrimSuffix(v, unit)
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil {
+		return false
+	}
+	if pct {
+		f /= 100
+	}
+	return f <= 0.01
+}
+
+func cssPropsHide(p map[string]string) bool {
+	if p["display"] == "none" {
+		return true
+	}
+	if v := p["visibility"]; v == "hidden" || v == "collapse" {
+		return true
+	}
+	if v, ok := p["opacity"]; ok && cssNumberNearZero(v) {
+		return true
+	}
+	if v, ok := p["font-size"]; ok && cssNumberNearZero(v) {
+		return true
+	}
+	if v, ok := p["transform"]; ok && scaleZeroRe.MatchString(v) {
+		return true
+	}
+	return false
+}
+
+func cssPropsAnimated(p map[string]string) bool {
+	for _, k := range []string{"animation", "animation-name", "-webkit-animation", "-webkit-animation-name"} {
+		if v, ok := p[k]; ok && v != "" && v != "none" {
+			return true
+		}
+	}
+	return false
+}
+
+func parseCSSVisibility(css string) cssVisibility {
+	vis := cssVisibility{hidden: map[string]bool{}, animated: map[string]bool{}}
+	for _, m := range cssRuleRe.FindAllStringSubmatch(css, -1) {
+		decls := parseCSSDecls(m[2])
+		hide, anim := cssPropsHide(decls), cssPropsAnimated(decls)
+		if !hide && !anim {
+			continue
+		}
+		for _, sel := range strings.Split(m[1], ",") {
+			sel = strings.TrimSpace(sel)
+			if sel == "" || strings.ContainsAny(sel, "@:") {
+				continue
+			}
+			fields := strings.FieldsFunc(sel, func(r rune) bool {
+				return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '>' || r == '+' || r == '~'
+			})
+			if len(fields) == 0 {
+				continue
+			}
+			compound := fields[len(fields)-1]
+			var keys []string
+			for _, cm := range cssClassRe.FindAllStringSubmatch(compound, -1) {
+				keys = append(keys, "."+cm[1])
+			}
+			for _, im := range cssIDRe.FindAllStringSubmatch(compound, -1) {
+				keys = append(keys, "#"+im[1])
+			}
+			if len(keys) == 0 {
+				if tm := cssTagRe.FindStringSubmatch(compound); tm != nil {
+					keys = append(keys, strings.ToLower(tm[1]))
+				}
+			}
+			for _, k := range keys {
+				if hide {
+					vis.hidden[k] = true
+				}
+				if anim {
+					vis.animated[k] = true
+				}
+			}
+		}
+	}
+	return vis
+}
+
+// hasRevealAnimation reports a direct SMIL child that animates visibility-like
+// attributes (fade-in / pop-in plates must not be treated as hidden).
+func hasRevealAnimation(n *markupNode) bool {
+	for _, c := range n.children {
+		switch c.tag {
+		case "animate", "set", "animatetransform":
+		default:
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(c.attrs["attributename"])) {
+		case "opacity", "display", "visibility", "fill-opacity", "font-size", "fill", "stroke":
+			return true
+		}
+		if c.tag == "animatetransform" && strings.EqualFold(strings.TrimSpace(c.attrs["type"]), "scale") {
+			return true
+		}
+	}
+	return false
+}
+
+func sceneNodeHidden(n *markupNode, rules cssVisibility) bool {
+	if sceneNonRenderedTags[n.tag] {
+		return true
+	}
+	p := map[string]string{}
+	for _, k := range []string{"display", "visibility", "opacity", "font-size", "transform", "fill", "stroke", "fill-opacity"} {
+		if v, ok := n.attrs[k]; ok {
+			p[k] = strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	styleProps := parseCSSDecls(n.attrs["style"])
+	for k, v := range styleProps {
+		p[k] = v
+	}
+	animated := cssPropsAnimated(styleProps) || hasRevealAnimation(n)
+	hidden := cssPropsHide(p)
+	keys := []string{n.tag}
+	for _, cls := range strings.Fields(n.attrs["class"]) {
+		keys = append(keys, "."+cls)
+	}
+	if id := strings.TrimSpace(n.attrs["id"]); id != "" {
+		keys = append(keys, "#"+id)
+	}
+	for _, k := range keys {
+		if rules.animated[k] {
+			animated = true
+		}
+		if rules.hidden[k] {
+			hidden = true
+		}
+	}
+	if !hidden && (n.tag == "text" || n.tag == "tspan" || n.tag == "textpath") {
+		stroke := p["stroke"]
+		noStroke := stroke == "" || stroke == "none" || stroke == "transparent"
+		fill := p["fill"]
+		if noStroke && (fill == "none" || fill == "transparent" || (p["fill-opacity"] != "" && cssNumberNearZero(p["fill-opacity"]))) {
+			hidden = true
+		}
+	}
+	return hidden && !animated
+}
+
+func newSceneText(segs []string) sceneText {
+	return sceneText{
+		spaced:  strings.TrimSpace(strings.Join(segs, " ")),
+		compact: strings.TrimSpace(strings.Join(segs, "")),
+	}
+}
+
+func collectTextSegments(n *markupNode, rules cssVisibility, hidden bool, vis, all *[]string, anyHidden *bool) {
+	for _, c := range n.children {
+		if c.tag == "#text" {
+			t := strings.TrimSpace(c.text)
+			if t == "" {
+				continue
+			}
+			*all = append(*all, t)
+			if hidden {
+				*anyHidden = true
+			} else {
+				*vis = append(*vis, t)
+			}
+			continue
+		}
+		if sceneSkipTags[c.tag] {
+			continue
+		}
+		collectTextSegments(c, rules, hidden || sceneNodeHidden(c, rules), vis, all, anyHidden)
+	}
+}
+
+func walkSceneNode(n *markupNode, rules cssVisibility, hidden bool, sc *svgScene) {
+	for _, c := range n.children {
+		if c.tag == "#text" {
+			t := strings.TrimSpace(c.text)
+			if t == "" {
+				continue
+			}
+			if hidden {
+				sc.hiddenTexts = append(sc.hiddenTexts, sceneText{spaced: t, compact: t})
+			} else {
+				sc.otherTexts = append(sc.otherTexts, sceneText{spaced: t, compact: t})
+			}
+			continue
+		}
+		if sceneSkipTags[c.tag] {
+			continue
+		}
+		h := hidden || sceneNodeHidden(c, rules)
+		if c.tag == "text" {
+			var vis, all []string
+			anyHidden := false
+			collectTextSegments(c, rules, h, &vis, &all, &anyHidden)
+			if len(vis) > 0 {
+				sc.visibleTexts = append(sc.visibleTexts, newSceneText(vis))
+			}
+			if anyHidden {
+				sc.hiddenTexts = append(sc.hiddenTexts, newSceneText(all))
+			}
+			continue
+		}
+		walkSceneNode(c, rules, h, sc)
+	}
 }

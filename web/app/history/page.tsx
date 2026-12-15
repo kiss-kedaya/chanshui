@@ -28,6 +28,7 @@ import {
   thinkingHasStaleSignature,
 } from "@/lib/report-view";
 import { getJobControl, reconcileJobControl } from "@/lib/job-controls";
+import { resolveVerifyState, VerifyState } from "@/lib/provenance";
 import { watchResource } from "@/lib/polling";
 import ResultCards from "@/components/ResultCards";
 import ProbeTimeline from "@/components/ProbeTimeline";
@@ -859,7 +860,7 @@ function HistoryDetailInner() {
   const [reload, setReload] = useState(0);
   const [siteAlias, setSiteAliasState] = useState("");
   const [certModalOpen, setCertModalOpen] = useState(false);
-  const [verifyState, setVerifyState] = useState<"idle" | "loading" | "verified" | "tampered" | "error">("idle");
+  const [verifyState, setVerifyState] = useState<VerifyState>("idle");
   const [verifyData, setVerifyData] = useState<VerifyReportResponse | null>(null);
   const [verifyErr, setVerifyErr] = useState("");
 
@@ -939,9 +940,7 @@ function HistoryDetailInner() {
       .then((res) => {
         if (controller.signal.aborted) return;
         setVerifyData(res);
-        if (res.tampered) setVerifyState("tampered");
-        else if (res.verified) setVerifyState("verified");
-        else setVerifyState("tampered");
+        setVerifyState(resolveVerifyState(res));
       })
       .catch((err) => {
         if (controller.signal.aborted || (err as { name?: string })?.name === "AbortError") return;

@@ -243,6 +243,21 @@ func indexFingerprintSamplesTx(ctx context.Context, tx *sql.Tx, reportID, model 
 // 100% prefix of the shorter sequence (length >= 120) with >= 15 distinct
 // non-trivial values.
 func (s *Store) FindFingerprintReplayMatch(ctx context.Context, excludeReportID string, samples []FingerprintSample) (*FingerprintReplayHit, error) {
+	return s.findFingerprintReplayMatch(ctx, excludeReportID, 0, samples)
+}
+
+// FindFingerprintReplayMatchBefore is the historical-rescore variant: it only
+// matches samples whose parent detection row id is strictly smaller than
+// beforeRowID, reproducing the live "earlier reports only" semantics so an
+// honest original report can never be flagged by a later replay of its data.
+func (s *Store) FindFingerprintReplayMatchBefore(ctx context.Context, excludeReportID string, beforeRowID int64, samples []FingerprintSample) (*FingerprintReplayHit, error) {
+	if beforeRowID <= 0 {
+		return nil, nil
+	}
+	return s.findFingerprintReplayMatch(ctx, excludeReportID, beforeRowID, samples)
+}
+
+func (s *Store) findFingerprintReplayMatch(ctx context.Context, excludeReportID string, beforeRowID int64, samples []FingerprintSample) (*FingerprintReplayHit, error) {
 	if s == nil || s.db == nil || len(samples) == 0 {
 		return nil, nil
 	}
@@ -299,17 +314,22 @@ func (s *Store) FindFingerprintReplayMatch(ctx context.Context, excludeReportID 
 			batch := hashes[start:end]
 			placeholders := strings.Repeat("?,", len(batch))
 			placeholders = placeholders[:len(placeholders)-1]
-			args := make([]any, 0, len(batch)+2)
+			args := make([]any, 0, len(batch)+3)
 			for _, h := range batch {
 				args = append(args, h)
 			}
 			args = append(args, excludeReportID, now)
+			beforeClause := ""
+			if beforeRowID > 0 {
+				beforeClause = " AND EXISTS (SELECT 1 FROM detections d WHERE d.report_id = s.report_id AND d.id < ?)"
+				args = append(args, beforeRowID)
+			}
 			query := `SELECT DISTINCT s.id, s.report_id, s.model, s.sample_id, s.nums_csv
 				FROM fingerprint_sample_anchors a
 				JOIN fingerprint_samples s ON s.id = a.sample_pk
 				WHERE a.anchor_hash IN (` + placeholders + `)
 				  AND s.report_id != ?
-				  AND s.expires_at > ?
+				  AND s.expires_at > ?` + beforeClause + `
 				LIMIT 128`
 			rows, err := s.db.QueryContext(ctx, query, args...)
 			if err != nil {

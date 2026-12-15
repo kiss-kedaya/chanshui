@@ -588,16 +588,19 @@ func TestPelicanProbeIsOptInByDefaultForStandardAndPublicAPI(t *testing.T) {
 
 func TestPelicanMaxTokensBudgetFallbackAndTruncationNote(t *testing.T) {
 	// 1. Verify budget mapping across reasoning/chat/responses/claude families.
-	for _, model := range []string{"deepseek-v4.1-flash", "glm-5.3-flashx", "kimi-k3", "minimax-m4"} {
+	for _, model := range []string{"claude-opus-5", "deepseek-v4.1-flash", "glm-5.3-flashx", "kimi-k3", "minimax-m4"} {
 		if got := pelicanMaxTokens(model, "chat"); got != 32768 {
 			t.Fatalf("pelicanMaxTokens(%q, chat) = %d, want 32768", model, got)
 		}
 	}
+	if got := pelicanMaxTokens("claude-opus-5", "messages"); got != 32768 {
+		t.Fatalf("pelicanMaxTokens(claude-opus-5, messages) = %d, want 32768", got)
+	}
 	if got := pelicanMaxTokens("gpt-6-astra", "responses"); got != 24576 {
 		t.Fatalf("pelicanMaxTokens(gpt-6-astra, responses) = %d, want 24576", got)
 	}
-	if got := pelicanMaxTokens("claude-opus-5", "messages"); got != 12288 {
-		t.Fatalf("pelicanMaxTokens(claude-opus-5, messages) = %d, want 12288", got)
+	if got := pelicanMaxTokens("unknown-custom-model", "messages"); got != 12288 {
+		t.Fatalf("pelicanMaxTokens(unknown-custom-model, messages) = %d, want 12288", got)
 	}
 
 	// 2. Truncation with finish_reason="length" and 0B SVG surfaces honest truncation note.
@@ -687,4 +690,230 @@ func TestPelicanMaxTokensBudgetFallbackAndTruncationNote(t *testing.T) {
 			t.Fatalf("expected max_tokens sequence [32768 12288], got %v", seen)
 		}
 	})
+}
+
+func TestPelicanRepairedTruncationAndStaticNoteAndGalleryMine(t *testing.T) {
+	t.Run("repaired_svg_marked_truncated_and_excluded_from_peers", func(t *testing.T) {
+		s, _, _, _ := testSetup(t)
+		// Output cut inside <g id="head"> with stop_reason="stop" (simulating legacy proxy dropping max_tokens).
+		cutHTML := `<!DOCTYPE html><html><head><style>@keyframes spin{to{transform:rotate(360deg)}} .w{animation:spin 2s infinite}</style></head><body>` +
+			`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">` +
+			`<rect x="0" y="0" width="800" height="500" fill="#bae6fd"/>` +
+			`<g id="bike"><circle class="w" cx="200" cy="360" r="50"/><circle class="w" cx="520" cy="360" r="50"/>` +
+			`<path d="M200 360 L360 250 L520 360 Z"/><line x1="200" y1="360" x2="200" y2="310"/>` +
+			`<line x1="520" y1="360" x2="520" y2="310"/><rect x="460" y="210" width="60" height="30"/><text x="490" y="230">2247</text></g>` +
+			`<g id="pelican"><g id="head"><circle cx="360" cy="180" r="18"/><path d="M360 180`
+
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message":       map[string]any{"content": cutHTML},
+					"finish_reason": "stop",
+				}},
+				"usage": map[string]int{"prompt_tokens": 310, "completion_tokens": 12288},
+			})
+		}))
+		defer up.Close()
+
+		truncID := "12121212121212121212121212121212"
+		cleanID := "34343434343434343434343434343434"
+		seedPelicanArtwork(t, s, cleanID, "claude-opus-5", "web", samplePelicanHTML("9999", "#dbeafe", "#2563eb"), 95)
+
+		g, err := s.client(Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "claude-opus-5", Timeout: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.runPelicanProbe(context.Background(), g, Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "claude-opus-5", Timeout: 10}, truncID, "web", time.Now().UTC().Format(time.RFC3339), time.Now().Add(time.Hour).Unix(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, ok := res.(pelicanSummary)
+		if !ok {
+			t.Fatalf("unexpected result type %T", res)
+		}
+		if !ps.HasSVG || !ps.Truncated {
+			t.Fatalf("repaired truncated SVG must have HasSVG=true & Truncated=true, got %+v", ps)
+		}
+		if ps.InputTokens != 310 || ps.OutputTokens != 12288 || !ps.UsagePresent {
+			t.Fatalf("expected persisted token counts for offline zero_token audit, got %+v", ps)
+		}
+		if !strings.Contains(ps.Note, "截断") && !strings.Contains(ps.Note, "不完整") {
+			t.Fatalf("truncated SVG must not show success note, got %q", ps.Note)
+		}
+
+		// Artwork persisted with Truncated=true.
+		stored, err := s.store.GetPelicanArtwork(context.Background(), truncID)
+		if err != nil || !stored.Truncated {
+			t.Fatalf("expected persisted artwork with Truncated=true, got %+v err=%v", stored, err)
+		}
+
+		// Gallery for truncID still shows mine (with Truncated=true).
+		reqMine := httptest.NewRequest("GET", "/api/reports/"+truncID+"/pelican", nil)
+		reqMine.SetPathValue("id", truncID)
+		recMine := httptest.NewRecorder()
+		s.pelicanGallery(recMine, reqMine)
+		if recMine.Code != 200 {
+			t.Fatalf("expected 200 for truncated mine gallery, got %d: %s", recMine.Code, recMine.Body.String())
+		}
+		var galMine pelicanGalleryResponse
+		if err := json.Unmarshal(recMine.Body.Bytes(), &galMine); err != nil {
+			t.Fatal(err)
+		}
+		if !galMine.Mine.Truncated {
+			t.Fatalf("expected mine slide Truncated=true, got %+v", galMine.Mine)
+		}
+
+		// Gallery for cleanID must exclude truncID from peers and best_match.
+		reqClean := httptest.NewRequest("GET", "/api/reports/"+cleanID+"/pelican", nil)
+		reqClean.SetPathValue("id", cleanID)
+		recClean := httptest.NewRecorder()
+		s.pelicanGallery(recClean, reqClean)
+		if recClean.Code != 200 {
+			t.Fatalf("expected 200 for clean gallery, got %d", recClean.Code)
+		}
+		var galClean pelicanGalleryResponse
+		if err := json.Unmarshal(recClean.Body.Bytes(), &galClean); err != nil {
+			t.Fatal(err)
+		}
+		if galClean.BestMatch != nil && galClean.BestMatch.ReportID == truncID {
+			t.Fatalf("truncated artwork leaked into best_match: %+v", galClean.BestMatch)
+		}
+		for _, p := range galClean.Peers {
+			if p.ReportID == truncID {
+				t.Fatalf("truncated artwork leaked into peers: %+v", p)
+			}
+		}
+	})
+
+	t.Run("static_svg_animation_none_sets_honest_note", func(t *testing.T) {
+		s, _, _, _ := testSetup(t)
+		staticHTML := `<!DOCTYPE html><html><head><style>@keyframes spin{to{transform:rotate(360deg)}} .wheel{animation:none}</style></head><body>` +
+			`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">` +
+			`<rect width="640" height="360" fill="#e0f2fe"/><circle class="wheel" cx="190" cy="260" r="46"/>` +
+			`<circle class="wheel" cx="430" cy="260" r="46"/><text x="320" y="180">2247</text></svg></body></html>`
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message":       map[string]any{"content": staticHTML},
+					"finish_reason": "stop",
+				}},
+				"usage": map[string]int{"prompt_tokens": 120, "completion_tokens": 300},
+			})
+		}))
+		defer up.Close()
+
+		g, err := s.client(Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "claude-opus-5", Timeout: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.runPelicanProbe(context.Background(), g, Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "claude-opus-5", Timeout: 10}, "56565656565656565656565656565656", "web", time.Now().UTC().Format(time.RFC3339), time.Now().Add(time.Hour).Unix(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps := res.(pelicanSummary)
+		if !ps.HasSVG || ps.HasAnimation || ps.Truncated {
+			t.Fatalf("expected complete static SVG (HasAnimation=false, Truncated=false), got %+v", ps)
+		}
+		if !strings.Contains(ps.Note, "未检出有效动画") {
+			t.Fatalf("expected static-artwork note, got %q", ps.Note)
+		}
+	})
+}
+
+func TestPelicanFlaggedExcludedFromDisplayButMatchedByClonePool(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	cloneHTML := samplePelicanHTML("7777", "#dbeafe", "#2563eb")
+	flaggedID := "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+	probeID := "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"
+	cleanID := "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+
+	// Seed a flagged cheater artwork with the replayed template HTML.
+	seedPelicanArtwork(t, s, flaggedID, "claude-opus-5", "web", cloneHTML, 25)
+	if err := s.store.UpdatePelicanVerdict(context.Background(), flaggedID, 25, true); err != nil {
+		t.Fatal(err)
+	}
+	// Seed an unrelated clean artwork with completely different SVG code.
+	otherHTML := `<!DOCTYPE html><html><head><style>.stage{display:grid;background:#fef3c7}</style></head><body>` +
+		`<div class="stage"><svg viewBox="0 0 900 600" xmlns="http://www.w3.org/2000/svg">` +
+		`<polygon points="10,20 300,40 280,220" fill="#f97316"/>` +
+		`<polyline points="40,400 180,350 390,410 600,340" stroke="#ef4444" fill="none"/>` +
+		`<line x1="50" y1="50" x2="750" y2="50" stroke="#1e293b"/>` +
+		`<text x="165" y="148">8192</text></svg></div></body></html>`
+	seedPelicanArtwork(t, s, cleanID, "claude-opus-5", "web", otherHTML, 94)
+
+	// New probe returns the exact same template as flaggedID (replayed static template).
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"message":       map[string]any{"content": cloneHTML},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]int{"prompt_tokens": 180, "completion_tokens": 410},
+		})
+	}))
+	defer up.Close()
+
+	g, err := s.client(Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "claude-opus-5", Timeout: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.runPelicanProbe(context.Background(), g, Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "claude-opus-5", Timeout: 10}, probeID, "web", time.Now().UTC().Format(time.RFC3339), time.Now().Add(time.Hour).Unix(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := res.(pelicanSummary)
+	// BestMatch comes only from the display pool (excludes flaggedID), so it must NOT surface flaggedID.
+	if ps.BestMatch != nil && ps.BestMatch.ReportID == flaggedID {
+		t.Fatalf("flagged artwork leaked into BestMatch: %+v", ps.BestMatch)
+	}
+	if ps.SameModelCount != 1 {
+		t.Fatalf("SameModelCount must only count unflagged/untruncated same-model artworks (1), got %d", ps.SameModelCount)
+	}
+	// Clone detection uses the clone pool (includes flaggedID), so template_clone MUST fire referencing flaggedID[:8].
+	foundClone := false
+	for _, f := range ps.JEVFlags {
+		if f.Code == "template_clone" && strings.Contains(f.Detail, flaggedID[:8]) {
+			foundClone = true
+		}
+	}
+	if !foundClone {
+		t.Fatalf("expected template_clone flag referencing flagged artwork %s, got flags=%+v", flaggedID[:8], ps.JEVFlags)
+	}
+
+	// pelicanGallery for flaggedID itself must still show mine (even though flagged=true).
+	reqFlagged := httptest.NewRequest("GET", "/api/reports/"+flaggedID+"/pelican", nil)
+	reqFlagged.SetPathValue("id", flaggedID)
+	recFlagged := httptest.NewRecorder()
+	s.pelicanGallery(recFlagged, reqFlagged)
+	if recFlagged.Code != 200 {
+		t.Fatalf("flagged report's own gallery must still return 200, got %d: %s", recFlagged.Code, recFlagged.Body.String())
+	}
+	var galFlagged pelicanGalleryResponse
+	if err := json.Unmarshal(recFlagged.Body.Bytes(), &galFlagged); err != nil {
+		t.Fatal(err)
+	}
+	if galFlagged.Mine.ReportID != flaggedID || galFlagged.Mine.HTML == "" {
+		t.Fatalf("flagged report's mine slide missing: %+v", galFlagged.Mine)
+	}
+
+	// pelicanGallery for cleanID must exclude flaggedID from peers and best_match.
+	reqClean := httptest.NewRequest("GET", "/api/reports/"+cleanID+"/pelican", nil)
+	reqClean.SetPathValue("id", cleanID)
+	recClean := httptest.NewRecorder()
+	s.pelicanGallery(recClean, reqClean)
+	if recClean.Code != 200 {
+		t.Fatalf("clean gallery expected 200, got %d", recClean.Code)
+	}
+	var galClean pelicanGalleryResponse
+	if err := json.Unmarshal(recClean.Body.Bytes(), &galClean); err != nil {
+		t.Fatal(err)
+	}
+	if galClean.BestMatch != nil && galClean.BestMatch.ReportID == flaggedID {
+		t.Fatalf("flagged artwork leaked into clean gallery best_match: %+v", galClean.BestMatch)
+	}
+	for _, p := range galClean.Peers {
+		if p.ReportID == flaggedID {
+			t.Fatalf("flagged artwork leaked into clean gallery peers: %+v", p)
+		}
+	}
 }

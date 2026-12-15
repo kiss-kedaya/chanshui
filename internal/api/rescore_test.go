@@ -1,0 +1,515 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/fingerprint"
+	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/history"
+)
+
+const rescoreTestModel = "claude-opus-5-5"
+
+func honestEvidence(seed uint64) []map[string]any {
+	out := make([]map[string]any, 0, 3)
+	for i, n := range []int{304, 318, 342} {
+		out = append(out, map[string]any{
+			"id": fmt.Sprintf("numeric-%d", i+1), "expected_count": n, "parsed_count": n,
+			"answer": seqNumbersDistinct(seed+uint64(i)*7919, n), "ms": 21000 + i*900, "usable": true,
+		})
+	}
+	return out
+}
+
+func rescoreVerdictJSON(t *testing.T, model string, evidence []map[string]any, mutate func(v *Verdict)) (json.RawMessage, int) {
+	t.Helper()
+	v := Verdict{
+		ScoringVersion: "2026-12-13-v11-channel-split",
+		Fingerprint: map[string]any{
+			"basis": "numeric", "family": "claude", "top_model": model, "top_prob": 0.995,
+			"used_outputs": 3, "low_confidence": false, "evidence": evidence,
+		},
+		IQ:        map[string]any{"score": 82, "per_question": []any{}},
+		Injection: map[string]any{"score": 10},
+		Tools:     map[string]any{"pass": true},
+		Thinking:  map[string]any{"score": 12, "max_score": 12},
+	}
+	if mutate != nil {
+		mutate(&v)
+	}
+	if v.Total == nil {
+		v.Total = buildTotal(v, model)
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	score, _, _, _ := extractCertFields(raw)
+	return raw, score
+}
+
+func seedRescoreRow(t *testing.T, db *history.Store, reportID, source, createdAt, model string, verdict json.RawMessage, score int) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := db.CreateJob(ctx, history.Record{
+		ReportID: reportID, Source: source, CreatedAt: createdAt, BaseURL: "https://relay.invalid/v1",
+		Model: model, Verdict: verdict, Questions: json.RawMessage(`[]`),
+	}, json.RawMessage(`[]`), "", ""); err != nil {
+		t.Fatalf("CreateJob(%s): %v", reportID, err)
+	}
+	if err := db.UpdateJob(ctx, history.Record{
+		ReportID: reportID, Status: "done", Verdict: verdict, TotalScore: &score, Family: "claude",
+	}, json.RawMessage(`[]`)); err != nil {
+		t.Fatalf("UpdateJob(%s): %v", reportID, err)
+	}
+}
+
+func openRescoreDB(t *testing.T) *history.Store {
+	t.Helper()
+	db, err := history.Open(filepath.Join(t.TempDir(), "rescore.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func runRescoreForTest(t *testing.T, db *history.Store, mode string, apply bool) (*RescoreStats, map[string]RescoreDiff) {
+	t.Helper()
+	var buf bytes.Buffer
+	stats, err := RunRescore(context.Background(), db, RescoreOptions{
+		Mode: mode, Apply: apply, LegacySingleTrap: true, Out: &buf,
+		Now: time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diffs := map[string]RescoreDiff{}
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var d RescoreDiff
+		if err := json.Unmarshal([]byte(line), &d); err != nil {
+			t.Fatalf("bad diff line %q: %v", line, err)
+		}
+		diffs[d.ReportID] = d
+	}
+	return stats, diffs
+}
+
+func hasCode(codes []string, want string) bool {
+	for _, c := range codes {
+		if c == want {
+			return true
+		}
+	}
+	return false
+}
+
+func loadVerdict(t *testing.T, db *history.Store, id string) (map[string]any, *int) {
+	t.Helper()
+	rows, err := db.ListRescoreCandidates(context.Background(), 0, 0, 1, id, []string{"done", "partial"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row for %s, got %d", id, len(rows))
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rows[0].Verdict, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc, rows[0].TotalScore
+}
+
+// Legacy single-trap rule: pre-v0.1.122 reports whose lone trap-1 fails with
+// a tampered anchor are caught; identical evidence produced after the cutoff
+// and clean single traps are never flagged.
+func TestRescoreLegacySingleTrapTamperedPositiveAndCleanNegative(t *testing.T) {
+	db := openRescoreDB(t)
+	tamperedTrap := func(seed uint64) map[string]any {
+		return map[string]any{
+			"id": "numeric-trap-1", "expected_count": 298, "parsed_count": 286,
+			"answer": "XNWH, " + seqNumbersDistinct(seed, 286), "ms": 24000, "usable": true,
+			"trap": true, "anchor": "XNWH", "anchor_pos": 12, "anchor_found": true, "trap_rule_kind": "acronym",
+		}
+	}
+	cleanTrap := func(seed uint64) map[string]any {
+		return map[string]any{
+			"id": "numeric-trap-1", "expected_count": 298, "parsed_count": 298,
+			"answer": seqNumbersDistinct(seed, 12) + ", QRTV, " + seqNumbersDistinct(seed+1, 286), "ms": 24000, "usable": true,
+			"trap": true, "anchor": "QRTV", "anchor_pos": 12, "anchor_found": true, "trap_rule_kind": "acronym",
+		}
+	}
+	cases := []struct {
+		id, created string
+		ev          []map[string]any
+		wantFlag    bool
+	}{
+		{"a1000000000000000000000000000001", "2026-12-14T19:00:00Z", append(honestEvidence(11), tamperedTrap(101)), true},
+		{"a1000000000000000000000000000002", "2026-12-14T20:10:00Z", append(honestEvidence(23), tamperedTrap(203)), true},
+		{"a1000000000000000000000000000003", "2026-12-15T02:00:00Z", append(honestEvidence(37), tamperedTrap(307)), false},
+		{"a1000000000000000000000000000004", "2026-12-14T19:30:00Z", append(honestEvidence(41), cleanTrap(401)), false},
+	}
+	scores := map[string]int{}
+	for _, c := range cases {
+		raw, score := rescoreVerdictJSON(t, rescoreTestModel, c.ev, nil)
+		scores[c.id] = score
+		seedRescoreRow(t, db, c.id, "web", c.created, rescoreTestModel, raw, score)
+	}
+	stats, diffs := runRescoreForTest(t, db, RescoreModeFull, true)
+	for _, c := range cases {
+		d, written := diffs[c.id]
+		got := written && hasCode(d.Added, "fp_dynamic_trap_tampered")
+		if got != c.wantFlag {
+			t.Fatalf("%s created %s: flagged=%v want %v (diff=%+v)", c.id, c.created, got, c.wantFlag, d)
+		}
+		doc, col := loadVerdict(t, db, c.id)
+		if c.wantFlag {
+			if col == nil || *col >= scores[c.id] {
+				t.Fatalf("%s: expected score drop from %d, got %v", c.id, scores[c.id], col)
+			}
+			rs, _ := doc["rescore"].(map[string]any)
+			if rs == nil || int(rs["from_score"].(float64)) != scores[c.id] || rs["version"] != RescoreVersion {
+				t.Fatalf("%s: rescore provenance missing/wrong: %v", c.id, doc["rescore"])
+			}
+			if doc["scoring_version"] != currentScoringVersion {
+				t.Fatalf("%s: scoring_version = %v", c.id, doc["scoring_version"])
+			}
+		} else if doc["anticheat"] != nil {
+			t.Fatalf("%s: unexpected anticheat %v", c.id, doc["anticheat"])
+		}
+	}
+	if stats.AddedByCode["fp_dynamic_trap_tampered"] != 2 {
+		t.Fatalf("added_by_code = %v", stats.AddedByCode)
+	}
+	// Idempotent: a second pass changes nothing.
+	stats2, _ := runRescoreForTest(t, db, RescoreModeFull, true)
+	if stats2.Changed != 0 || stats2.Applied != 0 {
+		t.Fatalf("second pass not idempotent: %+v", stats2)
+	}
+}
+
+// Layer 1 rescore only matches strictly earlier reports: the original keeps its
+// score while the later replay is flagged.
+func TestRescoreReplayPoolEarlierReportsOnly(t *testing.T) {
+	db := openRescoreDB(t)
+	shared := honestEvidence(5005)
+	origID, replayID := "b1000000000000000000000000000001", "b1000000000000000000000000000002"
+	rawA, scoreA := rescoreVerdictJSON(t, rescoreTestModel, shared, nil)
+	rawB, scoreB := rescoreVerdictJSON(t, rescoreTestModel, shared, nil)
+	seedRescoreRow(t, db, origID, "web", "2026-12-15T01:00:00Z", rescoreTestModel, rawA, scoreA)
+	seedRescoreRow(t, db, replayID, "web", "2026-12-15T01:07:00Z", rescoreTestModel, rawB, scoreB)
+	ctx := context.Background()
+	for _, id := range []string{origID, replayID} {
+		raw := rawA
+		if id == replayID {
+			raw = rawB
+		}
+		samples := extractFingerprintSamplesFromVerdictJSON(raw)
+		if err := db.IndexFingerprintSamples(ctx, id, rescoreTestModel, time.Now().Add(time.Hour).Unix(), samples); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, diffs := runRescoreForTest(t, db, RescoreModeAntiCheat, true)
+	if d, ok := diffs[origID]; ok && d.Decision == "write" {
+		t.Fatalf("original report must stay untouched, got %+v", d)
+	}
+	d, ok := diffs[replayID]
+	if !ok || !hasCode(d.Added, "fingerprint_replay_pool") {
+		t.Fatalf("later replay must be flagged, got %+v", d)
+	}
+	if _, col := loadVerdict(t, db, origID); col == nil || *col != scoreA {
+		t.Fatalf("original score changed: %v", col)
+	}
+}
+
+// DeepSeek reports before v0.1.116 can contain honest runaway loops; cyclic
+// wrap alone must not nuke them, while the same evidence after the cutoff does.
+func TestRescoreDeepSeekLoopEraGuard(t *testing.T) {
+	db := openRescoreDB(t)
+	model := "deepseek-v4.1-flash"
+	loopEvidence := func(seed uint64) []map[string]any {
+		base := seqNumbersDistinct(seed, 100)
+		parts := strings.Split(base, ", ")
+		wrapped := strings.Join(append(append([]string{}, parts...), parts[:60]...), ", ")
+		ev := honestEvidence(seed + 1)
+		ev[0]["answer"] = wrapped
+		ev[0]["parsed_count"] = 160
+		ev[0]["expected_count"] = 160
+		return ev
+	}
+	mut := func(v *Verdict) {
+		fp := v.Fingerprint.(map[string]any)
+		fp["family"], fp["top_model"] = "deepseek", model
+		v.Thinking = nil
+	}
+	oldID, newID := "c1000000000000000000000000000001", "c1000000000000000000000000000002"
+	rawOld, sOld := rescoreVerdictJSON(t, model, loopEvidence(71), mut)
+	rawNew, sNew := rescoreVerdictJSON(t, model, loopEvidence(91), mut)
+	seedRescoreRow(t, db, oldID, "web", "2026-12-14T09:00:00Z", model, rawOld, sOld)
+	seedRescoreRow(t, db, newID, "web", "2026-12-15T01:00:00Z", model, rawNew, sNew)
+	_, diffs := runRescoreForTest(t, db, RescoreModeAntiCheat, false)
+	if d, ok := diffs[oldID]; ok && hasCode(d.Added, "fp_cyclic_wrap") {
+		t.Fatalf("pre-v0.1.116 DeepSeek loop must be era-suppressed, got %+v", d)
+	}
+	if d := diffs[newID]; !hasCode(d.Added, "fp_cyclic_wrap") {
+		t.Fatalf("post-cutoff cyclic wrap must be flagged, got %+v", d)
+	}
+}
+
+// anticheat mode leaves formula-drift rows untouched; full mode rewrites them.
+// Ability/api-without-sections/blocked rows are always skipped.
+func TestRescoreModesDriftAndSkips(t *testing.T) {
+	db := openRescoreDB(t)
+	driftID := "d1000000000000000000000000000001"
+	raw, score := rescoreVerdictJSON(t, rescoreTestModel, honestEvidence(808), func(v *Verdict) {
+		tot := buildTotal(*v, rescoreTestModel)
+		tot.Score -= 3
+		v.Total = tot
+	})
+	seedRescoreRow(t, db, driftID, "web", "2026-12-13T10:00:00Z", rescoreTestModel, raw, score)
+
+	abilityID := "d1000000000000000000000000000002"
+	rawAb, sAb := rescoreVerdictJSON(t, rescoreTestModel, honestEvidence(909), func(v *Verdict) {
+		tot := buildTotal(*v, rescoreTestModel)
+		tot.Mode = "ability"
+		v.Total = tot
+	})
+	seedRescoreRow(t, db, abilityID, "web", "2026-12-13T10:00:00Z", rescoreTestModel, rawAb, sAb)
+
+	apiID := "d1000000000000000000000000000003"
+	rawAPI, sAPI := rescoreVerdictJSON(t, rescoreTestModel, honestEvidence(1001), nil)
+	seedRescoreRow(t, db, apiID, "api", "2026-12-13T10:00:00Z", rescoreTestModel, rawAPI, sAPI)
+
+	blockedID := "d1000000000000000000000000000004"
+	rawBl, sBl := rescoreVerdictJSON(t, rescoreTestModel, nil, func(v *Verdict) {
+		v.AntiCheat = &AntiCheatVerdict{Detected: true, ConfirmedCount: 1, PenalizedParts: []string{"fingerprint"},
+			Signals: []AntiCheatSignal{{Code: "domain_blocked_zero_score", Section: "domain", Severity: "confirmed"}}}
+	})
+	seedRescoreRow(t, db, blockedID, "web", "2026-12-13T10:00:00Z", rescoreTestModel, rawBl, sBl)
+
+	stats, diffs := runRescoreForTest(t, db, RescoreModeAntiCheat, false)
+	if d, ok := diffs[driftID]; ok && d.Decision == "write" {
+		t.Fatalf("anticheat mode must not rewrite drift-only rows: %+v", d)
+	}
+	if stats.Skipped["ability_mode"] != 1 || stats.Skipped["api_no_sections"] != 1 || stats.Skipped["domain_blocked"] != 1 {
+		t.Fatalf("skips = %v", stats.Skipped)
+	}
+	stats, diffs = runRescoreForTest(t, db, RescoreModeFull, true)
+	d := diffs[driftID]
+	if d.Decision != "write" || !d.Drift || d.NewScore == nil || *d.NewScore != score+3 {
+		t.Fatalf("full mode must rewrite drift row to current formula: %+v", d)
+	}
+	if stats.DriftWritten != 1 {
+		t.Fatalf("drift_written = %d", stats.DriftWritten)
+	}
+}
+
+// Certificates minted before the rescore stay verifiable as superseded.
+func TestRescoreCertificateSuperseded(t *testing.T) {
+	db := openRescoreDB(t)
+	certSecret := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	secretRaw, _ := json.Marshal(persistedCertSecret{Secret: certSecret})
+	if err := db.SaveRuntimeState(context.Background(), certHMACStateKey, secretRaw); err != nil {
+		t.Fatal(err)
+	}
+	id, created := "e1000000000000000000000000000001", "2026-12-14T19:00:00Z"
+	trap := map[string]any{
+		"id": "numeric-trap-1", "expected_count": 298, "parsed_count": 286,
+		"answer": "XNWH, " + seqNumbersDistinct(4242, 286), "ms": 24000, "usable": true,
+		"trap": true, "anchor": "XNWH", "anchor_pos": 12, "anchor_found": true, "trap_rule_kind": "acronym",
+	}
+	raw, oldScore := rescoreVerdictJSON(t, rescoreTestModel, append(honestEvidence(4141), trap), nil)
+	seedRescoreRow(t, db, id, "web", created, rescoreTestModel, raw, oldScore)
+	originalSig := certSig(certSecret, id, created, rescoreTestModel, oldScore, "2026-12-13-v11-channel-split")
+
+	if _, diffs := runRescoreForTest(t, db, RescoreModeFull, true); diffs[id].Decision != "write" {
+		t.Fatalf("expected rescore write, got %+v", diffs[id])
+	}
+	s, err := New(db, Options{AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	doc, col := loadVerdict(t, db, id)
+	newSig := certSig(certSecret, id, created, rescoreTestModel, *col, fmt.Sprint(doc["scoring_version"]))
+
+	type verifyResp struct {
+		Verified      bool   `json:"verified"`
+		Tampered      bool   `json:"tampered"`
+		Superseded    bool   `json:"superseded"`
+		Score         int    `json:"score"`
+		OriginalScore *int   `json:"original_score"`
+		OriginalSV    string `json:"original_scoring_version"`
+	}
+	check := func(sig string) verifyResp {
+		w := getJSON(t, s.Handler(), "/api/reports/"+id+"/verify?sig="+sig)
+		if w.Code != http.StatusOK {
+			t.Fatalf("verify %d %s", w.Code, w.Body.String())
+		}
+		var r verifyResp
+		if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := check(originalSig); !r.Verified || r.Tampered || !r.Superseded || r.OriginalScore == nil || *r.OriginalScore != oldScore || r.Score != *col {
+		t.Fatalf("original certificate must verify as superseded: %+v", r)
+	}
+	if r := check(newSig); !r.Verified || r.Superseded {
+		t.Fatalf("current certificate must verify plainly: %+v", r)
+	}
+	if r := check("0000000000000000"); r.Verified || !r.Tampered {
+		t.Fatalf("forged signature must be tampered: %+v", r)
+	}
+}
+
+// The extracted trap judge keeps the exact live exposure semantics: a single
+// stored trap never produces an exposure, and summarize mirrors live status.
+func TestDynamicTrapJudgeSingleTrapNeverExposes(t *testing.T) {
+	b, err := fingerprint.LoadBank()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trap := fingerprint.DynamicTrap{Challenge: fingerprint.Challenge{ID: "numeric-trap-1", ExpectedCount: 298}, Anchor: "XNWH", Position: 12, RuleKind: "acronym"}
+	run := buildDynamicTrapRun(trap, gatewayMetricsForTest("XNWH, "+seqNumbersDistinct(9, 286), 24000), "", b, b.Numeric.MinimumValidNumbers)
+	j := newTrapJudge(rescoreTestModel, b, fingerprint.Attribution{}, 0)
+	if !j.failed(&run) {
+		t.Fatalf("anchor-first trap must fail: %+v", run.eval)
+	}
+	if exp := j.exposure([]*dynamicTrapRun{&run}); exp != nil {
+		t.Fatalf("single trap must never expose, got %v", exp)
+	}
+	if st := summarizeDynamicTraps([]*dynamicTrapRun{&run}, nil)["status"]; st != "inconclusive" {
+		t.Fatalf("single failed trap status = %v, want inconclusive", st)
+	}
+}
+
+// Partial reports with a total score are rescored alongside done reports,
+// while partial rows missing a total score are cleanly skipped.
+func TestRescorePartialStatusAndPelicanArtworkSync(t *testing.T) {
+	db := openRescoreDB(t)
+	ctx := context.Background()
+
+	// 1. Partial report with tampered pre-v0.1.122 trap + truncated pelican artwork.
+	partID := "f1000000000000000000000000000001"
+	trap := map[string]any{
+		"id": "numeric-trap-1", "expected_count": 298, "parsed_count": 286,
+		"answer": "XNWH, " + seqNumbersDistinct(7777, 286), "ms": 24000, "usable": true,
+		"trap": true, "anchor": "XNWH", "anchor_pos": 12, "anchor_found": true, "trap_rule_kind": "acronym",
+	}
+	raw, oldScore := rescoreVerdictJSON(t, rescoreTestModel, append(honestEvidence(7700), trap), func(v *Verdict) {
+		v.Pelican = map[string]any{
+			"status":        "ok",
+			"has_svg":       true,
+			"has_animation": true,
+			"truncated":     false,
+			"ms":            115000,
+			"html_bytes":    9500,
+			"kline_binding": map[string]any{"mode": "kline_vision", "expected": "2345", "found": true, "placement": "integrated", "status": "integrated"},
+		}
+	})
+	if _, err := db.CreateJob(ctx, history.Record{
+		ReportID: partID, Source: "web", CreatedAt: "2026-12-14T18:40:00Z", BaseURL: "https://relay.invalid/v1",
+		Model: rescoreTestModel, Verdict: raw, Questions: json.RawMessage(`[]`),
+	}, json.RawMessage(`[]`), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateJob(ctx, history.Record{
+		ReportID: partID, Status: "partial", Verdict: raw, TotalScore: &oldScore, Family: "claude",
+	}, json.RawMessage(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	// Truncated SVG (unclosed <g> repaired before </svg>, no animation, number only in JS).
+	truncHTML := `<!DOCTYPE html><html><head><style>/* animation: spin 1s */ .x{animation:none}</style></head><body><svg viewBox="0 0 100 100"><g id="head"><circle cx="10" cy="10" r="5"/><path d=""/></svg><script>x.textContent="2345"</script></body></html>`
+	if err := db.SavePelicanArtwork(ctx, history.PelicanArtwork{
+		ReportID: partID, Model: rescoreTestModel, ModelCanon: rescoreTestModel, Family: "claude",
+		CreatedAt: "2026-12-14T18:40:00Z", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		Source: "web", VerdictScore: &oldScore, HasSVG: true, HasAnimation: true,
+		KLineStatus: "integrated", KLineExpected: "2345", ElementCount: 2, HTMLBytes: len(truncHTML), HTML: truncHTML,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Partial report without total must be skipped as no_total.
+	noTotID := "f1000000000000000000000000000002"
+	noTotRaw := json.RawMessage(`{"scoring_version":"2026-12-14-v12-flagship-vision"}`)
+	if _, err := db.CreateJob(ctx, history.Record{
+		ReportID: noTotID, Source: "web", CreatedAt: "2026-12-14T18:41:00Z", BaseURL: "https://relay.invalid/v1",
+		Model: rescoreTestModel, Verdict: noTotRaw, Questions: json.RawMessage(`[]`),
+	}, json.RawMessage(`[]`), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateJob(ctx, history.Record{
+		ReportID: noTotID, Status: "partial", Verdict: noTotRaw, Family: "claude",
+	}, json.RawMessage(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, diffs := runRescoreForTest(t, db, RescoreModeFull, true)
+	if stats.Skipped["no_total"] != 1 {
+		t.Fatalf("expected 1 no_total skip, got %v", stats.Skipped)
+	}
+	d := diffs[partID]
+	if d.Decision != "write" || !hasCode(d.Added, "fp_dynamic_trap_tampered") {
+		t.Fatalf("partial tampered row not rescored: %+v", d)
+	}
+	_, newCol := loadVerdict(t, db, partID)
+	if newCol == nil || *newCol >= oldScore {
+		t.Fatalf("expected score drop on partial row, old=%d new=%v", oldScore, newCol)
+	}
+	art, err := db.GetPelicanArtwork(ctx, partID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !art.Flagged || !art.Truncated || art.HasAnimation || art.KLineStatus != "caption_only" || art.VerdictScore == nil || *art.VerdictScore != *newCol {
+		t.Fatalf("pelican artwork not synced atomically: %+v (want flagged=true, truncated=true, anim=false, kline=caption_only, score=%d)", art, *newCol)
+	}
+}
+
+// Pelican template clone surfaces as an anti-cheat evidence signal without
+// affecting the channel total score.
+func TestAntiCheatPelicanTemplateCloneDoesNotDeductTotal(t *testing.T) {
+	v := Verdict{
+		Fingerprint: map[string]any{
+			"basis": "numeric", "family": "claude", "top_model": rescoreTestModel, "top_prob": 0.995,
+			"used_outputs": 3, "low_confidence": false, "evidence": honestEvidence(333),
+		},
+		Injection: map[string]any{"score": 10},
+		Tools:     map[string]any{"pass": true},
+		Thinking:  map[string]any{"score": 12, "max_score": 12},
+		Pelican: map[string]any{
+			"status": "ok", "has_svg": true, "html_bytes": 4000, "ms": 20000,
+			"jev_flags": []map[string]any{
+				{"code": "template_clone", "severity": "warn", "title": "SVG 骨架与历史样本高度雷同", "detail": "与历史报告 12345678 相似度 98.5%"},
+			},
+		},
+	}
+	baseTotal := buildTotal(v, rescoreTestModel)
+	ac := evaluateAntiCheat(v, rescoreTestModel)
+	if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "pelican_template_clone") {
+		t.Fatalf("expected pelican_template_clone signal, got %+v", ac)
+	}
+	if !strings.Contains(ac.Summary, "鹈鹕画图不计入渠道总分") {
+		t.Fatalf("expected pelican-only summary, got %q", ac.Summary)
+	}
+	v.AntiCheat = ac
+	afterTotal := buildTotal(v, rescoreTestModel)
+	if afterTotal.Score != baseTotal.Score {
+		t.Fatalf("pelican signal must not change total score: before=%d after=%d", baseTotal.Score, afterTotal.Score)
+	}
+}
+
+func gatewayMetricsForTest(answer string, ms int64) gateway.Metrics {
+	return gateway.Metrics{Answer: answer, Ms: ms, Status: 200}
+}

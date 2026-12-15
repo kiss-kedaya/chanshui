@@ -97,12 +97,12 @@ func TestExtractAndSanitizeHardening(t *testing.T) {
 	}
 
 	// Truncated HTML (missing </html> and truncated inside trailing <script>) preserves <style> animation!
-	trunc := `<!DOCTYPE html><html><head><style>@keyframes spin{to{transform:rotate(360deg)}}</style></head><body>` +
+	trunc := `<!DOCTYPE html><html><head><style>@keyframes spin{to{transform:rotate(360deg)}} circle{animation:spin 2s linear infinite}</style></head><body>` +
 		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/><rect x="10" y="10" width="20" height="20"/></svg>` +
 		`<script>const x = 1; // truncated`
 	artTrunc := ExtractAndSanitize(trunc)
-	if !artTrunc.HasSVG || !artTrunc.HasAnimation || !strings.Contains(artTrunc.HTML, "@keyframes spin") {
-		t.Fatalf("truncated HTML must preserve <style> animations, got %+v", artTrunc)
+	if !artTrunc.HasSVG || !artTrunc.HasAnimation || !artTrunc.Repaired || !strings.Contains(artTrunc.HTML, "@keyframes spin") {
+		t.Fatalf("truncated HTML must preserve <style> animations and be marked Repaired, got %+v", artTrunc)
 	}
 	if strings.Contains(artTrunc.HTML, "// truncated") {
 		t.Fatalf("dangling unclosed <script> fragment should be stripped: %s", artTrunc.HTML)
@@ -116,8 +116,13 @@ func TestExtractAndSanitizeHardening(t *testing.T) {
 		`<line x1="200" y1="360" x2="200" y2="310"/><line x1="520" y1="360" x2="520" y2="310"/>` +
 		`<rect x="460" y="210" width="60" height="30"/><text x="490" y="230">2247</text><path d="M10 10`
 	artTruncSVG := ExtractAndSanitize(truncSVG)
-	if !artTruncSVG.HasSVG || artTruncSVG.ElementCount < 8 || !strings.Contains(artTruncSVG.HTML, "</svg>") {
-		t.Fatalf("truncated <svg> with >=8 draw elements should salvage cleanly, got %+v", artTruncSVG)
+	if !artTruncSVG.HasSVG || artTruncSVG.ElementCount < 8 || !strings.Contains(artTruncSVG.HTML, "</svg>") || !artTruncSVG.Repaired {
+		t.Fatalf("truncated <svg> with >=8 draw elements should salvage cleanly and be marked Repaired, got %+v", artTruncSVG)
+	}
+
+	// A complete document is never marked Repaired.
+	if full := ExtractAndSanitize(samplePelicanHTML); full.Repaired || full.Truncated {
+		t.Fatalf("complete document must not be Repaired/Truncated: %+v", full)
 	}
 }
 
@@ -263,5 +268,138 @@ func TestEvaluateJEVAndStaticReplayEscalation(t *testing.T) {
 	flagsZeroBoth := EvaluateJEV(art, binding, 5200, 0, 0, true, true, 40.0, "")
 	if !IsConfirmedStaticReplay(flagsZeroBoth, 5200) {
 		t.Fatalf("input=0 & output=0 + missing binding must escalate to confirmed static replay: %+v", flagsZeroBoth)
+	}
+}
+
+func wrapAnimDoc(style, body, script string) string {
+	return `<!DOCTYPE html><html><head><style>` + style + `</style></head><body>` +
+		`<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">` + body + `</svg>` +
+		`<script>` + script + `</script></body></html>`
+}
+
+func TestDetectAnimationRealParse(t *testing.T) {
+	const kf = `@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}`
+	const shapes = `<circle id="w" class="wheel" cx="50" cy="50" r="20"/><rect x="1" y="1" width="9" height="9"/>`
+	cases := []struct {
+		name string
+		doc  string
+		want bool
+	}{
+		{"keyframes referenced", wrapAnimDoc(kf+` .wheel{animation:spin 2s linear infinite}`, shapes, ""), true},
+		{"webkit prefixed", wrapAnimDoc(kf+` .wheel{-webkit-animation:spin 2s infinite}`, shapes, ""), true},
+		{"animation-name list", wrapAnimDoc(kf+` .wheel{animation-name:none, spin;animation-duration:2s}`, shapes, ""), true},
+		{"inline style ref", wrapAnimDoc(kf, `<circle style="animation: spin 1s infinite" cx="5" cy="5" r="2"/>`+shapes, ""), true},
+		{"keyframes only", wrapAnimDoc(kf, shapes, ""), false},
+		{"animation none", wrapAnimDoc(kf+` .wheel{animation:none}`, shapes, ""), false},
+		{"animation-name none", wrapAnimDoc(kf+` .wheel{animation-name:none !important}`, shapes, ""), false},
+		{"inline animation none", wrapAnimDoc(kf, `<circle style="animation:none" cx="5" cy="5" r="2"/>`+shapes, ""), false},
+		{"rule in css comment", wrapAnimDoc(kf+` /* .wheel{animation:spin 2s infinite} */`, shapes, ""), false},
+		{"style in html comment", `<!DOCTYPE html><html><head><!-- <style>` + kf + `.wheel{animation:spin 2s}</style> --></head><body><svg viewBox="0 0 9 9">` + shapes + `</svg></body></html>`, false},
+		{"unrelated animation name", wrapAnimDoc(kf+` .wheel{animation:wobble 2s infinite}`, shapes, ""), false},
+		{"text mentioning animation", wrapAnimDoc(kf, shapes+`<text x="1" y="9">animation: spin 2s</text>`, ""), false},
+		{"smil animateTransform", wrapAnimDoc("", `<g><animateTransform attributeName="transform" type="rotate" from="0 50 50" to="360 50 50" dur="1s" repeatCount="indefinite"/></g>`+shapes, ""), true},
+		{"smil set", wrapAnimDoc("", shapes+`<set attributeName="fill" to="red" begin="1s"/>`, ""), true},
+		{"smil in comment", wrapAnimDoc("", shapes+`<!-- <animate attributeName="r" values="1;5" dur="1s"/> -->`, ""), false},
+		{"raf named loop mutates", wrapAnimDoc("", shapes, `const w=document.getElementById('w');let a=0;function loop(t){a+=2;w.setAttribute('transform','rotate('+a+' 50 50)');requestAnimationFrame(loop);}requestAnimationFrame(loop);`), true},
+		{"raf via helper chain", wrapAnimDoc("", shapes, `const w=document.getElementById('w');function draw(a){w.style.transform='rotate('+a+'deg)';}function update(t){draw(t/10);}const tick=(t)=>{update(t);requestAnimationFrame(tick);};requestAnimationFrame(tick);`), true},
+		{"setInterval arrow mutates", wrapAnimDoc("", shapes, `let i=0;setInterval(() => { document.querySelector('.wheel').setAttribute('r', 20 + (i++ % 3)); }, 50);`), true},
+		{"setTimeout inline function", wrapAnimDoc("", shapes, `setTimeout(function step(){ document.getElementById('w').classList.toggle('on'); setTimeout(step, 100); }, 100);`), true},
+		{"raf without dom mutation", wrapAnimDoc("", shapes, `let n=0;function loop(){n++;console.log(n);requestAnimationFrame(loop);}requestAnimationFrame(loop);`), false},
+		{"timer commented out", wrapAnimDoc("", shapes, "document.getElementById('w').setAttribute('r','10');\n// requestAnimationFrame(loop);\n/* setInterval(()=>w.setAttribute('r',1),9) */"), false},
+		{"waapi", wrapAnimDoc("", shapes, `document.getElementById('w').animate([{transform:'rotate(0)'},{transform:'rotate(360deg)'}],{duration:1000,iterations:Infinity});`), true},
+		{"js style animation write", wrapAnimDoc(kf, shapes, `document.getElementById('w').style.animation = 'spin 2s linear infinite';`), true},
+	}
+	for _, tc := range cases {
+		if got := DetectAnimation(tc.doc); got != tc.want {
+			t.Errorf("%s: DetectAnimation=%v want %v\n%s", tc.name, got, tc.want, tc.doc)
+		}
+	}
+	if !DetectAnimation(samplePelicanHTML) {
+		t.Fatalf("sample pelican with referenced @keyframes must be animated")
+	}
+	if art := ExtractAndSanitize(wrapAnimDoc(kf+` .wheel{animation:none}`, shapes, "")); art.HasAnimation {
+		t.Fatalf("ExtractAndSanitize must use DetectAnimation (animation:none is not animated): %+v", art)
+	}
+}
+
+func TestLooksTruncatedStructural(t *testing.T) {
+	if LooksTruncated(samplePelicanHTML) || LooksTruncated(ExtractAndSanitize(samplePelicanHTML).HTML) {
+		t.Fatalf("complete sample must not look truncated")
+	}
+	cases := []struct {
+		name string
+		doc  string
+		want bool
+	}{
+		{"unbalanced g", `<html><body><svg viewBox="0 0 9 9"><g id="bike"><g id="head"><circle r="3"/></g></svg></body></html>`, true},
+		{"path without d, no script", `<svg viewBox="0 0 9 9"><g><path id="leg" stroke="#000"/><circle r="3"/></g></svg>`, true},
+		{"empty id group, no script", `<svg viewBox="0 0 9 9"><g id="wheels"></g><circle r="3"/></svg>`, true},
+		{"hooks with complete script", `<svg viewBox="0 0 9 9"><g id="wheels"></g><path id="leg"/></svg><script>document.getElementById('leg').setAttribute('d','M0 0L9 9')</script>`, false},
+		{"self-closing g balanced", `<svg viewBox="0 0 9 9"><g/><g><path d="M0 0L1 1"/></g></svg>`, false},
+		{"commented g ignored", `<svg viewBox="0 0 9 9"><!-- <g> --><g><path d="M0 0L1 1"/></g></svg>`, false},
+	}
+	for _, tc := range cases {
+		if got := LooksTruncated(tc.doc); got != tc.want {
+			t.Errorf("%s: LooksTruncated=%v want %v", tc.name, got, tc.want)
+		}
+	}
+	// Forensic shape: output cut inside <g id="head"> and auto-closed by the salvager.
+	cut := `<!DOCTYPE html><html><head><style>.w{animation:spin 1s infinite}@keyframes spin{to{transform:rotate(1turn)}}</style></head><body><svg viewBox="0 0 800 500">` +
+		`<rect width="800" height="500"/><g id="bike"><circle class="w" r="50"/><circle class="w" cx="300" r="50"/><path id="crank"/><path id="legL"/>` +
+		`<line x1="0" y1="0" x2="1" y2="1"/><line x1="1" y1="1" x2="2" y2="2"/><rect width="9" height="9"/></g><g id="pelican"><g id="head"><circle r="5"/><path d="M1 `
+	art := ExtractAndSanitize(cut)
+	if !art.HasSVG || !art.Repaired || !LooksTruncated(art.HTML) {
+		t.Fatalf("cut-inside-<g> output must be Repaired and LooksTruncated: %+v", art)
+	}
+}
+
+func TestVerifyKLineBindingVisibleSVGTextOnly(t *testing.T) {
+	plate := func(repl string) string {
+		return strings.Replace(samplePelicanHTML, `<text x="528" y="250" text-anchor="middle" fill="#0f172a">2247</text>`, repl, 1)
+	}
+	withStyle := func(doc, css string) string {
+		return strings.Replace(doc, "</style>", css+"</style>", 1)
+	}
+	cases := []struct {
+		name      string
+		doc       string
+		found     bool
+		placement string
+	}{
+		{"visible text", samplePelicanHTML, true, "integrated"},
+		{"entity encoded digits", plate(`<text x="5" y="5">&#50;247</text>`), true, "integrated"},
+		{"indented tspans", plate("<text x=\"5\" y=\"5\">\n  <tspan>22</tspan>\n  <tspan>47</tspan>\n</text>"), true, "integrated"},
+		{"display none attr", plate(`<text x="5" y="5" display="none">2247</text>`), true, "caption_only"},
+		{"opacity zero attr", plate(`<text x="5" y="5" opacity="0">2247</text>`), true, "caption_only"},
+		{"style opacity zero", plate(`<text x="5" y="5" style="opacity: 0.0">2247</text>`), true, "caption_only"},
+		{"hidden ancestor group", plate(`<g style="display:none"><text x="5" y="5">2247</text></g>`), true, "caption_only"},
+		{"css class hidden", withStyle(plate(`<text class="ghost" x="5" y="5">2247</text>`), `.ghost{opacity:0}`), true, "caption_only"},
+		{"transparent fill no stroke", plate(`<text x="5" y="5" fill="none">2247</text>`), true, "caption_only"},
+		{"font-size zero", plate(`<text x="5" y="5" font-size="0">2247</text>`), true, "caption_only"},
+		{"hidden tspan half", plate(`<text x="5" y="5"><tspan>22</tspan><tspan visibility="hidden">47</tspan></text>`), true, "caption_only"},
+		{"smil fade-in plate", plate(`<text x="5" y="5" opacity="0">2247<animate attributeName="opacity" from="0" to="1" dur="1s" fill="freeze"/></text>`), true, "integrated"},
+		{"css fade-in class", withStyle(plate(`<text class="fade" x="5" y="5">2247</text>`), `.fade{opacity:0;animation:spin 1s forwards}`), true, "integrated"},
+		{"title only", plate(`<title>2247</title>`), false, "missing"},
+		{"desc only", plate(`<desc>plate 2247</desc>`), false, "missing"},
+		{"comment only", plate(`<!-- <text x="5" y="5">2247</text> -->`), false, "missing"},
+		{"js textContent only", strings.Replace(plate(`<text id="plate" x="5" y="5"></text>`), "</body>", `<script>document.getElementById('plate').textContent = "2247";</script></body>`, 1), true, "caption_only"},
+		{"css number not caption", withStyle(plate(`<text x="5" y="5">BIKE</text>`), `.x{width:2247px}`), false, "missing"},
+	}
+	for _, tc := range cases {
+		got := VerifyKLineBinding(tc.doc, "2247", "2247", "")
+		if got.Found != tc.found || got.Placement != tc.placement {
+			t.Errorf("%s: got found=%v placement=%q status=%q, want found=%v placement=%q", tc.name, got.Found, got.Placement, got.Status, tc.found, tc.placement)
+		}
+	}
+
+	// Dynamic-code mode: JS-only injection is caption_only, never dynamic_integrated.
+	jsOnly := strings.Replace(plate(`<text id="plate" x="5" y="5"></text>`), "</body>", `<script>document.getElementById('plate').textContent='4829';</script></body>`, 1)
+	dyn := VerifyKLineBinding(jsOnly, "", "", "4829")
+	if !dyn.Found || dyn.Placement != "caption_only" || dyn.Status != "caption_only" {
+		t.Fatalf("JS-only dynamic code must be caption_only, got %+v", dyn)
+	}
+	dynOK := VerifyKLineBinding(plate(`<text x="5" y="5">NO.4829</text>`), "", "", "4829")
+	if dynOK.Status != "dynamic_integrated" {
+		t.Fatalf("visible dynamic code must be dynamic_integrated, got %+v", dynOK)
 	}
 }

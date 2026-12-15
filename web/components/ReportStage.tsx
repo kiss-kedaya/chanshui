@@ -3,9 +3,10 @@ import Icon from "@/components/Icon";
 import type { VerifyReportResponse } from "@/lib/api";
 import { translateError } from "@/lib/error-i18n";
 import { formatLocaleDate, useI18n } from "@/lib/i18n";
+import { supersededScores } from "@/lib/provenance";
 
 export interface ProvenanceBannerProps {
-  state: "loading" | "verified" | "tampered" | "error";
+  state: "loading" | "verified" | "superseded" | "tampered" | "error";
   data?: VerifyReportResponse | null;
   error?: string;
   verifySig?: string;
@@ -63,6 +64,77 @@ export function ProvenanceBanner({ state, data, error, verifySig }: ProvenanceBa
               <span className="provenance-pill is-pill">
                 <i>{tr("签发时间")}</i>
                 <b>{issued}</b>
+              </span>
+            ) : null}
+            {data.sig ? (
+              <span className="provenance-pill is-pill">
+                <i>{tr("防伪签章")}</i>
+                <code>{data.sig}</code>
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </section>
+    );
+  }
+  if (state === "superseded" && data) {
+    const dateOpts = { year: "numeric", month: "2-digit", day: "2-digit" } as const;
+    const issued = data.issued_at ? formatLocaleDate(data.issued_at, locale, dateOpts) : "";
+    const rescored = data.rescored_at ? formatLocaleDate(data.rescored_at, locale, dateOpts) : "";
+    const { oldScore, newScore } = supersededScores(data);
+    const detail =
+      oldScore !== null && newScore !== null
+        ? rescored
+          ? tr("证书为本站原始签发（原 {old} 分）；该报告已按 {date} 新检测规则重评为 {new} 分", {
+              old: oldScore,
+              new: newScore,
+              date: rescored,
+            })
+          : tr("证书为本站原始签发（原 {old} 分）；该报告已按新检测规则重评为 {new} 分", {
+              old: oldScore,
+              new: newScore,
+            })
+        : tr("证书为本站原始签发；该报告已按新检测规则重评，请以本页最新分数为准");
+    return (
+      <section
+        className="provenance-banner is-superseded"
+        role="status"
+        aria-live="polite"
+        data-provenance="superseded"
+      >
+        <span className="provenance-icon is-round" aria-hidden="true">
+          <Icon name="refresh" width="20" height="20" />
+        </span>
+        <div className="provenance-copy">
+          <strong>{tr("chanshui.dev 原始签发证书 · 报告已按新规则重评")}</strong>
+          <p>{detail}</p>
+          <div className="provenance-meta">
+            {data.cert_no ? (
+              <span className="provenance-pill is-pill">
+                <i>{tr("证书编号")}</i>
+                <code>{data.cert_no}</code>
+              </span>
+            ) : null}
+            {issued ? (
+              <span className="provenance-pill is-pill">
+                <i>{tr("签发时间")}</i>
+                <b>{issued}</b>
+              </span>
+            ) : null}
+            {oldScore !== null && newScore !== null ? (
+              <span className="provenance-pill is-pill" data-score-shift="1">
+                <i>{tr("分数变化")}</i>
+                <b>
+                  {oldScore} → {newScore}
+                </b>
+              </span>
+            ) : null}
+            {data.original_scoring_version && data.scoring_version ? (
+              <span className="provenance-pill is-pill">
+                <i>{tr("评分规则")}</i>
+                <code>
+                  {data.original_scoring_version} → {data.scoring_version}
+                </code>
               </span>
             ) : null}
             {data.sig ? (

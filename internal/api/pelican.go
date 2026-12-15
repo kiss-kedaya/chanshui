@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	pelicanCandidateLimitAll  = 200
-	pelicanCandidateLimitSame = 60
-	pelicanPeerLimit          = 8
-	pelicanBackfillStateKey   = "pelican_features_winnow_v2"
+	pelicanCandidateLimitAll   = 200
+	pelicanCandidateLimitSame  = 60
+	pelicanCloneCandidateLimit = 300
+	pelicanPeerLimit           = 8
+	pelicanBackfillStateKey    = "pelican_features_winnow_v2"
 )
 
 func (s *Server) backfillPelicanFeatures() {
@@ -67,13 +68,20 @@ type pelicanSummary struct {
 	ExternalStripped      bool                 `json:"external_stripped,omitempty"`
 	StopReason            string               `json:"stop_reason,omitempty"`
 	Truncated             bool                 `json:"truncated,omitempty"`
-	Note                  string               `json:"note,omitempty"`
-	Error                 string               `json:"error,omitempty"`
+	// Raw upstream usage, persisted so zero_token_output can be re-verified offline.
+	InputTokens    int    `json:"input_tokens,omitempty"`
+	OutputTokens   int    `json:"output_tokens,omitempty"`
+	UsagePresent   bool   `json:"usage_present,omitempty"`
+	OutputReported bool   `json:"output_reported,omitempty"`
+	Note           string `json:"note,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 func pelicanMaxTokens(model, protocol string) int {
 	switch integrity.ModelFamily(model) {
-	case "deepseek", "glm", "kimi", "minimax", "qwen", "gemini", "grok", "seed", "step", "mimo", "hunyuan":
+	// Claude thinking budgets exhausted 12288 tokens mid-drawing (12-15 forensics);
+	// upstreams that cap lower get the 400 -> 12288 fallback in runPelicanProbe.
+	case "claude", "deepseek", "glm", "kimi", "minimax", "qwen", "gemini", "grok", "seed", "step", "mimo", "hunyuan":
 		return 32768
 	}
 	if protocol == "chat" || protocol == "responses" {
@@ -92,6 +100,7 @@ type pelicanSlidePayload struct {
 	SameModel          bool                  `json:"same_model"`
 	HasSVG             bool                  `json:"has_svg"`
 	HasAnimation       bool                  `json:"has_animation"`
+	Truncated          bool                  `json:"truncated,omitempty"`
 	ElementCount       int                   `json:"element_count"`
 	HTMLBytes          int                   `json:"html_bytes"`
 	Ms                 int64                 `json:"ms,omitempty"`
@@ -220,11 +229,18 @@ func (s *Server) runPelicanProbe(
 	)
 	if art.HasSVG && s.store != nil {
 		scanCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		// Display pool (best_match / same-model count) excludes flagged and
+		// truncated artworks; the clone pool keeps them so replayed templates
+		// are still matched.
 		allCands, sameCands, listErr := s.store.ListPelicanCandidates(scanCtx, taskID, modelCanon, pelicanCandidateLimitAll, pelicanCandidateLimitSame)
+		cloneCands, cloneErr := s.store.ListPelicanCloneCandidates(scanCtx, taskID, pelicanCloneCandidateLimit)
 		cancel()
 		if listErr == nil {
 			sameModelCount = len(sameCands)
-			bestMatch, maxSkelSim, cloneShortID = rankPelicanCandidates(feats, modelCanon, art.ElementCount, allCands, sameCands)
+			bestMatch, _, _ = rankPelicanCandidates(feats, modelCanon, art.ElementCount, allCands, sameCands)
+		}
+		if cloneErr == nil {
+			_, maxSkelSim, cloneShortID = rankPelicanCandidates(feats, modelCanon, art.ElementCount, cloneCands, nil)
 		}
 	}
 
@@ -232,6 +248,7 @@ func (s *Server) runPelicanProbe(
 	confirmedReplay := pelican.IsConfirmedStaticReplay(jevFlags, m.Ms)
 
 	truncatedByTokens := strings.EqualFold(m.StopReason, "max_tokens") || strings.EqualFold(m.StopReason, "length")
+	truncated := art.Truncated || truncatedByTokens || art.Repaired || (art.HasSVG && pelican.LooksTruncated(art.HTML))
 	status := "ok"
 	note := "单文件内联 SVG 鹈鹕骑车二维循环动画生成成功，已在隔离沙箱中完成 K 线融合核验与全站相似度匹配。"
 	if !art.HasSVG {
@@ -244,8 +261,14 @@ func (s *Server) runPelicanProbe(
 		default:
 			note = "模型未返回有效的内联 SVG 鹈鹕动画代码。"
 		}
-	} else if truncatedByTokens {
-		note += fmt.Sprintf("（注意：上游返回 stop_reason=%s，输出触及 max_tokens=%d 上限，代码或动画可能存在截断。）", m.StopReason, maxTokens)
+	} else if truncated {
+		if truncatedByTokens {
+			note = fmt.Sprintf("鹈鹕画图输出触及 max_tokens=%d 上限被截断（stop_reason=%s），已自动补全结尾标签，画面可能缺件；按截断样本处理，不进入画廊对比。", maxTokens, m.StopReason)
+		} else {
+			note = "鹈鹕画图输出不完整（缺少结尾闭合标签或存在未闭合分组），已自动补全，画面可能缺件；按截断样本处理，不进入画廊对比。"
+		}
+	} else if !art.HasAnimation {
+		note = "单文件内联 SVG 鹈鹕画图已生成，但未检出有效动画（静态画面），已在隔离沙箱中完成 K 线融合核验与全站相似度匹配。"
 	}
 
 	if art.HasSVG && s.store != nil && taskID != "" {
@@ -269,6 +292,10 @@ func (s *Server) runPelicanProbe(
 			PaletteJSON:   string(palJSON),
 			FeaturesJSON:  string(featJSON),
 			HTML:          art.HTML,
+			// Pelican static replay is itself a confirmed cheat signal; the
+			// report-level verdict later refines it via UpdatePelicanVerdict.
+			Flagged:   confirmedReplay,
+			Truncated: truncated,
 		})
 		cancel()
 	}
@@ -290,7 +317,11 @@ func (s *Server) runPelicanProbe(
 		SameModelCount:        sameModelCount,
 		ExternalStripped:      art.ExternalStripped,
 		StopReason:            m.StopReason,
-		Truncated:             art.Truncated || truncatedByTokens,
+		Truncated:             truncated,
+		InputTokens:           m.InputTokens,
+		OutputTokens:          m.OutputTokens,
+		UsagePresent:          m.UsagePresent,
+		OutputReported:        m.OutputReported,
 		Note:                  note,
 	}, nil
 }
@@ -476,6 +507,7 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 			SameModel:          mine.ModelCanon != "" && sc.art.ModelCanon == mine.ModelCanon,
 			HasSVG:             sc.art.HasSVG,
 			HasAnimation:       sc.art.HasAnimation,
+			Truncated:          sc.art.Truncated,
 			ElementCount:       sc.art.ElementCount,
 			HTMLBytes:          sc.art.HTMLBytes,
 			Palette:            sc.palette,
@@ -493,6 +525,7 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 		SameModel:     true,
 		HasSVG:        mine.HasSVG,
 		HasAnimation:  mine.HasAnimation,
+		Truncated:     mine.Truncated,
 		ElementCount:  mine.ElementCount,
 		HTMLBytes:     mine.HTMLBytes,
 		Palette:       minePalette,
@@ -505,6 +538,7 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 		kb := mineSummary.KLineBinding
 		mineSlide.KLineBinding = &kb
 		mineSlide.JEVFlags = mineSummary.JEVFlags
+		mineSlide.Truncated = mineSlide.Truncated || mineSummary.Truncated
 	}
 
 	resp := pelicanGalleryResponse{

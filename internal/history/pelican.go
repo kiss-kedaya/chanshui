@@ -29,6 +29,56 @@ type PelicanArtwork struct {
 	PaletteJSON   string
 	FeaturesJSON  string
 	HTML          string
+	// Flagged marks artworks whose parent report carries a confirmed cheat
+	// signal; Truncated marks max_tokens-cut / auto-closed outputs. Both are
+	// excluded from display galleries but kept in the clone-detection pool.
+	Flagged   bool
+	Truncated bool
+}
+
+const pelicanMetaColumns = `report_id, model, model_canon, family, created_at, expires_at,
+		source, verdict_score, has_svg, has_animation, kline_status,
+		kline_expected, element_count, html_bytes, palette_json, features_json, flagged, truncated`
+
+type pelicanRowScanner interface {
+	Scan(dest ...any) error
+}
+
+// scanPelicanMeta scans pelicanMetaColumns (optionally followed by extra
+// destinations such as html) into a PelicanArtwork.
+func scanPelicanMeta(row pelicanRowScanner, extra ...any) (PelicanArtwork, error) {
+	var (
+		art       PelicanArtwork
+		score     sql.NullInt64
+		hasSVG    int
+		hasAni    int
+		flagged   int
+		truncated int
+	)
+	dest := []any{
+		&art.ReportID, &art.Model, &art.ModelCanon, &art.Family, &art.CreatedAt, &art.ExpiresAt,
+		&art.Source, &score, &hasSVG, &hasAni, &art.KLineStatus,
+		&art.KLineExpected, &art.ElementCount, &art.HTMLBytes, &art.PaletteJSON, &art.FeaturesJSON, &flagged, &truncated,
+	}
+	if err := row.Scan(append(dest, extra...)...); err != nil {
+		return PelicanArtwork{}, err
+	}
+	if score.Valid {
+		v := int(score.Int64)
+		art.VerdictScore = &v
+	}
+	art.HasSVG = hasSVG != 0
+	art.HasAnimation = hasAni != 0
+	art.Flagged = flagged != 0
+	art.Truncated = truncated != 0
+	return art, nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // SavePelicanArtwork upserts a report's sanitized pelican HTML and feature vector.
@@ -60,8 +110,9 @@ func (s *Store) SavePelicanArtwork(ctx context.Context, art PelicanArtwork) erro
 		INSERT INTO pelican_artworks(
 			report_id, model, model_canon, family, created_at, expires_at,
 			source, verdict_score, has_svg, has_animation, kline_status,
-			kline_expected, element_count, html_bytes, palette_json, features_json, html
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			kline_expected, element_count, html_bytes, palette_json, features_json, html,
+			flagged, truncated
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(report_id) DO UPDATE SET
 			model=excluded.model,
 			model_canon=excluded.model_canon,
@@ -76,10 +127,13 @@ func (s *Store) SavePelicanArtwork(ctx context.Context, art PelicanArtwork) erro
 			html_bytes=excluded.html_bytes,
 			palette_json=excluded.palette_json,
 			features_json=excluded.features_json,
-			html=excluded.html`,
+			html=excluded.html,
+			flagged=MAX(pelican_artworks.flagged, excluded.flagged),
+			truncated=excluded.truncated`,
 		art.ReportID, art.Model, art.ModelCanon, art.Family, art.CreatedAt, art.ExpiresAt,
 		art.Source, nullableInt(art.VerdictScore), hasSVG, hasAnim, art.KLineStatus,
 		art.KLineExpected, art.ElementCount, art.HTMLBytes, art.PaletteJSON, art.FeaturesJSON, art.HTML,
+		boolInt(art.Flagged), boolInt(art.Truncated),
 	)
 	if err != nil {
 		return fmt.Errorf("history: save pelican: %w", err)
@@ -96,6 +150,17 @@ func (s *Store) UpdatePelicanScore(ctx context.Context, reportID string, score i
 	return err
 }
 
+// UpdatePelicanVerdict stamps the finalized report total score and the
+// report-level confirmed-cheat flag onto a saved pelican artwork. flagged is
+// written as-is (rescore may clear it when signals are rehabilitated).
+func (s *Store) UpdatePelicanVerdict(ctx context.Context, reportID string, score int, flagged bool) error {
+	if s == nil || s.db == nil || reportID == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE pelican_artworks SET verdict_score=?, flagged=? WHERE report_id=?`, score, boolInt(flagged), reportID)
+	return err
+}
+
 // GetPelicanArtwork loads the full saved artwork (including sanitized HTML) for reportID.
 func (s *Store) GetPelicanArtwork(ctx context.Context, reportID string) (*PelicanArtwork, error) {
 	if s == nil || s.db == nil {
@@ -105,37 +170,40 @@ func (s *Store) GetPelicanArtwork(ctx context.Context, reportID string) (*Pelica
 		return nil, fmt.Errorf("history: invalid report ID")
 	}
 	row := s.db.QueryRowContext(ctx, `
-		SELECT report_id, model, model_canon, family, created_at, expires_at,
-		       source, verdict_score, has_svg, has_animation, kline_status,
-		       kline_expected, element_count, html_bytes, palette_json, features_json, html
+		SELECT `+pelicanMetaColumns+`, html
 		FROM pelican_artworks
 		WHERE report_id = ? AND expires_at > ?`,
 		reportID, time.Now().Unix(),
 	)
-	var (
-		art    PelicanArtwork
-		score  sql.NullInt64
-		hasSVG int
-		hasAni int
-	)
-	if err := row.Scan(
-		&art.ReportID, &art.Model, &art.ModelCanon, &art.Family, &art.CreatedAt, &art.ExpiresAt,
-		&art.Source, &score, &hasSVG, &hasAni, &art.KLineStatus,
-		&art.KLineExpected, &art.ElementCount, &art.HTMLBytes, &art.PaletteJSON, &art.FeaturesJSON, &art.HTML,
-	); err != nil {
+	var html string
+	art, err := scanPelicanMeta(row, &html)
+	if err != nil {
 		return nil, err
 	}
-	if score.Valid {
-		v := int(score.Int64)
-		art.VerdictScore = &v
-	}
-	art.HasSVG = hasSVG != 0
-	art.HasAnimation = hasAni != 0
+	art.HTML = html
 	return &art, nil
 }
 
+func (s *Store) queryPelicanMeta(ctx context.Context, sqlText string, args ...any) ([]PelicanArtwork, error) {
+	rows, err := s.db.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PelicanArtwork
+	for rows.Next() {
+		art, err := scanPelicanMeta(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, art)
+	}
+	return out, rows.Err()
+}
+
 // ListPelicanCandidates returns lightweight feature metadata (without HTML blobs)
-// for public web pelican artworks so similarity matching stays fast and low-RAM.
+// for public web pelican artworks eligible for display (peers, best_match and
+// same-model carousel): valid SVG, not flagged, not truncated.
 func (s *Store) ListPelicanCandidates(ctx context.Context, excludeReportID, modelCanon string, limitAll, limitSameModel int) ([]PelicanArtwork, []PelicanArtwork, error) {
 	if s == nil || s.db == nil {
 		return nil, nil, nil
@@ -148,44 +216,10 @@ func (s *Store) ListPelicanCandidates(ctx context.Context, excludeReportID, mode
 	}
 	now := time.Now().Unix()
 
-	queryMeta := func(sqlText string, args ...any) ([]PelicanArtwork, error) {
-		rows, err := s.db.QueryContext(ctx, sqlText, args...)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		var out []PelicanArtwork
-		for rows.Next() {
-			var (
-				art    PelicanArtwork
-				score  sql.NullInt64
-				hasSVG int
-				hasAni int
-			)
-			if err := rows.Scan(
-				&art.ReportID, &art.Model, &art.ModelCanon, &art.Family, &art.CreatedAt, &art.ExpiresAt,
-				&art.Source, &score, &hasSVG, &hasAni, &art.KLineStatus,
-				&art.KLineExpected, &art.ElementCount, &art.HTMLBytes, &art.PaletteJSON, &art.FeaturesJSON,
-			); err != nil {
-				return nil, err
-			}
-			if score.Valid {
-				v := int(score.Int64)
-				art.VerdictScore = &v
-			}
-			art.HasSVG = hasSVG != 0
-			art.HasAnimation = hasAni != 0
-			out = append(out, art)
-		}
-		return out, rows.Err()
-	}
-
-	all, err := queryMeta(`
-		SELECT report_id, model, model_canon, family, created_at, expires_at,
-		       source, verdict_score, has_svg, has_animation, kline_status,
-		       kline_expected, element_count, html_bytes, palette_json, features_json
+	all, err := s.queryPelicanMeta(ctx, `
+		SELECT `+pelicanMetaColumns+`
 		FROM pelican_artworks
-		WHERE source != 'api' AND has_svg = 1 AND expires_at > ? AND report_id != ?
+		WHERE source != 'api' AND has_svg = 1 AND flagged = 0 AND truncated = 0 AND expires_at > ? AND report_id != ?
 		ORDER BY created_at DESC
 		LIMIT ?`,
 		now, excludeReportID, limitAll,
@@ -196,12 +230,10 @@ func (s *Store) ListPelicanCandidates(ctx context.Context, excludeReportID, mode
 
 	var same []PelicanArtwork
 	if strings.TrimSpace(modelCanon) != "" {
-		same, err = queryMeta(`
-			SELECT report_id, model, model_canon, family, created_at, expires_at,
-			       source, verdict_score, has_svg, has_animation, kline_status,
-			       kline_expected, element_count, html_bytes, palette_json, features_json
+		same, err = s.queryPelicanMeta(ctx, `
+			SELECT `+pelicanMetaColumns+`
 			FROM pelican_artworks
-			WHERE source != 'api' AND has_svg = 1 AND expires_at > ? AND report_id != ? AND model_canon = ?
+			WHERE source != 'api' AND has_svg = 1 AND flagged = 0 AND truncated = 0 AND expires_at > ? AND report_id != ? AND model_canon = ?
 			ORDER BY created_at DESC
 			LIMIT ?`,
 			now, excludeReportID, modelCanon, limitSameModel,
@@ -211,6 +243,31 @@ func (s *Store) ListPelicanCandidates(ctx context.Context, excludeReportID, mode
 		}
 	}
 	return all, same, nil
+}
+
+// ListPelicanCloneCandidates returns feature metadata for template-clone
+// detection only. Unlike ListPelicanCandidates it INCLUDES flagged and
+// truncated artworks (replayed templates are exactly what clone detection must
+// match against); it never feeds display galleries.
+func (s *Store) ListPelicanCloneCandidates(ctx context.Context, excludeReportID string, limit int) ([]PelicanArtwork, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 300
+	}
+	out, err := s.queryPelicanMeta(ctx, `
+		SELECT `+pelicanMetaColumns+`
+		FROM pelican_artworks
+		WHERE source != 'api' AND has_svg = 1 AND expires_at > ? AND report_id != ?
+		ORDER BY created_at DESC
+		LIMIT ?`,
+		time.Now().Unix(), excludeReportID, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("history: list pelican clone pool: %w", err)
+	}
+	return out, nil
 }
 
 // GetPelicanHTMLBatch fetches sanitized HTML blobs only for the selected gallery report IDs.

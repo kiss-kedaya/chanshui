@@ -5,11 +5,12 @@ import AnimatedNumber from "@/components/AnimatedNumber";
 import ElapsedTime, { DetectionTiming } from "@/components/ElapsedTime";
 import Hint from "@/components/Hint";
 import Icon from "@/components/Icon";
+import RescoreNotice from "@/components/RescoreNotice";
 import ResultSkeleton from "@/components/ResultSkeleton";
 import { CertMeta, DetectVerdict, Probe } from "@/lib/api";
 import { buildBattleReportMarkdown, downloadCertificatePNG } from "@/lib/certificate-export";
 import { translateError } from "@/lib/error-i18n";
-import { channelChips, channelChipTip, deepseekChannelChips, detectVisionHiddenCheat, detectVisionOCRInjection, FingerprintState, gptChannelChips, kimiChannelChips, reportVerdict } from "@/lib/report-view";
+import { channelChips, channelChipTip, deepseekChannelChips, detectVisionHiddenCheat, detectVisionOCRInjection, FingerprintState, gptChannelChips, hasDecisiveAntiCheat, isUnscoredAntiCheatSignal, kimiChannelChips, reportVerdict } from "@/lib/report-view";
 import { formatLocaleNumber, useI18n } from "@/lib/i18n";
 import { formatTokenTotal } from "@/lib/token-usage";
 
@@ -260,17 +261,27 @@ export default function ScoreHero({
   const kimiChips = verdict.kimi_kvv ? kimiChannelChips(verdict) : [];
   const gptChips = verdict.gpt_official ? gptChannelChips(verdict) : [];
   const cheated = Boolean(
-    verdict.anticheat?.detected ||
+    hasDecisiveAntiCheat(verdict.anticheat) ||
       verdict.thinking?.sig_forged ||
       verdict.thinking?.replay_confessed ||
       detectVisionOCRInjection(verdict.vision) ||
       detectVisionHiddenCheat(verdict.vision),
   );
+  const acSignals = verdict.anticheat?.signals ?? [];
+  const pelicanEvidenceOnly =
+    acSignals.length > 0 &&
+    acSignals.every((sig) => isUnscoredAntiCheatSignal(sig)) &&
+    !verdict.thinking?.sig_forged &&
+    !verdict.thinking?.replay_confessed &&
+    !detectVisionOCRInjection(verdict.vision) &&
+    !detectVisionHiddenCheat(verdict.vision);
   const headlineText = cheated
     ? tr("检测到针对性作假")
     : tr(HEADLINE[result.level], { n: Math.max(1, real) });
   const ledeText = cheated
-    ? tr("探针原始证据命中回放、伪造签名或查表特征，对应作假板块已按 0 分计入。")
+    ? pelicanEvidenceOnly
+      ? tr("作假证据仅来自鹈鹕画图，该板块不计入渠道总分，请结合其他板块复核。")
+      : tr("探针原始证据命中回放、伪造签名或查表特征，对应作假板块已按 0 分计入。")
     : result.level === "ok" && scopedAbilityOnly
       ? tr("本次仅检测识图与推理，未发现异常。这不是型号证明。")
       : tr(LEDE[result.level]);
@@ -418,6 +429,7 @@ export default function ScoreHero({
         <div className="sh-summary">
           <p className="sh-headline">{headlineText}</p>
           <p className="sh-lede">{ledeText}</p>
+          <RescoreNotice rescore={verdict.rescore} />
           {shown.length > 0 && (
             <ul className="sh-findings">
               {shown.map((item, index) => {

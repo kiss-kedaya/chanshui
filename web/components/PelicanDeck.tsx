@@ -54,6 +54,11 @@ function bindingBadge(
 
 const CODE_SIM_DISPLAY_THRESHOLD = 90;
 
+export function pelicanTruncatedText(stopReason: string | undefined, tr: Translator): string {
+  const reason = (stopReason || "").trim().slice(0, 40);
+  return reason ? tr("输出被截断（{reason}）", { reason }) : tr("输出被截断");
+}
+
 function hasHighCodeSim(value?: number | null): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > CODE_SIM_DISPLAY_THRESHOLD;
 }
@@ -310,6 +315,7 @@ export default function PelicanDeck({
     ? { text: tr("已拦截"), tone: "bad" as const }
     : bindingBadge(pelican?.kline_binding, tr);
   const jevFlags = pelican?.jev_flags ?? [];
+  const truncatedText = pelican?.truncated ? pelicanTruncatedText(pelican.stop_reason, tr) : "";
   const sameModelCount = gallery?.same_model_total ?? pelican?.same_model_count ?? 0;
   const klineDisplay = (() => {
     const kb = pelican?.kline_binding;
@@ -332,9 +338,16 @@ export default function PelicanDeck({
             )}
           />
         </div>
-        {pelican && !pelican.error && (pelican.has_svg || isBlocked) && (
+        {pelican && !pelican.error && (pelican.has_svg || isBlocked || truncatedText) && (
           <div className="pelican-head-badges">
-            <span className={"pelican-pill is-" + badge.tone}>{badge.text}</span>
+            {(pelican.has_svg || isBlocked) && (
+              <span className={"pelican-pill is-" + badge.tone}>{badge.text}</span>
+            )}
+            {truncatedText && (
+              <span className="pelican-pill is-warn is-truncated" data-truncated="1" title={truncatedText}>
+                {truncatedText}
+              </span>
+            )}
             {liveBestMatch && (
               <span className="pelican-pill is-accent">
                 {tr("最高相似 {sim}", { sim: fmtSim(liveBestMatch.similarity) })}
@@ -407,6 +420,11 @@ export default function PelicanDeck({
                   <strong className="pelican-slide-model" title={toolbarSlide.slide.model}>
                     {toolbarSlide.slide.model || model}
                   </strong>
+                  {toolbarSlide.role !== "mine" && toolbarSlide.slide.truncated && (
+                    <span className="pelican-pill is-warn is-truncated" data-truncated="1">
+                      {pelicanTruncatedText(toolbarSlide.slide.stop_reason, tr)}
+                    </span>
+                  )}
                   {hasHighCodeSim(toolbarSlide.slide.similarity) && (
                     <span className="pelican-sim-chip">
                       {tr("相似度 {sim}", { sim: fmtSim(toolbarSlide.slide.similarity) })}

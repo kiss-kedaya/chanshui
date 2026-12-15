@@ -1598,6 +1598,143 @@ html[data-mode="dark"] .results-loading .skeleton-line::after {
   font-weight: 600;
   color: var(--ink);
 }
+/* Superseded: original signature is genuine, report later rescored. Neutral
+   accent tint (never the tampered red); ink text keeps AA contrast in both modes. */
+.provenance-banner.is-superseded {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: color-mix(in srgb, var(--accent-light) 55%, var(--card));
+}
+.provenance-banner.is-superseded .provenance-icon {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--ink);
+}
+.provenance-banner.is-superseded .provenance-copy strong {
+  color: var(--ink);
+}
+.provenance-banner.is-superseded .provenance-copy p {
+  color: var(--ink-soft);
+}
+.provenance-banner.is-superseded .provenance-pill {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.provenance-banner.is-superseded .provenance-pill code,
+.provenance-banner.is-superseded .provenance-pill b {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+/* ---- ScoreHero: rescore notice (verdict.rescore) ---- */
+.sh-rescore {
+  margin-top: 10px;
+  max-width: 100%;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  border-radius: var(--r-ctrl);
+  background: color-mix(in srgb, var(--accent-light) 45%, var(--card));
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.sh-rescore-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 7px 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  border-radius: inherit;
+}
+.sh-rescore-summary::-webkit-details-marker {
+  display: none;
+}
+.sh-rescore-summary:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--focus-ring));
+  outline-offset: 2px;
+}
+.sh-rescore-icon {
+  flex: none;
+  color: var(--ink-soft);
+}
+.sh-rescore-label {
+  min-width: 0;
+  font-weight: 650;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.sh-rescore-date {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.sh-rescore-chevron {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  transform: rotate(90deg);
+  transition: transform var(--t-fast, 160ms) ease;
+}
+.sh-rescore[open] .sh-rescore-chevron {
+  transform: rotate(-90deg);
+}
+.sh-rescore-body {
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+.sh-rescore-note,
+.sh-rescore-version {
+  margin: 0;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+.sh-rescore-version {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+}
+.sh-rescore-version span {
+  color: var(--muted);
+}
+.sh-rescore-version code,
+.sh-rescore-list code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.sh-rescore-group {
+  display: grid;
+  gap: 4px;
+}
+.sh-rescore-group-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+.sh-rescore-group[data-tone="added"] .sh-rescore-group-title {
+  color: var(--warn);
+}
+.sh-rescore-group[data-tone="removed"] .sh-rescore-group-title {
+  color: var(--ok);
+}
+.sh-rescore-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sh-rescore-chevron {
+    transition: none;
+  }
+}
 
 /* ---- ScoreHero: Buying Decision Strip & Quick Actions ---- */
 .sh-decision {
@@ -2455,6 +2592,11 @@ html[data-mode="dark"] .pk-modal-backdrop {
   background: var(--bad-bg);
   border-color: var(--bad-border, color-mix(in srgb, var(--bad) 42%, var(--line)));
 }
+.pelican-pill.is-truncated {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .pelican-pill.is-accent {
   color: color-mix(in srgb, var(--accent) 82%, var(--ink));
   background: var(--accent-light);
@@ -3034,6 +3176,20 @@ html[data-mode="dark"] .pk-modal-backdrop {
   background: var(--bad-bg);
   color: var(--bad);
   font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* Evidence-only anticheat signal (e.g. pelican): neutral, never deducts score. */
+.ac-unscored {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--r-chip);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-soft);
   font-size: 10.5px;
   font-weight: 600;
   white-space: nowrap;

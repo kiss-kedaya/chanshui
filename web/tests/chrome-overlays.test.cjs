@@ -299,7 +299,12 @@ test("M1 CSS tokens, 16-theme selectors, squircle exclusions, layout imports, pu
   assert.match(css, /--sidebar-warn-ink:/);
   assert.match(css, /--sidebar-bad-ink:/);
   assert.match(css, /accent-color:\s*var\(--accent\)/);
-  assert.match(css, /::selection\s*\{[^}]*background:\s*var\(--accent-soft\)/);
+  assert.match(css, /::selection\s*\{[^}]*background:\s*var\(--selection-bg\);[^}]*color:\s*var\(--selection-ink\);/);
+  assert.match(css, /\.sidebar ::selection[\s\S]*?background:\s*var\(--sidebar-selection-bg\);[\s\S]*?color:\s*var\(--sidebar-selection-ink\);/);
+  assert.match(css, /\.audit-hero ::selection[\s\S]*?background:\s*var\(--hero-selection-bg\);[\s\S]*?color:\s*var\(--hero-selection-ink\);/);
+  assert.match(css, /\.hist-item\.is-active::before\s*\{[^}]*width:\s*3px;[^}]*border-radius:\s*999px;/);
+  assert.doesNotMatch(css, /box-shadow:\s*inset 2px 0 0 var\(--sidebar-accent-ink\)/);
+  assert.doesNotMatch(css, /box-shadow:\s*inset 2px 0 0 var\(--accent\)/);
   assert.doesNotMatch(css, /\.field input:focus,\s*\.field textarea:focus,\s*\.report-lookup > input:focus\s*\{[^}]*translateY\(-1px\)/);
   assert.doesNotMatch(css, /\.admin-progress-bar > i\s*\{[^}]*transition:\s*width/);
   assert.doesNotMatch(css, /#17191c|#eceae6|#ffb2a8|#a9d9bc/);

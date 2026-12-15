@@ -317,7 +317,7 @@ export function presentedTotal<
   if (anticheat?.detected) {
     for (const p of anticheat.penalized_parts ?? []) penalizedSet.add(p);
     for (const sig of anticheat.signals ?? []) {
-      if (sig.section) penalizedSet.add(sig.section);
+      if (sig.section && !isUnscoredAntiCheatSignal(sig)) penalizedSet.add(sig.section);
     }
   }
   const visionOCRHit = detectVisionOCRInjection(opts?.vision);
@@ -511,6 +511,11 @@ const ANTICHEAT_CODE_TABLE: Record<string, Omit<AntiCheatCodeMeta, "code">> = {
     label: "鹈鹕画图静态模板本地回放",
     tip: "鹈鹕 SVG 动画命中零耗时/预置静态模板或克隆骨架回放。",
   },
+  pelican_template_clone: {
+    tier: "A",
+    label: "鹈鹕画图复用历史 SVG 模板",
+    tip: "鹈鹕 SVG 骨架与历史作品高度雷同，疑似复用静态模板；仅作证据展示，不计入总分。",
+  },
   vision_ocr_injection: {
     tier: "B",
     label: "识图题外挂测量注入",
@@ -538,6 +543,25 @@ export function antiCheatCodeMeta(code: string | undefined): AntiCheatCodeMeta |
   const entry = ANTICHEAT_CODE_TABLE[code];
   if (!entry) return null;
   return { code, ...entry };
+}
+
+// Sections that are shown as evidence but never part of the channel total.
+const UNSCORED_ANTICHEAT_SECTIONS = new Set(["pelican"]);
+// Weak, evidence-only codes that must not flip the report headline to
+// "targeted cheating" on their own (template similarity is not proof).
+const NON_DECISIVE_ANTICHEAT_CODES = new Set(["pelican_template_clone"]);
+
+export function isUnscoredAntiCheatSignal(sig: { section?: string } | null | undefined): boolean {
+  return Boolean(sig?.section && UNSCORED_ANTICHEAT_SECTIONS.has(sig.section));
+}
+
+export function isDecisiveAntiCheatSignal(sig: { code?: string } | null | undefined): boolean {
+  return Boolean(sig && !(sig.code && NON_DECISIVE_ANTICHEAT_CODES.has(sig.code)));
+}
+
+/** anticheat detected with at least one signal strong enough to brand the report as cheating */
+export function hasDecisiveAntiCheat(ac: DetectVerdict["anticheat"]): boolean {
+  return Boolean(ac?.detected && (ac.signals ?? []).some((sig) => isDecisiveAntiCheatSignal(sig)));
 }
 export interface ReportVerdict {
   level: VerdictLevel;
@@ -765,12 +789,12 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
   ) => findings.push(targetCard ? { tone, text, vars, targetCard } : { tone, text, vars });
 
   const ac = v.anticheat;
-  const cheated = Boolean(ac?.detected && (ac.signals?.length ?? 0) > 0);
-  if (cheated) {
+  const cheated = hasDecisiveAntiCheat(ac);
+  if (ac?.detected && (ac.signals?.length ?? 0) > 0) {
     for (const sig of ac?.signals ?? []) {
       const meta = antiCheatCodeMeta(sig.code);
       add(
-        "bad",
+        isDecisiveAntiCheatSignal(sig) ? "bad" : "warn",
         "{title}：{detail}",
         { title: sig.title || meta?.label || sig.code, detail: sig.detail || "" },
         "anticheat",

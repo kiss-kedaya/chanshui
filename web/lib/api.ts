@@ -212,6 +212,8 @@ export interface PelicanVerdict {
   best_match?: PelicanMatchBrief | null;
   same_model_count: number;
   external_stripped?: boolean;
+  stop_reason?: string;
+  truncated?: boolean;
   note?: string;
   error?: string;
 }
@@ -233,6 +235,8 @@ export interface PelicanSlide {
   kline_expected?: string;
   kline_binding?: PelicanKLineBinding | null;
   jev_flags?: PelicanJEVFlag[];
+  stop_reason?: string;
+  truncated?: boolean;
   html: string;
 }
 export interface PelicanGalleryResponse {
@@ -456,6 +460,23 @@ export interface VerifyReportResponse {
   verify_url?: string;
   status?: string;
   error?: string;
+  /** true when sig matches the original issuance but the report was rescored afterwards; score is the new value. */
+  superseded?: boolean;
+  original_score?: number;
+  original_scoring_version?: string;
+  rescored_at?: string;
+}
+export interface RescoreInfo {
+  version: string;
+  at: string;
+  mode: "anticheat" | "full" | string;
+  from_score: number;
+  from_scoring_version: string;
+  to_score: number;
+  /** anticheat signal codes newly hit by the rescore */
+  added?: string[] | null;
+  /** anticheat signal codes cleared by the rescore */
+  removed?: string[] | null;
 }
 export interface DetectVerdict {
   timing?: { started_at: string; finished_at?: string; total_ms: number; last_run_ms: number; runs: number };
@@ -476,6 +497,7 @@ export interface DetectVerdict {
   conversation?: ConversationVerdict | null;
   integrity?: IntegrityVerdict | null;
   anticheat?: AntiCheatVerdict | null;
+  rescore?: RescoreInfo | null;
   total?: TotalVerdict | null;
   capability?: CapabilitySummary | null;
   cache?: {

@@ -690,6 +690,26 @@ export function translateError(text: string, tr: Translator): string {
     });
   }
 
+  // Offline rescore (legacy single-trap reports, generated before the confirm trap shipped).
+  const legacyTrapTampered = trimmed.match(/^(.+?)（锚点([^，]+)，前(\d+)\/后(\d+)\/要求(\d+)）锚点置首、置尾或严重错位；该报告生成于确认陷阱上线前，按现行规则会补发确认陷阱，历史重评据此认定为正则劫持。$/);
+  if (legacyTrapTampered) {
+    return tr("{id}（锚点 {anchor}，前 {pre} / 后 {post} / 要求 {want}）锚点置首、置尾或严重错位；该报告生成于确认陷阱上线前，按现行规则会补发确认陷阱，历史重评据此认定为正则劫持。", {
+      id: legacyTrapTampered[1],
+      anchor: legacyTrapTampered[2],
+      pre: legacyTrapTampered[3],
+      post: legacyTrapTampered[4],
+      want: legacyTrapTampered[5],
+    });
+  }
+  const legacyTrapSplice = trimmed.match(/^(.+?)（锚点([^，]+)，gap=([-\d.]+)）在锚点边界前后检测到独立数字流拼接；该报告生成于确认陷阱上线前，按现行规则会补发确认陷阱，历史重评据此认定为混合劫持。$/);
+  if (legacyTrapSplice) {
+    return tr("{id}（锚点 {anchor}，gap={gap}）在锚点边界前后检测到独立数字流拼接；该报告生成于确认陷阱上线前，按现行规则会补发确认陷阱，历史重评据此认定为混合劫持。", {
+      id: legacyTrapSplice[1],
+      anchor: legacyTrapSplice[2],
+      gap: legacyTrapSplice[3],
+    });
+  }
+
   const fpTrapSplice = trimmed.match(/^动态锚点边界前后检测到独立数字流拼接碰撞（(.+)），确认为先放行锚点前缀再拼入伪造数字流的混合劫持。$/);
   if (fpTrapSplice) {
     const items = fpTrapSplice[1]

@@ -14,6 +14,7 @@ import {
   effectiveClaudeDeepChecks,
   effectiveInjection,
   formatSigAgeParts,
+  isUnscoredAntiCheatSignal,
   modelFamily,
   presentedTotal,
   probabilityVisible,
@@ -48,6 +49,14 @@ function trAntiCheatSummary(summary: string, tr: Translator): string {
   }
   const m2 = summary.match(/^目标域名命中已确认针对本站作假规则（(.+)），未发起上游请求，直接按 0 分处置。$/);
   if (m2) return tr("目标域名命中已确认针对本站作假规则（{host}），未发起上游请求，直接按 0 分处置。", { host: m2[1] });
+  const m3 = summary.match(/^检测到 (\d+) 项鹈鹕画图作假证据（(.+)），鹈鹕画图不计入渠道总分，仅作证据展示。$/);
+  if (m3) {
+    const titles = m3[2]
+      .split("、")
+      .map((item) => tr(item.trim()))
+      .join(", ");
+    return tr("检测到 {n} 项鹈鹕画图作假证据（{titles}），鹈鹕画图不计入渠道总分，仅作证据展示。", { n: m3[1], titles });
+  }
   return tr(summary);
 }
 
@@ -761,6 +770,11 @@ export default function ResultCards({
                         title={tr(meta.tip)}
                       >
                         {meta.tier === "B" ? tr("实锤 Tier-B") : tr("异常")}
+                      </span>
+                    )}
+                    {isUnscoredAntiCheatSignal(sig) && (
+                      <span className="ac-unscored is-pill" data-unscored="1">
+                        {tr("仅证据·不计分")}
                       </span>
                     )}
                   </div>

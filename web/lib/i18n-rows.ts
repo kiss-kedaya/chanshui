@@ -1,6 +1,7 @@
 import { docsAdminRows } from "@/lib/i18n-rows-docs-admin";
 import { homeRows } from "@/lib/i18n-rows-home";
 import { reportRows } from "@/lib/i18n-rows-report";
+import { rescoreRows } from "@/lib/i18n-rows-rescore";
 
 export const rows: [string, string, string, string, string, string][] = [
 ["跳到主内容","Skip to content","跳到主要內容","本文へ移動","본문으로 이동","Перейти к содержимому"],
@@ -652,5 +653,7 @@ export const rows: [string, string, string, string, string, string][] = [
 ["自动","System","自動","自動","자동","Авто"],
 ...homeRows,
 ...reportRows,
+...rescoreRows,
+// docsAdminRows must stay last: tests/admin.test.cjs slices it off the tail.
 ...docsAdminRows,
 ];

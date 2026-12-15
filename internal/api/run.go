@@ -334,67 +334,7 @@ func runDynamicTrapProbe(ctx context.Context, g gateway.Client, q Request, bank 
 	if e != nil {
 		errText = e.Error()
 	}
-	var eval dynamicTrapEval
-	if errText == "" {
-		eval = evalDynamicTrapSample(m.Answer, trap.Anchor, trap.Position, trap.LiteralHint)
-	}
-	nums := eval.Nums
-	usable := errText == "" && fingerprint.Usable(eval.Cleaned, trap.ExpectedCount, minValid)
-	outText := ""
-	if usable {
-		outText = eval.Cleaned
-	}
-	out := fingerprint.Output{Text: outText, ExpectedCount: trap.ExpectedCount}
-	anchorGotPos := -1
-	if eval.Loc.Found {
-		anchorGotPos = len(eval.Loc.PreNums)
-	}
-	ev := map[string]any{
-		"id":                 trap.ID,
-		"expected_count":     trap.ExpectedCount,
-		"parsed_count":       len(nums),
-		"answer":             m.Answer,
-		"error":              errText,
-		"ms":                 m.Ms,
-		"usable":             usable,
-		"http_status":        m.Status,
-		"attempts":           m.Attempts,
-		"protocol":           m.Protocol,
-		"trap":               true,
-		"anchor":             trap.Anchor,
-		"anchor_pos":         trap.Position,
-		"anchor_found":       eval.Loc.Found,
-		"trap_rule_kind":     trap.RuleKind,
-		"anchor_got_pos":     anchorGotPos,
-		"anchor_after_count": len(eval.Loc.PostNums),
-	}
-	if trap.LiteralHint != "" {
-		ev["trap_literal_hint"] = trap.LiteralHint
-	}
-	if eval.Splice.Evaluated {
-		ev["splice_gap"] = math.Round(eval.Splice.Gap*10000) / 10000
-	}
-	var attr fingerprint.Attribution
-	if usable && eval.ObeyedValid {
-		attr = fingerprint.Attribute([]fingerprint.Output{out}, bank)
-		if attr.UsedOutputs > 0 && attr.TopModel != "" {
-			ev["trap_top_model"] = attr.TopModel
-			ev["trap_top_prob"] = attr.TopProb
-			ev["trap_family"] = attr.Family
-		}
-	}
-	return dynamicTrapRun{
-		trap:   trap,
-		out:    out,
-		ev:     ev,
-		nums:   nums,
-		eval:   eval,
-		ms:     m.Ms,
-		status: m.Status,
-		usable: usable,
-		err:    errText,
-		attr:   attr,
-	}
+	return buildDynamicTrapRun(trap, m, errText, bank, minValid)
 }
 
 func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, enableDynamicTrap bool) (any, error) {
@@ -548,23 +488,7 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 	if trap1 != nil {
 		traps = append(traps, trap1)
 	}
-	isCleanObey := func(tr *dynamicTrapRun) bool {
-		return tr != nil && tr.err == "" && tr.eval.ObeyedValid && !tr.eval.Splice.Spliced
-	}
-	isTrapFailed := func(tr *dynamicTrapRun) bool {
-		return tr != nil && tr.err == "" && tr.eval.Failed
-	}
-	isTrapInconclusive := func(tr *dynamicTrapRun) bool {
-		return tr != nil && !isCleanObey(tr) && !isTrapFailed(tr)
-	}
-	isTrapPermanentErr := func(tr *dynamicTrapRun) bool {
-		return tr != nil && tr.err != "" && gateway.PermanentRequestError(tr.status)
-	}
-	if enableDynamicTrap && trap1 != nil && ctx.Err() == nil && a.UsedOutputs >= minSamples && !isTrapPermanentErr(trap1) {
-		normalState := integrity.FingerprintState(q.Model, a.Family, a.TopModel)
-		normalMatched := !a.LowConfidence && normalState == integrity.FingerprintMatch
-		normalNotPenalized := a.LowConfidence || normalState != integrity.FingerprintFake
-		claimedFamily := integrity.ModelFamily(q.Model)
+	if enableDynamicTrap && trap1 != nil && ctx.Err() == nil && a.UsedOutputs >= minSamples {
 		var normalMs []int64
 		for _, rawEv := range evidence {
 			mEv, ok := rawEv.(map[string]any)
@@ -581,45 +505,8 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 				normalMs = append(normalMs, ms)
 			}
 		}
-		medianNormalMs := medianInt64(normalMs)
-		isTrapDiverged := func(tr *dynamicTrapRun) bool {
-			if !isCleanObey(tr) || !tr.usable || !normalNotPenalized || tr.attr.UsedOutputs == 0 {
-				return false
-			}
-			if integrity.FingerprintState(q.Model, tr.attr.Family, tr.attr.TopModel) != integrity.FingerprintFake {
-				return false
-			}
-			if tr.attr.TopProb >= 0.50 {
-				return true
-			}
-			trCrossFamily := claimedFamily != "" &&
-				integrity.FingerprintFamily(tr.attr.Family) != "" &&
-				integrity.FingerprintFamily(tr.attr.Family) != "unknown" &&
-				integrity.FingerprintFamily(tr.attr.Family) != claimedFamily
-			if !trCrossFamily {
-				return false
-			}
-			if tr.attr.FamilyProb >= 0.40 {
-				return true
-			}
-			trClaimedProb := 0.0
-			for _, cand := range tr.attr.Results {
-				if integrity.ModelFamily(cand.ModelID) == claimedFamily {
-					trClaimedProb += cand.Prob
-				}
-			}
-			return trClaimedProb < 0.15
-		}
-		isTrapWeakAttr := func(tr *dynamicTrapRun) bool {
-			return isCleanObey(tr) && tr.usable && normalMatched &&
-				a.TopProb >= 0.98 && tr.attr.UsedOutputs > 0 && tr.attr.TopProb < 0.45 &&
-				medianNormalMs > 0 && tr.ms > 2*medianNormalMs
-		}
-		trapNeedsConfirm := func(tr *dynamicTrapRun) bool {
-			return isTrapFailed(tr) || isTrapDiverged(tr) || isTrapWeakAttr(tr)
-		}
-
-		if trapNeedsConfirm(trap1) || isTrapInconclusive(trap1) {
+		judge := newTrapJudge(q.Model, bank, a, medianInt64(normalMs))
+		if !judge.permanentErr(trap1) && (judge.needsConfirm(trap1) || judge.inconclusive(trap1)) {
 			cfg2 := fingerprint.GenerateDynamicTrap("numeric-trap-2", rng)
 			res2 := runDynamicTrapProbe(ctx, g, q, bank, cfg2, minValid)
 			trap2 = &res2
@@ -630,47 +517,14 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 			// while the other failed or diverged, OR one failed while the other
 			// diverged without yet hitting the strict single-sample exposure bar,
 			// run a single bounded trap #3 confirmation so cheaters cannot escape.
-			crossTypeNeedsTrap3 := (isTrapFailed(trap1) && isTrapDiverged(trap2) && evalConfirmedTrapExposure(q.Model, claimedFamily, []fingerprint.Output{trap2.out}, bank, 1) == nil) ||
-				(isTrapDiverged(trap1) && isTrapFailed(trap2) && evalConfirmedTrapExposure(q.Model, claimedFamily, []fingerprint.Output{trap1.out}, bank, 1) == nil)
-			if ctx.Err() == nil && !isTrapPermanentErr(trap2) &&
-				((isTrapInconclusive(trap1) && trapNeedsConfirm(trap2)) ||
-					(trapNeedsConfirm(trap1) && isTrapInconclusive(trap2)) ||
-					crossTypeNeedsTrap3) {
+			if ctx.Err() == nil && judge.needsTrap3(trap1, trap2) {
 				cfg3 := fingerprint.GenerateDynamicTrap("numeric-trap-3", rng)
 				res3 := runDynamicTrapProbe(ctx, g, q, bank, cfg3, minValid)
 				trap3 = &res3
 				traps = append(traps, trap3)
 				evidence = append(evidence, trap3.ev)
 			}
-
-			var cleanUsable []*dynamicTrapRun
-			anySuspectClean := false
-			failedCount := 0
-			for _, tr := range traps {
-				if isTrapFailed(tr) {
-					failedCount++
-				}
-				if isCleanObey(tr) && tr.usable {
-					cleanUsable = append(cleanUsable, tr)
-					if isTrapDiverged(tr) || isTrapWeakAttr(tr) {
-						anySuspectClean = true
-					}
-				}
-			}
-			// Path 1: 2 clean obeyed traps combined confirm substitution (>=98% cross-family or >=99.5% cross-line).
-			if len(cleanUsable) >= 2 && anySuspectClean {
-				dynamicTrapExposed = evalConfirmedTrapExposure(q.Model, claimedFamily, []fingerprint.Output{cleanUsable[0].out, cleanUsable[1].out}, bank, 2)
-			}
-			// Path 2: Cross-type combination (>=1 failed trap + >=1 clean trap confirming substitution at ultra-strict threshold).
-			if dynamicTrapExposed == nil && failedCount >= 1 && len(cleanUsable) >= 1 && normalNotPenalized {
-				for _, ct := range cleanUsable {
-					if exp := evalConfirmedTrapExposure(q.Model, claimedFamily, []fingerprint.Output{ct.out}, bank, 1); exp != nil {
-						exp["corroborated_by_failed_trap"] = true
-						dynamicTrapExposed = exp
-						break
-					}
-				}
-			}
+			dynamicTrapExposed = judge.exposure(traps)
 		}
 	}
 	res := []map[string]any{}
@@ -700,51 +554,7 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 	}
 	out := map[string]any{"basis": "numeric", "family": family, "family_name": familyName, "family_prob": a.FamilyProb, "top_model": a.TopModel, "top_display": topDisplay, "top_prob": a.TopProb, "results": res, "used_outputs": a.UsedOutputs, "requests": requests, "low_confidence": a.LowConfidence || a.UsedOutputs < minSamples, "sample_min": minSamples, "sample_limit": maxSamples, "confidence_target": confidenceTarget, "confidence_reached": a.TopProb >= confidenceTarget, "evidence": evidence, "note": note}
 	if trap1 != nil {
-		checked, obeyed, missed, tampered, spliced := 0, 0, 0, 0, 0
-		extremeSplice := false
-		for _, tr := range traps {
-			if tr == nil || tr.err != "" {
-				continue
-			}
-			checked++
-			if tr.eval.ObeyedValid && !tr.eval.Splice.Spliced {
-				obeyed++
-			} else if tr.eval.Failed {
-				missed++
-				if tr.eval.BoundaryTampered {
-					tampered++
-				}
-				if tr.eval.Splice.Spliced {
-					spliced++
-					if tr.eval.Splice.Extreme && tr.eval.Splice.NewlineBreak {
-						extremeSplice = true
-					}
-				}
-			}
-		}
-		trapStatus := "inconclusive"
-		switch {
-		case dynamicTrapExposed != nil:
-			trapStatus = "exposed"
-		case (missed >= 2 && spliced >= 1) || extremeSplice:
-			trapStatus = "spliced"
-		case missed >= 2 && tampered >= 1:
-			trapStatus = "tampered"
-		case missed >= 2:
-			trapStatus = "ignored"
-		case obeyed >= 1:
-			trapStatus = "passed"
-		}
-		out["dynamic_trap"] = map[string]any{
-			"status":    trapStatus,
-			"checked":   checked,
-			"obeyed":    obeyed,
-			"missed":    missed,
-			"tampered":  tampered,
-			"spliced":   spliced,
-			"anchor":    trap1.trap.Anchor,
-			"rule_kind": trap1.trap.RuleKind,
-		}
+		out["dynamic_trap"] = summarizeDynamicTraps(traps, dynamicTrapExposed)
 	}
 	if dynamicTrapExposed != nil {
 		out["dynamic_trap_exposed"] = dynamicTrapExposed
@@ -1309,6 +1119,10 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		finalTotalScore = &sc
 	}
 	hasPelicanVerdict := t.Verdict.Pelican != nil
+	pelicanFlagged := false
+	if ac, ok := decodeInto[AntiCheatVerdict](t.Verdict.AntiCheat); ok && ac.Detected {
+		pelicanFlagged = true
+	}
 	if capSummary := buildCapability(t.Verdict, q.Model, sections); capSummary != nil {
 		t.Verdict.Capability = capSummary
 	} else {
@@ -1337,7 +1151,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	}
 	if s.store != nil && hasPelicanVerdict && finalTotalScore != nil {
 		scCtx, scCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = s.store.UpdatePelicanScore(scCtx, taskID, *finalTotalScore)
+		_ = s.store.UpdatePelicanVerdict(scCtx, taskID, *finalTotalScore, pelicanFlagged)
 		scCancel()
 	}
 }

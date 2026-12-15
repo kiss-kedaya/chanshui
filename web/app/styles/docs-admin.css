@@ -300,7 +300,7 @@
   background: var(--accent-light);
   color: color-mix(in srgb, var(--accent) 66%, var(--ink));
   font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: none;
   transform: none;
 }
 
@@ -537,6 +537,7 @@
 }
 
 .api-doc .api-code-frame {
+  color-scheme: dark;
   border: 1px solid var(--sidebar-border);
   border-radius: var(--r-ctrl);
   background: var(--sidebar);

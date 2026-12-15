@@ -54,6 +54,14 @@
   --sidebar-badge-pending-ink: var(--sidebar-ink);
   --sidebar-skeleton-bg: var(--sidebar-hover);
   --sidebar-skeleton-glint: var(--sidebar-border);
+
+  /* Surface-aware text selection tokens (WCAG AA across all 16 themes + always-dark chrome) */
+  --selection-bg: color-mix(in srgb, var(--accent) 22%, var(--card));
+  --selection-ink: var(--ink);
+  --sidebar-selection-bg: color-mix(in srgb, var(--sidebar-accent-ink) 26%, var(--sidebar-active-bg));
+  --sidebar-selection-ink: #ffffff;
+  --hero-selection-bg: color-mix(in srgb, var(--hero-accent) 26%, var(--hero-bg));
+  --hero-selection-ink: #ffffff;
 }
 
 /* ---- 1. Obsidian Mono + Light (Default) ---- */
@@ -1370,6 +1378,11 @@ html[data-accent="indigo"][data-mode="dark"] {
   --hero-shadow: var(--shadow-card);
 }
 
+html[data-mode="dark"] {
+  --selection-bg: color-mix(in srgb, var(--accent) 30%, var(--card));
+  --selection-ink: #ffffff;
+}
+
 /* ==========================================================================
    Base Reset & Typography
    ========================================================================== */
@@ -1383,8 +1396,37 @@ html {
   accent-color: var(--accent);
 }
 ::selection {
-  background: var(--accent-soft);
-  color: var(--ink);
+  background: var(--selection-bg);
+  color: var(--selection-ink);
+}
+/* Always-dark surfaces keep crisp light selection ink even in Light mode */
+.sidebar ::selection,
+.sidebar::selection,
+.api-doc .api-code-frame ::selection,
+.api-doc .api-code-frame::selection,
+.api-doc .api-detail pre ::selection,
+.api-doc .api-detail pre::selection {
+  background: var(--sidebar-selection-bg);
+  color: var(--sidebar-selection-ink);
+}
+.audit-hero ::selection,
+.audit-hero::selection {
+  background: var(--hero-selection-bg);
+  color: var(--hero-selection-ink);
+}
+.hint-popover ::selection,
+.hint-popover::selection,
+.agent-onboard-tip ::selection,
+.agent-onboard-tip::selection {
+  background: var(--sidebar-selection-bg);
+  color: var(--tooltip-ink);
+}
+.btn-primary ::selection,
+.btn-primary::selection,
+.admin-button ::selection,
+.admin-button::selection {
+  background: color-mix(in srgb, var(--accent-ink) 28%, var(--accent));
+  color: var(--accent-ink);
 }
 body {
   margin: 0;
@@ -1508,6 +1550,7 @@ code {
   position: fixed;
   inset: 0 auto 0 0;
   width: 248px;
+  color-scheme: dark;
   background: var(--sidebar);
   color: var(--sidebar-ink);
   border-right: 1px solid var(--sidebar-border);
@@ -1539,6 +1582,7 @@ code {
   color: var(--sidebar-logo-ink);
   border-radius: 9px 9px 9px 2px;
   transform: rotate(-6deg);
+  user-select: none;
 }
 .logo-punct {
   color: var(--sidebar-punct);
@@ -1593,6 +1637,8 @@ code {
 .sidebar-title > span:last-child {
   font-family: var(--font-mono);
   font-size: 11px;
+  color: var(--sidebar-ink);
+  background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--sidebar-border);
   padding: 1px 6px;
   border-radius: 4px;
@@ -1600,9 +1646,28 @@ code {
 .sidebar-list {
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--sidebar-border) transparent;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+}
+.sidebar-list::-webkit-scrollbar {
+  width: 5px;
+}
+.sidebar-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar-list::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--sidebar-muted) 34%, transparent);
+  border-radius: 999px;
+}
+.sidebar-list::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--sidebar-muted) 58%, transparent);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .sidebar-list {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--sidebar-muted) 42%, transparent) transparent;
+  }
 }
 .sidebar-list[data-scroll-cue="bottom"] {
   mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 22px), transparent 100%);
@@ -1629,8 +1694,9 @@ code {
   );
 }
 .hist-item {
+  position: relative;
   display: block;
-  padding: 12px 12px;
+  padding: 11px 12px 11px 14px;
   border-radius: var(--r-sm);
   margin: 0 2px 4px;
   color: var(--sidebar-ink);
@@ -1655,7 +1721,21 @@ code {
   background: var(--sidebar-active-bg);
   border-color: var(--sidebar-active-border);
   color: var(--sidebar-active-ink);
-  box-shadow: inset 2px 0 0 var(--sidebar-accent-ink);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.hist-item.is-active::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--sidebar-accent-ink);
+  pointer-events: none;
+}
+.hist-item.is-active .history-time {
+  color: color-mix(in srgb, var(--sidebar-active-ink) 78%, var(--sidebar-active-bg));
 }
 .hist-item:active {
   transform: translateX(3px) scale(var(--press));
@@ -2650,6 +2730,7 @@ code {
 .audit-hero {
   position: relative;
   isolation: isolate;
+  color-scheme: dark;
   background: var(--hero-bg);
   border: 1px solid var(--hero-border);
   border-radius: var(--r-card);
@@ -5841,11 +5922,12 @@ tr:hover td {
   letter-spacing: 0.08em;
 }
 .api-tree button {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 7px 8px;
+  padding: 7px 8px 7px 12px;
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
@@ -5870,7 +5952,18 @@ tr:hover td {
 .api-tree button[aria-current="page"] {
   background: var(--accent-light);
   color: var(--accent);
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: none;
+}
+.api-tree button[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  pointer-events: none;
 }
 .api-tree .verb,
 .verb-pill {
@@ -7345,7 +7438,9 @@ tr:hover td {
   }
 
   .is-round,
-  .is-pill {
+  .is-pill,
+  .hist-item.is-active::before,
+  .api-tree button[aria-current="page"]::before {
     corner-shape: round;
   }
 }

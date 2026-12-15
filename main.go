@@ -27,7 +27,23 @@ func main() {
 	workers := flag.Int("workers", 16, "maximum concurrently executing jobs")
 	queue := flag.Int("queue", 128, "bounded waiting jobs")
 	upstream := flag.Int("upstream-concurrency", 64, "global upstream request cap")
+	rf := rescoreFlags{
+		enabled:          flag.Bool("rescore", false, "re-evaluate historical reports against current anti-cheat/scoring and exit (dry run unless -rescore-apply)"),
+		mode:             flag.String("rescore-mode", "full", "rescore mode: anticheat (only rows whose anti-cheat verdict changes) or full (current scoring for every row)"),
+		apply:            flag.Bool("rescore-apply", false, "write rescored rows (default is a dry run)"),
+		limit:            flag.Int("rescore-limit", 0, "maximum rows to scan (0 = all)"),
+		reportID:         flag.String("rescore-report", "", "rescore only this report ID"),
+		sinceID:          flag.Int64("rescore-since-id", 0, "only rows with id > this"),
+		untilID:          flag.Int64("rescore-until-id", 0, "only rows with id <= this (0 = no bound)"),
+		chunk:            flag.Int("rescore-chunk", 100, "rows per transaction"),
+		out:              flag.String("rescore-out", "", "write per-row JSONL diff to this file"),
+		statuses:         flag.String("rescore-statuses", "done,partial", "comma-separated detection statuses to rescore"),
+		legacySingleTrap: flag.Bool("rescore-legacy-single-trap", true, "re-judge pre-v0.1.122 single-trap reports whose trap-1 fails with a tampered/spliced anchor"),
+	}
 	flag.Parse()
+	if *rf.enabled {
+		os.Exit(runRescoreCommand(*db, rf))
+	}
 	host, _, e := net.SplitHostPort(*addr)
 	if e != nil || (host != "" && net.ParseIP(host) == nil) {
 		log.Fatal("invalid listen address")

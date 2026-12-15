@@ -9,6 +9,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/fingerprint"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
 	"github.com/kiss-kedaya/chanshui/internal/history"
+	"github.com/kiss-kedaya/chanshui/internal/pelican"
 	"github.com/kiss-kedaya/chanshui/internal/thinking"
 )
 
@@ -132,9 +133,10 @@ type acClaudeDeep struct {
 }
 
 type acPelican struct {
-	ConfirmedStaticReplay bool  `json:"confirmed_static_replay"`
-	HTMLBytes             int   `json:"html_bytes"`
-	Ms                    int64 `json:"ms"`
+	ConfirmedStaticReplay bool              `json:"confirmed_static_replay"`
+	HTMLBytes             int               `json:"html_bytes"`
+	Ms                    int64             `json:"ms"`
+	JEVFlags              []pelican.JEVFlag `json:"jev_flags"`
 }
 
 // evaluateAntiCheat inspects completed probe evidence for targeted cheating
@@ -145,9 +147,30 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 }
 
 func evaluateAntiCheatWithReplay(v Verdict, model string, replayHit *history.FingerprintReplayHit) *AntiCheatVerdict {
+	return evaluateAntiCheatCore(v, model, replayHit, antiCheatOptions{})
+}
+
+// antiCheatOptions carries historical-rescore-only adjustments. Live
+// detections always use the zero value.
+type antiCheatOptions struct {
+	// suppress lists signal codes proven unreliable for a report's era.
+	suppress map[string]bool
+	// legacySingleTrap re-judges reports produced before the confirmation
+	// trap existed: a lone trap-1 that now fails with a tampered/spliced
+	// anchor would have triggered trap-2 under current code.
+	legacySingleTrap bool
+}
+
+// evaluateAntiCheatCore is the single anti-cheat evaluator shared by live
+// detections and the historical rescore.
+func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.FingerprintReplayHit, opts antiCheatOptions) *AntiCheatVerdict {
+	suppress := opts.suppress
 	var signals []AntiCheatSignal
 	penalized := map[string]bool{}
 	add := func(code, section, title, detail string) {
+		if suppress[code] {
+			return
+		}
 		for _, existing := range signals {
 			if existing.Code == code {
 				return
@@ -166,6 +189,9 @@ func evaluateAntiCheatWithReplay(v Verdict, model string, replayHit *history.Fin
 	// 1. Fingerprint anti-replay checks (intra-report + dynamic trap + cross-report pool).
 	if fp, ok := decodeInto[acFingerprint](v.Fingerprint); ok && len(fp.Evidence) > 0 {
 		checkFingerprintAntiCheat(fp, add)
+		if opts.legacySingleTrap {
+			checkLegacySingleTrap(fp, add)
+		}
 	}
 	if replayHit != nil {
 		shortID := replayHit.MatchedReportID
@@ -292,13 +318,23 @@ func evaluateAntiCheatWithReplay(v Verdict, model string, replayHit *history.Fin
 
 	// 5b. Pelican static local-replay confirmation (impossible speed / zero-token
 	// combined with missing dynamic K-line binding or cloned SVG template).
-	if pel, ok := decodeInto[acPelican](v.Pelican); ok && pel.ConfirmedStaticReplay {
-		add(
-			"pelican_static_replay",
-			"pelican",
-			"鹈鹕画图静态模板本地回放",
-			fmt.Sprintf("鹈鹕画图在异常耗时/零 Token 条件下（%d 字节/%dms）忽略动态 K 线总和或命中克隆模板，确认为本地预置静态回放。", pel.HTMLBytes, pel.Ms),
-		)
+	if pel, ok := decodeInto[acPelican](v.Pelican); ok {
+		if pel.ConfirmedStaticReplay {
+			add(
+				"pelican_static_replay",
+				"pelican",
+				"鹈鹕画图静态模板本地回放",
+				fmt.Sprintf("鹈鹕画图在异常耗时/零 Token 条件下（%d 字节/%dms）忽略动态 K 线总和或命中克隆模板，确认为本地预置静态回放。", pel.HTMLBytes, pel.Ms),
+			)
+		}
+		// Template clones are surfaced as evidence only: the pelican section is
+		// never part of the channel total, so this never moves the score.
+		for _, f := range pel.JEVFlags {
+			if f.Code == "template_clone" {
+				add("pelican_template_clone", "pelican", "鹈鹕画图复用历史 SVG 模板", f.Detail)
+				break
+			}
+		}
 	}
 
 	// 6. Pure Tier-B Claude deep anti-spoofing proofs (active semantic 1..355
@@ -365,15 +401,23 @@ func evaluateAntiCheatWithReplay(v Verdict, model string, replayHit *history.Fin
 	sort.Strings(parts)
 
 	titles := make([]string, 0, len(signals))
+	pelicanOnly := true
 	for _, s := range signals {
 		titles = append(titles, s.Title)
+		if s.Section != "pelican" {
+			pelicanOnly = false
+		}
+	}
+	summary := fmt.Sprintf("检测到 %d 项针对性作假证据（%s），对应板块已按 0 分计入。", len(signals), strings.Join(titles, "、"))
+	if pelicanOnly {
+		summary = fmt.Sprintf("检测到 %d 项鹈鹕画图作假证据（%s），鹈鹕画图不计入渠道总分，仅作证据展示。", len(signals), strings.Join(titles, "、"))
 	}
 	return &AntiCheatVerdict{
 		Detected:       true,
 		ConfirmedCount: len(signals),
 		PenalizedParts: parts,
 		Signals:        signals,
-		Summary:        fmt.Sprintf("检测到 %d 项针对性作假证据（%s），对应板块已按 0 分计入。", len(signals), strings.Join(titles, "、")),
+		Summary:        summary,
 	}
 }
 
@@ -919,6 +963,45 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 			)
 			break
 		}
+	}
+}
+
+// checkLegacySingleTrap is rescore-only: reports produced before the
+// confirmation trap existed carry exactly one dynamic trap. When that lone
+// trap fails today's strict anchor-placement rule with a tampered boundary or
+// a spliced stream, current code would have fired trap-2; the missing second
+// sample is an artifact of the old prober, not of the channel.
+func checkLegacySingleTrap(fp acFingerprint, add func(code, section, title, detail string)) {
+	var trap *acFingerprintEvidence
+	traps := 0
+	for i := range fp.Evidence {
+		if fp.Evidence[i].Trap && fp.Evidence[i].Anchor != "" {
+			traps++
+			trap = &fp.Evidence[i]
+		}
+	}
+	if traps != 1 || trap == nil || trap.Error != "" {
+		return
+	}
+	te := evalDynamicTrapSample(trap.Answer, trap.Anchor, trap.AnchorPos, trap.TrapLiteralHint)
+	if !te.Failed {
+		return
+	}
+	switch {
+	case te.Splice.Spliced:
+		add(
+			"fp_dynamic_trap_splice",
+			"fingerprint",
+			"数字指纹动态陷阱流拼接劫持",
+			fmt.Sprintf("%s（锚点%s，gap=%.2f）在锚点边界前后检测到独立数字流拼接；该报告生成于确认陷阱上线前，按现行规则会补发确认陷阱，历史重评据此认定为混合劫持。", trap.ID, trap.Anchor, te.Splice.Gap),
+		)
+	case te.BoundaryTampered:
+		add(
+			"fp_dynamic_trap_tampered",
+			"fingerprint",
+			"数字指纹动态锚点遭篡改或错位",
+			fmt.Sprintf("%s（锚点%s，前%d/后%d/要求%d）锚点置首、置尾或严重错位；该报告生成于确认陷阱上线前，按现行规则会补发确认陷阱，历史重评据此认定为正则劫持。", trap.ID, trap.Anchor, len(te.Loc.PreNums), len(te.Loc.PostNums), trap.AnchorPos),
+		)
 	}
 }
 
