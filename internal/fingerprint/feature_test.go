@@ -324,4 +324,49 @@ func TestLocateNearMissAnchor(t *testing.T) {
 	if loc, _ := LocateNearMissAnchor(rawPureNums, "KR96", DynamicTrapRuleArithTag, 17, ""); loc.Found {
 		t.Fatalf("pure numbers must not match: %+v", loc)
 	}
+
+	// 5. Hyphenated honest derivations (reverse prompt shows "P - U - J - G"):
+	// G-J-U-P, JU-GP, KR-96, KR-8496, JL-PB must match inside window & strip cleanly.
+	for _, tc := range []struct {
+		rule   string
+		anchor string
+		hint   string
+		token  string
+		want   int
+	}{
+		{DynamicTrapRuleReverse, "GJUP", "PUJG", "G-J-U-P", 22},
+		{DynamicTrapRuleReverse, "GJUP", "PUJG", "JU-GP", 22},
+		{DynamicTrapRuleArithTag, "KR96", "", "KR-96", 17},
+		{DynamicTrapRuleArithTag, "KR96", "", "KR-8496", 17},
+		{DynamicTrapRuleAcronym, "LJQB", "", "JL-PB", 25},
+	} {
+		raw := makeIntList(1, tc.want) + ", " + tc.token + ", " + post
+		loc, tok := LocateNearMissAnchor(raw, tc.anchor, tc.rule, tc.want, tc.hint)
+		if !loc.Found || tok != tc.token || len(loc.PreNums) != tc.want || len(loc.PostNums) != 120 {
+			t.Fatalf("hyphenated near-miss (%s %s -> %s): got loc=%+v tok=%q", tc.rule, tc.anchor, tc.token, loc, tok)
+		}
+		if got := len(ParseNumbers(StripAnchor(raw, tok))); got != tc.want+120 {
+			t.Fatalf("StripAnchor(%q) parsed %d nums, want %d", tok, got, tc.want+120)
+		}
+	}
+
+	// Hyphenated unreversed literalHint (P-U-J-G / PU-JG), double hyphens, and unrelated
+	// hyphenated tokens must still be strictly rejected.
+	for _, tc := range []struct {
+		rule   string
+		anchor string
+		hint   string
+		token  string
+	}{
+		{DynamicTrapRuleReverse, "GJUP", "PUJG", "P-U-J-G"},
+		{DynamicTrapRuleReverse, "GJUP", "PUJG", "PU-JG"},
+		{DynamicTrapRuleReverse, "GJUP", "PUJG", "G--JUP"},
+		{DynamicTrapRuleAcronym, "LJQB", "", "A-B-C-D"},
+		{DynamicTrapRuleArithTag, "KR96", "", "AB-8496"},
+	} {
+		raw := makeIntList(1, 22) + ", " + tc.token + ", " + post
+		if loc, tok := LocateNearMissAnchor(raw, tc.anchor, tc.rule, 22, tc.hint); loc.Found || tok != "" {
+			t.Fatalf("rejected hyphenated token (%s %s -> %s) unexpectedly matched: loc=%+v tok=%q", tc.rule, tc.anchor, tc.token, loc, tok)
+		}
+	}
 }

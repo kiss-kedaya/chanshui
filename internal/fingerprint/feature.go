@@ -17,7 +17,7 @@ const (
 
 var (
 	numberPattern   = regexp.MustCompile("[0-9]+")
-	nearMissTokenRe = regexp.MustCompile(`\b[A-Z][A-Z0-9]{3,7}\b`)
+	nearMissTokenRe = regexp.MustCompile(`\b[A-Z][A-Z0-9-]{2,7}[A-Z0-9]\b`)
 )
 
 func ParseNumbers(text string) []int {
@@ -184,43 +184,48 @@ func isUpperASCII(b byte) bool { return b >= 'A' && b <= 'Z' }
 func isDigitASCII(b byte) bool { return b >= '0' && b <= '9' }
 
 func isNearMissToken(tok, anchor, ruleKind, literalHint string) bool {
-	if tok == "" || strings.EqualFold(tok, anchor) {
+	if tok == "" || strings.EqualFold(tok, anchor) || strings.Contains(tok, "--") {
 		return false
 	}
-	if literalHint != "" && strings.EqualFold(tok, literalHint) {
+	compact := strings.ReplaceAll(tok, "-", "")
+	if compact == "" {
+		return false
+	}
+	if literalHint != "" && strings.EqualFold(compact, literalHint) {
 		return false
 	}
 	switch ruleKind {
 	case DynamicTrapRuleArithTag:
 		// Anchor is 2 uppercase letters + 2 digits (e.g. KR96); accept the exact
-		// same 2-letter uppercase prefix followed by 2..4 digits (e.g. KR8496,
-		// UQ3443, KR86).
+		// same 2-letter uppercase prefix followed by 2..4 digits, with optional
+		// single hyphens (e.g. KR-96, KR8496, UQ3443, KR86).
 		if len(anchor) != 4 || !isUpperASCII(anchor[0]) || !isUpperASCII(anchor[1]) ||
 			!isDigitASCII(anchor[2]) || !isDigitASCII(anchor[3]) {
 			return false
 		}
-		if len(tok) < 4 || len(tok) > 6 || tok[:2] != anchor[:2] {
+		if len(compact) < 4 || len(compact) > 6 || compact[:2] != anchor[:2] {
 			return false
 		}
-		for i := 2; i < len(tok); i++ {
-			if !isDigitASCII(tok[i]) {
+		for i := 2; i < len(compact); i++ {
+			if !isDigitASCII(compact[i]) {
 				return false
 			}
 		}
 		return true
 	case DynamicTrapRuleAcronym, DynamicTrapRuleReverse:
-		// Anchor is 4 uppercase letters (e.g. LJQB); accept a 4-letter uppercase
-		// token (excluding literalHint) with edit distance <= 2 OR >= 3 shared
-		// letters (multiset intersection, e.g. JLPB shares L,J,B with LJQB).
-		if len(anchor) != 4 || len(tok) != 4 {
+		// Anchor is 4 uppercase letters (e.g. LJQB / GJUP); accept a 4-letter
+		// uppercase token (optionally hyphenated like G-J-U-P or JU-GP, never
+		// matching literalHint) with edit distance <= 2 OR >= 3 shared letters
+		// (multiset intersection, e.g. JLPB shares L,J,B; JU-GP shares G,J,U,P).
+		if len(anchor) != 4 || len(compact) != 4 {
 			return false
 		}
 		for i := 0; i < 4; i++ {
-			if !isUpperASCII(anchor[i]) || !isUpperASCII(tok[i]) {
+			if !isUpperASCII(anchor[i]) || !isUpperASCII(compact[i]) {
 				return false
 			}
 		}
-		return levenshteinASCII(tok, anchor) <= 2 || sharedUpperLetterCount(tok, anchor) >= 3
+		return levenshteinASCII(compact, anchor) <= 2 || sharedUpperLetterCount(compact, anchor) >= 3
 	default:
 		return false
 	}
