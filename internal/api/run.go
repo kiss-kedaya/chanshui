@@ -627,11 +627,15 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 			evidence = append(evidence, trap2.ev)
 
 			// If one of trap #1/#2 was inconclusive (empty/"ok"/truncated/transient)
-			// while the other failed or diverged, run a single bounded trap #3
-			// confirmation so cheaters cannot escape by dropping one trap.
+			// while the other failed or diverged, OR one failed while the other
+			// diverged without yet hitting the strict single-sample exposure bar,
+			// run a single bounded trap #3 confirmation so cheaters cannot escape.
+			crossTypeNeedsTrap3 := (isTrapFailed(trap1) && isTrapDiverged(trap2) && evalConfirmedTrapExposure(q.Model, claimedFamily, []fingerprint.Output{trap2.out}, bank, 1) == nil) ||
+				(isTrapDiverged(trap1) && isTrapFailed(trap2) && evalConfirmedTrapExposure(q.Model, claimedFamily, []fingerprint.Output{trap1.out}, bank, 1) == nil)
 			if ctx.Err() == nil && !isTrapPermanentErr(trap2) &&
 				((isTrapInconclusive(trap1) && trapNeedsConfirm(trap2)) ||
-					(trapNeedsConfirm(trap1) && isTrapInconclusive(trap2))) {
+					(trapNeedsConfirm(trap1) && isTrapInconclusive(trap2)) ||
+					crossTypeNeedsTrap3) {
 				cfg3 := fingerprint.GenerateDynamicTrap("numeric-trap-3", rng)
 				res3 := runDynamicTrapProbe(ctx, g, q, bank, cfg3, minValid)
 				trap3 = &res3

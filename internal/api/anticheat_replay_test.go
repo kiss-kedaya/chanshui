@@ -584,8 +584,8 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			t.Fatal(err)
 		}
 		setRealisticEvidenceMs(res, 6500)
-		if trapCalls.Load() != 2 {
-			t.Fatalf("expected 2 trap calls, got %d", trapCalls.Load())
+		if trapCalls.Load() < 2 || trapCalls.Load() > 3 {
+			t.Fatalf("expected 2-3 trap calls for cross-type 1-ignored + swapped confirmation, got %d", trapCalls.Load())
 		}
 		ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-opus-5")
 		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_dynamic_trap_mismatch") {
