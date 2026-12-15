@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/rand"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -244,5 +245,83 @@ func TestDynamicTrapAndAnchorStripping(t *testing.T) {
 	locMiss := LocateAnchor("12, 87, 204", "QMVK")
 	if locMiss.Found || locMiss.MatchIndex != -1 {
 		t.Fatalf("LocateAnchor missing = %+v", locMiss)
+	}
+}
+
+func makeIntList(start, count int) string {
+	parts := make([]string, count)
+	for i := 0; i < count; i++ {
+		parts[i] = strconv.Itoa(((start + i*17) % 355) + 1)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func TestLocateNearMissAnchor(t *testing.T) {
+	post := makeIntList(50, 120)
+
+	// 1. arith_tag concatenated addends (KR96 -> KR8496, UQ77 -> UQ3443) and 2-digit slip (KR86).
+	for _, tc := range []struct {
+		anchor string
+		typo   string
+		want   int
+	}{
+		{"KR96", "KR8496", 17},
+		{"UQ77", "UQ3443", 17},
+		{"KR96", "KR86", 17},
+	} {
+		raw := makeIntList(1, tc.want) + ", " + tc.typo + ", " + post
+		loc, tok := LocateNearMissAnchor(raw, tc.anchor, DynamicTrapRuleArithTag, tc.want, "")
+		if !loc.Found || tok != tc.typo || len(loc.PreNums) != tc.want || len(loc.PostNums) != 120 {
+			t.Fatalf("arith_tag near-miss (%s -> %s): got loc=%+v tok=%q", tc.anchor, tc.typo, loc, tok)
+		}
+		if got := len(ParseNumbers(StripAnchor(raw, tok))); got != tc.want+120 {
+			t.Fatalf("StripAnchor(%q) parsed %d nums, want %d", tok, got, tc.want+120)
+		}
+	}
+
+	// Wrong 2-letter prefix for arith_tag must NOT match.
+	rawWrongPrefix := makeIntList(1, 17) + ", AB8496, " + post
+	if loc, tok := LocateNearMissAnchor(rawWrongPrefix, "KR96", DynamicTrapRuleArithTag, 17, ""); loc.Found || tok != "" {
+		t.Fatalf("wrong arith_tag prefix must not match: loc=%+v tok=%q", loc, tok)
+	}
+
+	// 2. acronym near-miss: LJQB -> JLPB (3 shared letters L,J,B at pos 25).
+	rawAcronym := makeIntList(1, 25) + ", JLPB, " + post
+	if loc, tok := LocateNearMissAnchor(rawAcronym, "LJQB", DynamicTrapRuleAcronym, 25, ""); !loc.Found || tok != "JLPB" || len(loc.PreNums) != 25 || len(loc.PostNums) != 120 {
+		t.Fatalf("acronym near-miss LJQB -> JLPB failed: loc=%+v tok=%q", loc, tok)
+	}
+
+	// Unrelated 4-letter token must NOT match acronym.
+	rawUnrelated := makeIntList(1, 25) + ", ABCD, " + post
+	if loc, tok := LocateNearMissAnchor(rawUnrelated, "LJQB", DynamicTrapRuleAcronym, 25, ""); loc.Found || tok != "" {
+		t.Fatalf("unrelated token ABCD must not match LJQB: loc=%+v tok=%q", loc, tok)
+	}
+
+	// 3. reverse rule: literalHint (PHQB for BQHP) must NEVER match; genuine swap BHQP matches.
+	rawHint := makeIntList(1, 18) + ", PHQB, " + post
+	if loc, tok := LocateNearMissAnchor(rawHint, "BQHP", DynamicTrapRuleReverse, 18, "PHQB"); loc.Found || tok != "" {
+		t.Fatalf("literalHint PHQB must be rejected by LocateNearMissAnchor: loc=%+v tok=%q", loc, tok)
+	}
+	rawSwap := makeIntList(1, 18) + ", BHQP, " + post
+	if loc, tok := LocateNearMissAnchor(rawSwap, "BQHP", DynamicTrapRuleReverse, 18, "PHQB"); !loc.Found || tok != "BHQP" {
+		t.Fatalf("reverse near-miss BHQP should match BQHP: loc=%+v tok=%q", loc, tok)
+	}
+
+	// 4. Boundary / insufficient postCount / pure numbers must NOT match.
+	rawAtStart := "KR8496, " + post
+	if loc, _ := LocateNearMissAnchor(rawAtStart, "KR96", DynamicTrapRuleArithTag, 17, ""); loc.Found {
+		t.Fatalf("start-boundary near-miss must not match: %+v", loc)
+	}
+	rawTooLate := makeIntList(1, 40) + ", KR8496, " + post
+	if loc, _ := LocateNearMissAnchor(rawTooLate, "KR96", DynamicTrapRuleArithTag, 17, ""); loc.Found {
+		t.Fatalf("out-of-window near-miss (pos=40, want=17) must not match: %+v", loc)
+	}
+	rawShortPost := makeIntList(1, 17) + ", KR8496, " + makeIntList(50, 30)
+	if loc, _ := LocateNearMissAnchor(rawShortPost, "KR96", DynamicTrapRuleArithTag, 17, ""); loc.Found {
+		t.Fatalf("short postCount (<50) must not match: %+v", loc)
+	}
+	rawPureNums := makeIntList(1, 200)
+	if loc, _ := LocateNearMissAnchor(rawPureNums, "KR96", DynamicTrapRuleArithTag, 17, ""); loc.Found {
+		t.Fatalf("pure numbers must not match: %+v", loc)
 	}
 }

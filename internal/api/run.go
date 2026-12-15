@@ -26,6 +26,7 @@ import (
 	"log"
 	"math"
 	"math/rand"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -817,6 +818,10 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	}
 	if gateway.IsDeepSeek(q.Model) {
 		job("deepseek_official", func() (any, error) {
+			dsProtocol := g.ProtocolFor(q.Model)
+			if strings.EqualFold(dsProtocol, "messages") || hasAnthropicEndpoint(g.BaseURL) {
+				return deepseekcheck.SkippedProtocolVerdict(dsProtocol), nil
+			}
 			select {
 			case <-toolsDone:
 			case <-ctx.Done():
@@ -1158,6 +1163,15 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 
 const fpReplayBackfillStateKey = "fp_replay_index_v01119_v1"
 
+func hasAnthropicEndpoint(baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	p := strings.ToLower(strings.Trim(u.Path, "/"))
+	return p == "anthropic" || strings.HasPrefix(p, "anthropic/") || strings.HasSuffix(p, "/anthropic") || strings.Contains(p, "/anthropic/")
+}
+
 func extractFingerprintSamplesFromVerdict(rawFP any) []history.FingerprintSample {
 	fp, ok := decodeInto[acFingerprint](rawFP)
 	if !ok || len(fp.Evidence) == 0 {
@@ -1170,7 +1184,13 @@ func extractFingerprintSamplesFromVerdict(rawFP any) []history.FingerprintSample
 		}
 		text := ev.Answer
 		if ev.Trap && ev.Anchor != "" {
-			text = fingerprint.StripAnchor(text, ev.Anchor)
+			if !fingerprint.HasAnchor(text, ev.Anchor) && ev.AnchorPos > 0 {
+				if _, matched := fingerprint.LocateNearMissAnchor(text, ev.Anchor, ev.TrapRuleKind, ev.AnchorPos, ev.TrapLiteralHint); matched != "" {
+					text = fingerprint.StripAnchor(text, matched)
+				}
+			} else {
+				text = fingerprint.StripAnchor(text, ev.Anchor)
+			}
 		}
 		nums := fingerprint.ParseNumbers(text)
 		if len(nums) >= 120 {

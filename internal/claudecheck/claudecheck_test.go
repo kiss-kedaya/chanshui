@@ -511,6 +511,41 @@ func TestEffortScalingFailAndUnsupportedSkip(t *testing.T) {
 	if !lCheck.Pass || lCheck.Skipped {
 		t.Fatalf("thinking_len scaling should pass: %+v", lCheck)
 	}
+
+	// Solo effort=low saturation (high did not saturate, e.g. low=12220 high=11500) must skip honestly.
+	lowOnlySat := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		oc, _ := body["output_config"].(map[string]string)
+		if oc["effort"] == "low" {
+			return Result{Status: 200, OutputTokens: 12200, StopReason: "end_turn"}, nil
+		}
+		return Result{Status: 200, OutputTokens: 11500, StopReason: "end_turn"}, nil
+	})
+	satCheck := effortScaling(context.Background(), lowOnlySat, "claude-fable-5-2", 10)
+	if !satCheck.Skipped || satCheck.Pass {
+		t.Fatalf("low-only budget saturation should skip effort_scaling, got %+v", satCheck)
+	}
+
+	// Fallback from 12288 -> 6144 when upstream caps max_tokens, and low solo-saturation at 6144 still skips.
+	var seenBudgets []int
+	capFallback := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+		mt, _ := body["max_tokens"].(int)
+		seenBudgets = append(seenBudgets, mt)
+		if mt > 6144 {
+			return Result{Status: 400, Err: "max_tokens: 12288 exceeds limit 8192"}, nil
+		}
+		oc, _ := body["output_config"].(map[string]string)
+		if oc["effort"] == "low" {
+			return Result{Status: 200, OutputTokens: 6083, StopReason: "end_turn"}, nil
+		}
+		return Result{Status: 200, OutputTokens: 5627, StopReason: "end_turn"}, nil
+	})
+	fbCheck := effortScaling(context.Background(), capFallback, "claude-fable-5-2", 10)
+	if !fbCheck.Skipped || fbCheck.Pass {
+		t.Fatalf("fallback 6144 with low=6083 saturation should skip, got %+v (budgets=%v)", fbCheck, seenBudgets)
+	}
+	if len(seenBudgets) != 3 || seenBudgets[0] != 12288 || seenBudgets[1] != 6144 || seenBudgets[2] != 6144 {
+		t.Fatalf("expected 12288 -> 6144 fallback preserved for high, got budgets=%v", seenBudgets)
+	}
 }
 
 func TestContextManagementSilentDropAndPDFTextExtraction(t *testing.T) {
@@ -1057,10 +1092,10 @@ func TestToolRangeHijackCatchesToolStrippingAndPassesClean(t *testing.T) {
 	if !sseChunkIntegrity(context.Background(), &fakeCaller{result: Result{Status: 200}}, "claude-opus-5-5", 10).Soft {
 		t.Fatal("sse_chunk_integrity must be Soft=true")
 	}
-	satNoReason := &fakeCaller{result: Result{Status: 200, OutputTokens: 6144, StopReason: "end_turn"}}
+	satNoReason := &fakeCaller{result: Result{Status: 200, OutputTokens: 12288, StopReason: "end_turn"}}
 	satCheck := effortScaling(context.Background(), satNoReason, "claude-opus-5-5", 10)
 	if !satCheck.Skipped || satCheck.Pass {
-		t.Fatalf("effortScaling saturated at 6144 without stop_reason=max_tokens must skip: %+v", satCheck)
+		t.Fatalf("effortScaling saturated at 12288 without stop_reason=max_tokens must skip: %+v", satCheck)
 	}
 }
 

@@ -258,6 +258,8 @@ func (s *Server) runPelicanProbe(
 			note = "模型返回的 HTML 超过 160 KB 上限，未予存储展示。"
 		case truncatedByTokens:
 			note = fmt.Sprintf("模型输出触及 max_tokens（%d）上限被截断（stop_reason=%s），未能在上限内输出完整的内联 SVG 动画代码。", maxTokens, m.StopReason)
+		case strings.EqualFold(m.StopReason, "refusal"):
+			note = "上游触发安全策略拒答（stop_reason=refusal），未生成内联 SVG 动画代码。"
 		default:
 			note = "模型未返回有效的内联 SVG 鹈鹕动画代码。"
 		}

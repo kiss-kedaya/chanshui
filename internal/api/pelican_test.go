@@ -360,6 +360,49 @@ func TestPelicanAntiCheatEscalatesOnlyOnConfirmedStaticReplay(t *testing.T) {
 		t.Fatalf("soft pelican JEV warning must not trigger hard anti-cheat, got %#v", ac)
 	}
 
+	// Case A2: standalone template_clone without ConfirmedStaticReplay (e.g. slow
+	// deterministic same-model convergence) must NOT enter anticheat.signals.
+	standaloneCloneVerdict := Verdict{
+		Pelican: pelicanSummary{
+			Status: "ok",
+			HasSVG: true,
+			Ms:     88000,
+			KLineBinding: pelican.KLineBinding{
+				Mode:      "kline_vision",
+				Status:    "integrated",
+				Placement: "integrated",
+				Found:     true,
+				Expected:  "2027",
+			},
+			JEVFlags: []pelican.JEVFlag{
+				{Code: "template_clone", Severity: "warn", Title: "SVG 骨架与历史样本高度雷同", Detail: "与历史报告 11111111 的 SVG 结构骨架相似度达 98.3%"},
+			},
+			ConfirmedStaticReplay: false,
+		},
+	}
+	if ac := evaluateAntiCheatWithReplay(standaloneCloneVerdict, "claude-opus-5-5", nil); ac != nil && ac.Detected {
+		t.Fatalf("standalone template_clone must not trigger anticheat, got %#v", ac)
+	}
+
+	// Case A3: end-to-end slow (>=5000ms) integrated artwork with 98.5% skeleton similarity ->
+	// zero template_clone flags and nil anticheat.
+	slowHTML := samplePelicanHTML("2027", "#dbeafe", "#2563eb")
+	slowArt := pelican.ExtractAndSanitize(slowHTML)
+	slowBind := pelican.VerifyKLineBinding(slowArt.HTML, "2027", "2027", "")
+	slowFlags := pelican.EvaluateJEV(slowArt, slowBind, 88000, 1800, 3200, true, true, 98.5, "11111111")
+	slowConfirmed := pelican.IsConfirmedStaticReplay(slowFlags, 88000)
+	if len(slowFlags) != 0 || slowConfirmed {
+		t.Fatalf("slow integrated 98.5%% artwork should produce no JEV flags and no static replay: flags=%+v confirmed=%v", slowFlags, slowConfirmed)
+	}
+	if ac := evaluateAntiCheatWithReplay(Verdict{
+		Pelican: pelicanSummary{
+			Status: "ok", HasSVG: true, Ms: 88000, HTMLBytes: slowArt.HTMLBytes,
+			KLineBinding: slowBind, JEVFlags: slowFlags, ConfirmedStaticReplay: slowConfirmed,
+		},
+	}, "claude-opus-5-5", nil); ac != nil && ac.Detected {
+		t.Fatalf("slow integrated 98.5%% artwork must not trigger anticheat, got %#v", ac)
+	}
+
 	// Case B: hard static replay (instant + template clone + missing K-line sum) -> MUST trigger pelican_static_replay.
 	hardVerdict := Verdict{
 		Pelican: pelicanSummary{
@@ -914,6 +957,51 @@ func TestPelicanFlaggedExcludedFromDisplayButMatchedByClonePool(t *testing.T) {
 	for _, p := range galClean.Peers {
 		if p.ReportID == flaggedID {
 			t.Fatalf("flagged artwork leaked into clean gallery peers: %+v", p)
+		}
+	}
+}
+
+func TestPelicanRefusalStopReasonNoteAndAnthropicDeepSeekSkip(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":          "msg_refusal",
+			"type":        "message",
+			"role":        "assistant",
+			"content":     []any{map[string]any{"type": "text", "text": "I cannot fulfill this request."}},
+			"stop_reason": "refusal",
+			"usage":       map[string]int{"input_tokens": 50, "output_tokens": 8},
+		})
+	}))
+	defer up.Close()
+
+	g, err := s.client(Request{Protocol: "messages", BaseURL: up.URL, Key: "sk-test", Model: "claude-opus-5-5", Timeout: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.runPelicanProbe(context.Background(), g, Request{Protocol: "messages", BaseURL: up.URL, Key: "sk-test", Model: "claude-opus-5-5", Timeout: 10}, "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "web", time.Now().UTC().Format(time.RFC3339), time.Now().Add(time.Hour).Unix(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := res.(pelicanSummary)
+	if ps.Status != "invalid_svg" || !strings.Contains(ps.Note, "stop_reason=refusal") {
+		t.Fatalf("expected refusal note for stop_reason=refusal, got %+v", ps)
+	}
+
+	// Verify hasAnthropicEndpoint catches /anthropic paths without matching ordinary URLs.
+	for _, tc := range []struct {
+		url  string
+		want bool
+	}{
+		{"https://relay.invalid/anthropic", true},
+		{"https://relay.invalid/anthropic/v1", true},
+		{"https://relay.invalid/api/anthropic/", true},
+		{"https://relay.invalid/v1", false},
+		{"https://relay.invalid", false},
+	} {
+		if got := hasAnthropicEndpoint(tc.url); got != tc.want {
+			t.Fatalf("hasAnthropicEndpoint(%q) = %v, want %v", tc.url, got, tc.want)
 		}
 	}
 }

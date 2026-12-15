@@ -863,6 +863,7 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 	if raw, ok := pm["jev_flags"]; ok {
 		flags, _ = decodeInto[[]pelican.JEVFlag](raw)
 	}
+	curBinding, _ := decodeInto[pelican.KLineBinding](pm["kline_binding"])
 	if art != nil && art.HTML != "" {
 		upd.art = art
 		if pelican.LooksTruncated(art.HTML) {
@@ -872,14 +873,14 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 		pm["has_animation"] = anim
 		upd.anim = &anim
 
-		oldBinding, _ := decodeInto[pelican.KLineBinding](pm["kline_binding"])
-		expected, visionAns, dyn := oldBinding.Expected, oldBinding.VisionAnswer, ""
-		if oldBinding.Mode == "dynamic_code" {
-			expected, visionAns, dyn = "", "", oldBinding.Expected
+		expected, visionAns, dyn := curBinding.Expected, curBinding.VisionAnswer, ""
+		if curBinding.Mode == "dynamic_code" {
+			expected, visionAns, dyn = "", "", curBinding.Expected
 		}
-		if oldBinding.Mode != "" {
+		if curBinding.Mode != "" {
 			nb := pelican.VerifyKLineBinding(art.HTML, expected, visionAns, dyn)
 			pm["kline_binding"] = nb
+			curBinding = nb
 			status, exp := nb.Status, nb.Expected
 			upd.kline, upd.expected = &status, &exp
 			kept := make([]pelican.JEVFlag, 0, len(flags))
@@ -891,6 +892,28 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 			bindingFlags := pelican.EvaluateJEV(pelican.SanitizedArtwork{HasSVG: true}, nb, 0, 1, 1, false, false, 0, "")
 			flags = append(bindingFlags, kept...)
 		}
+	}
+	ms, _ := asInt64(pm["ms"])
+	hasZeroToken := false
+	for _, f := range flags {
+		if f.Code == "zero_token_output" {
+			hasZeroToken = true
+			break
+		}
+	}
+	if !hasZeroToken && evInt(pm, "input_tokens") == 0 && evInt(pm, "output_tokens") == 0 && (evBool(pm, "usage_present") || evBool(pm, "output_reported")) {
+		hasZeroToken = true
+	}
+	// Drop legacy template_clone on genuine slow artworks that visibly
+	// integrated the dynamic K-line sum without zero-token signals.
+	if curBinding.Found && curBinding.Placement == "integrated" && ms >= 5000 && !hasZeroToken {
+		filtered := make([]pelican.JEVFlag, 0, len(flags))
+		for _, f := range flags {
+			if f.Code != "template_clone" {
+				filtered = append(filtered, f)
+			}
+		}
+		flags = filtered
 	}
 	if truncated {
 		pm["truncated"] = true
@@ -914,7 +937,6 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 	} else {
 		delete(pm, "jev_flags")
 	}
-	ms, _ := asInt64(pm["ms"])
 	if pelican.IsConfirmedStaticReplay(flags, ms) {
 		pm["confirmed_static_replay"] = true
 	} else {

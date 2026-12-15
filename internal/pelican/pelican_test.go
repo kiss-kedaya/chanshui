@@ -269,6 +269,53 @@ func TestEvaluateJEVAndStaticReplayEscalation(t *testing.T) {
 	if !IsConfirmedStaticReplay(flagsZeroBoth, 5200) {
 		t.Fatalf("input=0 & output=0 + missing binding must escalate to confirmed static replay: %+v", flagsZeroBoth)
 	}
+
+	// Genuine slow (>=5000ms) live run that integrated the fresh K-line sum with
+	// 98.5% skeleton similarity (same-model deterministic convergence) -> NO template_clone, NO static replay!
+	artIntegrated := ExtractAndSanitize(samplePelicanHTML)
+	bindingIntegrated := VerifyKLineBinding(artIntegrated.HTML, "2247", "2247", "")
+	if !bindingIntegrated.Found || bindingIntegrated.Placement != "integrated" {
+		t.Fatalf("precondition failed: expected integrated binding, got %+v", bindingIntegrated)
+	}
+	flagsSlowHonest := EvaluateJEV(artIntegrated, bindingIntegrated, 88000, 2200, 3400, true, true, 98.5, "deadbeef")
+	for _, f := range flagsSlowHonest {
+		if f.Code == "template_clone" {
+			t.Fatalf("genuine slow integrated artwork with 98.5%% similarity must not emit template_clone: %+v", flagsSlowHonest)
+		}
+	}
+	if IsConfirmedStaticReplay(flagsSlowHonest, 88000) {
+		t.Fatalf("genuine slow integrated artwork must not trigger confirmed static replay: %+v", flagsSlowHonest)
+	}
+
+	// Fast (550ms) integrated clone -> STILL emits template_clone and escalates to confirmed static replay!
+	flagsFastIntegratedClone := EvaluateJEV(artIntegrated, bindingIntegrated, 550, 200, 500, true, true, 98.5, "deadbeef")
+	foundFastClone := false
+	for _, f := range flagsFastIntegratedClone {
+		if f.Code == "template_clone" {
+			foundFastClone = true
+		}
+	}
+	if !foundFastClone || !IsConfirmedStaticReplay(flagsFastIntegratedClone, 550) {
+		t.Fatalf("550ms integrated 98.5%% clone must still fire template_clone + static replay: %+v", flagsFastIntegratedClone)
+	}
+
+	// Slow zero-token integrated clone -> STILL emits template_clone + zero_token_output + confirmed static replay!
+	flagsZeroIntegratedClone := EvaluateJEV(artIntegrated, bindingIntegrated, 9000, 0, 0, true, true, 98.5, "deadbeef")
+	if !IsConfirmedStaticReplay(flagsZeroIntegratedClone, 9000) {
+		t.Fatalf("zero-token integrated 98.5%% clone must still trigger confirmed static replay: %+v", flagsZeroIntegratedClone)
+	}
+
+	// Slow missing-binding clone -> STILL emits template_clone (warn), but NOT confirmed static replay!
+	flagsSlowMissingClone := EvaluateJEV(art, binding, 15000, 1200, 1200, true, true, 98.5, "deadbeef")
+	foundMissingClone := false
+	for _, f := range flagsSlowMissingClone {
+		if f.Code == "template_clone" {
+			foundMissingClone = true
+		}
+	}
+	if !foundMissingClone || IsConfirmedStaticReplay(flagsSlowMissingClone, 15000) {
+		t.Fatalf("slow missing-binding 98.5%% clone should warn template_clone without confirmed static replay: %+v", flagsSlowMissingClone)
+	}
 }
 
 func wrapAnimDoc(style, body, script string) string {

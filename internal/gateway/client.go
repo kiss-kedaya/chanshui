@@ -493,8 +493,30 @@ type usageBlock struct {
 	} `json:"output_tokens_details"`
 }
 
+// extractFlatErrorMessage extracts an error summary from flat JSON error bodies
+// ({"message":...}, {"detail":...}, {"msg":...}, {"error":"..."}) or falls back
+// to a redacted body snippet so non-Anthropic 401/403/4xx responses are never
+// masked as "invalid Messages response: content missing".
+func extractFlatErrorMessage(status int, obj map[string]json.RawMessage, raw []byte) string {
+	for _, key := range []string{"message", "detail", "msg", "error_description", "error"} {
+		v, ok := obj[key]
+		if !ok || len(v) == 0 {
+			continue
+		}
+		var s string
+		if json.Unmarshal(v, &s) == nil && strings.TrimSpace(s) != "" {
+			return fmt.Sprintf("HTTP %s %s", itoa(status), trunc(Redact(strings.TrimSpace(s)), 512))
+		}
+	}
+	if snippet := strings.TrimSpace(string(raw)); snippet != "" {
+		return fmt.Sprintf("HTTP %s %s", itoa(status), trunc(Redact(snippet), 512))
+	}
+	return "HTTP " + itoa(status)
+}
+
 // parseMessagesBody fills Metrics from a Messages API JSON body, handling
-// both success payloads and {"error":{...}} error bodies.
+// both success payloads and error bodies (nested {"error":{...}}, flat JSON
+// {"message"/"detail"/"msg"/"error":...}, and non-JSON >=400 error bodies).
 func parseMessagesBody(raw []byte, m *Metrics) error {
 	var apiErr apiErrorBody
 	if json.Unmarshal(raw, &apiErr) == nil && apiErr.Error != nil {
@@ -503,7 +525,18 @@ func parseMessagesBody(raw []byte, m *Metrics) error {
 	extractToolEvidence(raw, "messages", m)
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
+		if m.Status >= 400 && m.Err == "" {
+			if snippet := strings.TrimSpace(string(raw)); snippet != "" {
+				m.Err = fmt.Sprintf("HTTP %s %s", itoa(m.Status), trunc(Redact(snippet), 512))
+			} else {
+				m.Err = "HTTP " + itoa(m.Status)
+			}
+			return nil
+		}
 		return err
+	}
+	if m.Status >= 400 && m.Err == "" {
+		m.Err = extractFlatErrorMessage(m.Status, obj, raw)
 	}
 	if _, ok := obj["content"]; !ok && m.Err == "" {
 		return fmt.Errorf("invalid Messages response: content missing")

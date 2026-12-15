@@ -101,6 +101,66 @@ func isTransient(status int, err error) bool {
 	return status == 0 || status == 408 || status == 429 || status >= 500
 }
 
+func isUnavailableOrAuth(status int) bool {
+	return status == 401 || status == 403 || status == 404
+}
+
+func isBaselineNonParam400(status int, body []byte, errText string) bool {
+	if status != 400 {
+		return false
+	}
+	lower := strings.ToLower(string(body) + " " + errText)
+	for _, kw := range []string{
+		"missingsessionid", "missing session", "session_id", "session id",
+		"supported api model", "model not exist", "model_not_found", "model not found",
+		"unknown model", "invalid model", "no such model", "unsupported model",
+		"unavailable", "暂不可用", "维护中", "not available",
+		"insufficient", "balance", "余额", "欠费", "credit",
+		"unable to respond", "已封锁当前会话", "策略违规", "usage policy", "content filtering policy",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBaselineDead(res RawResponse, err error) bool {
+	return isTransient(res.Status, err) ||
+		isRateLimit400(res.Status, res.Body, res.Err) ||
+		isUnavailableOrAuth(res.Status) ||
+		isBaselineNonParam400(res.Status, res.Body, res.Err)
+}
+
+func isBaselineNon200(res RawResponse, err error) bool {
+	return err != nil || res.Status != 200
+}
+
+// SkippedProtocolVerdict returns an inconclusive DeepSeek verdict when the
+// target endpoint uses the Anthropic Messages protocol (/anthropic) rather than
+// OpenAI-compatible /v1/chat/completions, preventing false unofficial penalties.
+func SkippedProtocolVerdict(protocol string) Verdict {
+	detail := "当前检测走 Anthropic Messages 协议，未请求 /v1/chat/completions 端点，跳过该项核验"
+	if p := strings.TrimSpace(protocol); p != "" && !strings.EqualFold(p, "messages") {
+		detail = fmt.Sprintf("当前检测端点为 Anthropic 兼容路径（protocol=%s），未请求 /v1/chat/completions，跳过该项核验", p)
+	}
+	checks := []Check{
+		{Name: "logprobs", Title: "Logprobs 透传", Skipped: true, Detail: detail},
+		{Name: "usage_cache_fields", Title: "原生缓存计费字段", Skipped: true, Detail: detail},
+		{Name: "tool_call_id", Title: "工具调用 ID 规范", Skipped: true, Detail: detail},
+		{Name: "param_strictness", Title: "非法参数校验", Skipped: true, Detail: detail},
+		{Name: "sse_wire", Title: "SSE 原生流式帧", Skipped: true, Detail: detail},
+		{Name: "system_fingerprint", Title: "系统指纹基线", Skipped: true, Detail: detail},
+		{Name: "native_search", Title: "原生搜索端点", Soft: true, Skipped: true, Detail: detail},
+	}
+	return Verdict{
+		Status: "unknown",
+		Reason: "当前检测走 Anthropic Messages 兼容端点，跳过 OpenAI /v1/chat/completions 原厂鉴定（不扣分）。",
+		Note:   "通过 Logprobs 透传、官方缓存计费字段、工具调用 ID 规范、非法参数严格性、SSE 原生帧格式及指纹/搜索佐证，鉴别通道是否为 DeepSeek 官方原厂 API Key。",
+		Checks: checks,
+	}
+}
+
 // Run executes the DeepSeek Official Channel audit:
 //  1. logprobs (including DeepSeek-unique logprobs.reasoning_content / bytes)
 //  2. usage_cache_fields (prompt_cache_hit_tokens + prompt_cache_miss_tokens)
@@ -207,6 +267,19 @@ func Run(ctx context.Context, client Client, model string, opts Options, timeout
 	}
 	toolCheck := evalToolCallID(toolID, needTool, toolRes, toolErr)
 	sseCheck := evalSSEWire(sseRes, sseErr)
+
+	// When BOTH baseline valid probes (logprobs + SSE) failed to return HTTP 200
+	// (e.g. 400 invalid model / MissingSessionID, 401/403/404 dead endpoint), an
+	// HTTP 400 on invalid-param probes proves nothing about strictness and must
+	// not falsely pass param_strictness or brand a dead endpoint as unofficial.
+	if !softland && isBaselineNon200(lpRes, lpErr) && isBaselineNon200(sseRes, sseErr) {
+		strictCheck = Check{
+			Name:    "param_strictness",
+			Title:   "非法参数校验",
+			Skipped: true,
+			Detail:  fmt.Sprintf("基线正常探针均未返回 HTTP 200（logprobs=%d, sse=%d），非法参数校验标不定", lpRes.Status, sseRes.Status),
+		}
+	}
 
 	observedFP := extractFingerprint(lpRes.Body)
 	if observedFP == "" {
@@ -324,11 +397,16 @@ func isRateLimit400(status int, body []byte, errText string) bool {
 
 func evalLogprobs(res RawResponse, err error) Check {
 	c := Check{Name: "logprobs", Title: "Logprobs 透传", Status: res.Status}
-	if isTransient(res.Status, err) || isRateLimit400(res.Status, res.Body, res.Err) {
+	if isBaselineDead(res, err) {
 		c.Skipped = true
-		if err != nil {
+		switch {
+		case err != nil:
 			c.Detail = fmt.Sprintf("请求超时或网络波动（%s），标不定", clip(err.Error(), 80))
-		} else {
+		case isUnavailableOrAuth(res.Status):
+			c.Detail = fmt.Sprintf("HTTP %d（鉴权/路由不可用），标不定", res.Status)
+		case isBaselineNonParam400(res.Status, res.Body, res.Err):
+			c.Detail = fmt.Sprintf("HTTP 400（非 logprobs 参数报错：%s），标不定", clip(firstNonEmpty(res.Err, string(res.Body)), 80))
+		default:
 			c.Detail = fmt.Sprintf("HTTP %d，上游暂不可用或限流，标不定", res.Status)
 		}
 		return c
@@ -484,7 +562,7 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 			defer wg.Done()
 			r, e := client.PostChatRaw(ctx, "/chat/completions", s.body, timeout)
 			o := outcome{name: s.name, status: r.Status, err: e}
-			if e != nil || r.Status == 0 || r.Status == 408 || r.Status == 429 || r.Status == 502 || r.Status == 503 || r.Status == 504 || isRateLimit400(r.Status, r.Body, r.Err) {
+			if e != nil || r.Status == 0 || r.Status == 408 || r.Status == 429 || r.Status == 502 || r.Status == 503 || r.Status == 504 || isUnavailableOrAuth(r.Status) || isRateLimit400(r.Status, r.Body, r.Err) {
 				o.note = fmt.Sprintf("%s:不定(%d)", s.name, r.Status)
 				o.status = 429
 				outs[idx] = o
@@ -589,9 +667,18 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 
 func evalSSEWire(res RawResponse, err error) Check {
 	c := Check{Name: "sse_wire", Title: "SSE 原生流式帧", Status: res.Status}
-	if isTransient(res.Status, err) || isRateLimit400(res.Status, res.Body, res.Err) {
+	if isBaselineDead(res, err) {
 		c.Skipped = true
-		c.Detail = "流式探针超时或上游波动，标不定"
+		switch {
+		case err != nil:
+			c.Detail = "流式探针超时或上游波动，标不定"
+		case isUnavailableOrAuth(res.Status):
+			c.Detail = fmt.Sprintf("HTTP %d（鉴权/路由不可用），标不定", res.Status)
+		case isBaselineNonParam400(res.Status, res.Body, res.Err):
+			c.Detail = fmt.Sprintf("HTTP 400（%s），标不定", clip(firstNonEmpty(res.Err, string(res.Body)), 80))
+		default:
+			c.Detail = "流式探针超时或上游波动，标不定"
+		}
 		return c
 	}
 	if res.Status != 200 || len(res.SSEData) == 0 {
@@ -652,7 +739,7 @@ func evalSSEWire(res RawResponse, err error) Check {
 func evalSystemFingerprint(observed, expected string, lpRes RawResponse, lpErr error, sseRes RawResponse, sseErr error) Check {
 	c := Check{Name: "system_fingerprint", Title: "系统指纹基线"}
 	if observed == "" {
-		if isTransient(lpRes.Status, lpErr) && isTransient(sseRes.Status, sseErr) {
+		if isBaselineDead(lpRes, lpErr) && isBaselineDead(sseRes, sseErr) {
 			c.Skipped = true
 			c.Detail = "无有效响应提取 system_fingerprint，标不定"
 			return c
@@ -791,6 +878,15 @@ func readIntField(m map[string]json.RawMessage, key string) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func clip(s string, n int) string {

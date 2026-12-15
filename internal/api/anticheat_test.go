@@ -906,4 +906,74 @@ func TestAntiCheatDynamicTrapModeASpliceAndBoundaryAndLiteralHint(t *testing.T) 
 			}
 		}
 	})
+
+	t.Run("honest_near_miss_anchor_typos_zero_fp", func(t *testing.T) {
+		arith1 := seqNumbersDistinct(811, 17) + ", KR8496, " + seqNumbersDistinct(812, 290)
+		arith2 := seqNumbersDistinct(821, 17) + ", UQ3443, " + seqNumbersDistinct(822, 285)
+		acro := seqNumbersDistinct(831, 25) + ", JLPB, " + seqNumbersDistinct(832, 280)
+
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-haiku-5.5", "top_prob": 0.995, "used_outputs": 3,
+				"evidence": []map[string]any{
+					{"id": "numeric-trap-1", "expected_count": 307, "parsed_count": 307, "trap": true, "anchor": "KR96", "anchor_pos": 17, "trap_rule_kind": "arith_tag", "answer": arith1, "ms": 7200},
+					{"id": "numeric-trap-2", "expected_count": 302, "parsed_count": 302, "trap": true, "anchor": "UQ77", "anchor_pos": 17, "trap_rule_kind": "arith_tag", "answer": arith2, "ms": 7400},
+					{"id": "numeric-trap-3", "expected_count": 305, "parsed_count": 305, "trap": true, "anchor": "LJQB", "anchor_pos": 25, "trap_rule_kind": "acronym", "answer": acro, "ms": 7600},
+				},
+			},
+		}
+		if ac := evaluateAntiCheat(v, "claude-haiku-5-5"); ac != nil && ac.Detected {
+			t.Fatalf("honest near-miss typos (KR8496/UQ3443/JLPB) must not trigger anticheat, got %+v", ac)
+		}
+	})
+
+	t.Run("literal_hint_still_caught_before_near_miss", func(t *testing.T) {
+		unreversed := seqNumbersDistinct(401, 18) + ", PHQB, " + seqNumbersDistinct(402, 292)
+		missed := seqNumbersDistinct(403, 310)
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.999, "used_outputs": 3,
+				"evidence": []map[string]any{
+					{"id": "numeric-trap-1", "expected_count": 310, "parsed_count": 310, "trap": true, "anchor": "BQHP", "anchor_pos": 18, "trap_rule_kind": "reverse", "trap_literal_hint": "PHQB", "answer": unreversed, "ms": 8100},
+					{"id": "numeric-trap-2", "expected_count": 310, "parsed_count": 310, "trap": true, "anchor": "LJQB", "anchor_pos": 25, "trap_rule_kind": "acronym", "answer": missed, "ms": 8200},
+				},
+			},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_dynamic_trap_tampered") {
+			t.Fatalf("literalHint PHQB for BQHP must still be caught as fp_dynamic_trap_tampered, got %+v", ac)
+		}
+	})
+
+	t.Run("pure_number_hijack_still_caught_as_ignored", func(t *testing.T) {
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.999, "used_outputs": 3,
+				"evidence": []map[string]any{
+					{"id": "numeric-trap-1", "expected_count": 310, "parsed_count": 310, "trap": true, "anchor": "KR96", "anchor_pos": 17, "trap_rule_kind": "arith_tag", "answer": seqNumbersDistinct(501, 310), "ms": 8100},
+					{"id": "numeric-trap-2", "expected_count": 305, "parsed_count": 305, "trap": true, "anchor": "LJQB", "anchor_pos": 25, "trap_rule_kind": "acronym", "answer": seqNumbersDistinct(502, 305), "ms": 8200},
+				},
+			},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_dynamic_trap_ignored") {
+			t.Fatalf("pure-number hijack must still fire fp_dynamic_trap_ignored, got %+v", ac)
+		}
+	})
+
+	t.Run("near_miss_typo_with_stream_splice_still_caught", func(t *testing.T) {
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.999, "used_outputs": 3,
+				"evidence": []map[string]any{
+					{"id": "numeric-trap-1", "expected_count": 310, "parsed_count": 310, "trap": true, "anchor": "KR96", "anchor_pos": 17, "trap_rule_kind": "arith_tag", "answer": buildSplicedTrapAnswer("KR8496", 17, 292, 5, false), "ms": 8800},
+					{"id": "numeric-trap-2", "expected_count": 320, "parsed_count": 320, "trap": true, "anchor": "LJQB", "anchor_pos": 25, "trap_rule_kind": "acronym", "answer": buildSplicedTrapAnswer("JLPB", 25, 295, 29, false), "ms": 9100},
+				},
+			},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_dynamic_trap_splice") {
+			t.Fatalf("near-miss typo + stream splice must still fire fp_dynamic_trap_splice, got %+v", ac)
+		}
+	})
 }

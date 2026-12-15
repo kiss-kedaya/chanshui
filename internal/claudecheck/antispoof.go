@@ -211,6 +211,9 @@ func thinkingTextBinding(ctx context.Context, c Caller, model string, opts Optio
 	case res.Status != 200 && unstable(res.Status):
 		check.Skipped = true
 		check.Detail = "上游不可用/限流（HTTP " + fmt.Sprint(res.Status) + "），按不定处理"
+	case isPolicyOrSessionBlocked(res.Status, res.Err):
+		check.Skipped = true
+		check.Detail = "上游触发安全策略/会话封锁（HTTP 400），按不定处理"
 	case res.Status == 400 && isThinkingSignatureError(res.Err):
 		check.Pass = true
 		check.Detail = "篡改 thinking 正文后上游按规范拒绝（HTTP 400）"

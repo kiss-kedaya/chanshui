@@ -45,7 +45,7 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 		check.Detail = err.Error()
 		return check
 	}
-	if res.Status == 400 && strings.Contains(strings.ToLower(res.Err), "effort") {
+	if res.Status == 400 && !isPolicyOrSessionBlocked(res.Status, res.Err) && strings.Contains(strings.ToLower(res.Err), "effort") {
 		resNoEffort, errNoEffort := c.PostMessagesRaw(ctx, map[string]any{
 			"model": model, "max_tokens": 1024,
 			"output_config": map[string]any{"format": schema},
@@ -55,7 +55,7 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 			res = resNoEffort
 		}
 	}
-	if res.Status == 400 {
+	if res.Status == 400 && !isPolicyOrSessionBlocked(res.Status, res.Err) {
 		lower := strings.ToLower(res.Err)
 		if strings.Contains(lower, "output_config") || strings.Contains(lower, "extra inputs") || strings.Contains(lower, "format") {
 			res2, err2 := c.PostMessagesRaw(ctx, map[string]any{
@@ -73,6 +73,10 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 	case res.Status != 200 && unstable(res.Status):
 		check.Skipped = true
 		check.Detail = "上游不可用/限流（HTTP " + fmt.Sprint(res.Status) + "），按不定处理"
+		return check
+	case isPolicyOrSessionBlocked(res.Status, res.Err):
+		check.Skipped = true
+		check.Detail = "上游触发安全策略/会话封锁（HTTP 400），按不定处理"
 		return check
 	case res.Status != 200:
 		check.Detail = "HTTP " + fmt.Sprint(res.Status) + " " + clip(res.Err, 160)
@@ -116,25 +120,39 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 // double max_tokens saturation (seen with open-ended essay prompts).
 func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "effort_scaling", Title: "effort 实效校验"}
-	const effortMaxTokens = 6144
+	const (
+		defaultEffortMaxTokens  = 12288
+		fallbackEffortMaxTokens = 6144
+	)
+	budget := defaultEffortMaxTokens
 	prompt := "Five servers (A, B, C, D, E) must be assigned to five distinct maintenance windows (1 to 5) and five distinct engineers (P, Q, R, S, T). Constraints: (1) A is scheduled immediately before B, and neither uses window 5. (2) C is in an odd window later than D. (3) Engineer P cannot work on A or C, and works strictly earlier than Q. (4) R works on E, which is not adjacent to D in window order. (5) S works in window 2 or 4, and T does not work on B or D. (6) The server in window 3 is maintained by either Q or S. Find all valid assignments of (window -> server, engineer) and verify every constraint; end with a compact summary stating the total count of valid assignments and one complete assignment."
 	ask := func(level string) (Result, error) {
-		res, err := c.PostMessagesRaw(ctx, map[string]any{
-			"model": model, "max_tokens": effortMaxTokens,
-			"thinking":      map[string]any{"type": "adaptive", "display": "summarized"},
-			"output_config": map[string]string{"effort": level},
-			"messages":      []any{map[string]any{"role": "user", "content": prompt}},
-		}, "", timeoutSeconds)
-		lower := strings.ToLower(res.Err)
-		if err == nil && res.Status == 400 && strings.Contains(lower, "display") && !strings.Contains(lower, "effort") && !strings.Contains(lower, "output_config") {
-			res2, err2 := c.PostMessagesRaw(ctx, map[string]any{
-				"model": model, "max_tokens": effortMaxTokens,
-				"thinking":      map[string]any{"type": "adaptive"},
+		post := func(maxTok int, withDisplay bool) (Result, error) {
+			thinkingCfg := map[string]any{"type": "adaptive"}
+			if withDisplay {
+				thinkingCfg["display"] = "summarized"
+			}
+			return c.PostMessagesRaw(ctx, map[string]any{
+				"model": model, "max_tokens": maxTok,
+				"thinking":      thinkingCfg,
 				"output_config": map[string]string{"effort": level},
 				"messages":      []any{map[string]any{"role": "user", "content": prompt}},
 			}, "", timeoutSeconds)
-			if err2 == nil {
-				return res2, nil
+		}
+		res, err := post(budget, true)
+		if err == nil && res.Status == 400 && !isPolicyOrSessionBlocked(res.Status, res.Err) {
+			lower := strings.ToLower(res.Err)
+			if budget > fallbackEffortMaxTokens && (strings.Contains(lower, "max_tokens") || strings.Contains(lower, "max_output_tokens")) {
+				budget = fallbackEffortMaxTokens
+				if res2, err2 := post(budget, true); err2 == nil {
+					res = res2
+					lower = strings.ToLower(res.Err)
+				}
+			}
+			if res.Status == 400 && !isPolicyOrSessionBlocked(res.Status, res.Err) && strings.Contains(lower, "display") && !strings.Contains(lower, "effort") && !strings.Contains(lower, "output_config") {
+				if res2, err2 := post(budget, false); err2 == nil {
+					return res2, nil
+				}
 			}
 		}
 		return res, err
@@ -150,6 +168,11 @@ func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds i
 		if unstable(low.Status) {
 			check.Skipped = true
 			check.Detail = "上游不可用/限流（HTTP " + fmt.Sprint(low.Status) + "），按不定处理"
+			return check
+		}
+		if isPolicyOrSessionBlocked(low.Status, low.Err) {
+			check.Skipped = true
+			check.Detail = "上游触发安全策略/会话封锁（HTTP 400），按不定处理"
 			return check
 		}
 		if effortUnsupported(low.Status, low.Err) {
@@ -177,6 +200,11 @@ func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds i
 		if unstable(high.Status) {
 			check.Skipped = true
 			check.Detail = "上游不可用/限流（HTTP " + fmt.Sprint(high.Status) + "），按不定处理"
+			return check
+		}
+		if isPolicyOrSessionBlocked(high.Status, high.Err) {
+			check.Skipped = true
+			check.Detail = "上游触发安全策略/会话封锁（HTTP 400），按不定处理"
 			return check
 		}
 		if effortUnsupported(high.Status, high.Err) {
@@ -232,15 +260,18 @@ func effortScaling(ctx context.Context, c Caller, model string, timeoutSeconds i
 		check.Detail = fmt.Sprintf("low=%d high=%d tokens，effort 档位生效", low.OutputTokens, high.OutputTokens)
 		return check
 	}
-	// If both levels saturated the max_tokens cap (either via explicit
-	// stop_reason=max_tokens or via hitting the numeric token ceiling when a
-	// relay drops stop_reason), output_tokens cannot distinguish effort; skip
-	// honestly rather than falsely accusing an official endpoint.
-	bothSaturated := (low.StopReason == "max_tokens" && high.StopReason == "max_tokens") ||
-		(low.OutputTokens >= effortMaxTokens-8 && high.OutputTokens >= effortMaxTokens-8)
-	if bothSaturated {
+	// If effort=low itself saturated or nearly saturated the max_tokens budget
+	// (either via stop_reason=max_tokens or output_tokens >= budget-128), high
+	// has no headroom to expand above low; skip honestly instead of false-failing.
+	lowSaturated := strings.EqualFold(low.StopReason, "max_tokens") || low.OutputTokens >= budget-128
+	highSaturated := strings.EqualFold(high.StopReason, "max_tokens") || high.OutputTokens >= budget-128
+	if lowSaturated {
 		check.Skipped = true
-		check.Detail = fmt.Sprintf("low=%d high=%d tokens，高低档均触发 max_tokens 截断，按不定处理", low.OutputTokens, high.OutputTokens)
+		if highSaturated {
+			check.Detail = fmt.Sprintf("low=%d high=%d tokens，高低档均触发 max_tokens 截断，按不定处理", low.OutputTokens, high.OutputTokens)
+		} else {
+			check.Detail = fmt.Sprintf("low=%d high=%d tokens，low 档已触及 max_tokens(%d) 上限无扩张空间，按不定处理", low.OutputTokens, high.OutputTokens, budget)
+		}
 		return check
 	}
 	check.Detail = fmt.Sprintf("low=%d high=%d tokens，高档未显著增加思考/输出", low.OutputTokens, high.OutputTokens)
@@ -307,6 +338,9 @@ func contextManagement(ctx context.Context, c Caller, model string, timeoutSecon
 	case res.Status != 200 && unstable(res.Status):
 		check.Skipped = true
 		check.Detail = "上游不可用/限流（HTTP " + fmt.Sprint(res.Status) + "），按不定处理"
+	case isPolicyOrSessionBlocked(res.Status, res.Err):
+		check.Skipped = true
+		check.Detail = "上游触发安全策略/会话封锁（HTTP 400），按不定处理"
 	case res.Status != 200:
 		check.Detail = "HTTP " + fmt.Sprint(res.Status) + " " + clip(res.Err, 160)
 	case res.AppliedEdits >= 1:
@@ -355,6 +389,9 @@ func pdfBilling(ctx context.Context, c Caller, model string, timeoutSeconds int)
 	case res.Status != 200 && unstable(res.Status):
 		check.Skipped = true
 		check.Detail = "上游不可用/限流（HTTP " + fmt.Sprint(res.Status) + "），按不定处理"
+	case isPolicyOrSessionBlocked(res.Status, res.Err):
+		check.Skipped = true
+		check.Detail = "上游触发安全策略/会话封锁（HTTP 400），按不定处理"
 	case res.Status != 200:
 		check.Detail = "HTTP " + fmt.Sprint(res.Status) + " " + clip(res.Err, 160)
 	case totalIn <= 0:

@@ -176,7 +176,7 @@ func binding(ctx context.Context, c Caller, model string, opts Options, timeoutS
 		check.Detail = gateway.FriendlyError(0, err.Error(), 1)
 		return check
 	}
-	if res.Status == 400 && !isAdaptiveThinkingUnsupported(res.Err) {
+	if res.Status == 400 && !isPolicyOrSessionBlocked(res.Status, res.Err) && !isAdaptiveThinkingUnsupported(res.Err) {
 		lower := strings.ToLower(res.Err)
 		if strings.Contains(lower, "effort") || strings.Contains(lower, "output_config") {
 			delete(body, "output_config")
@@ -190,6 +190,9 @@ func binding(ctx context.Context, c Caller, model string, opts Options, timeoutS
 	case res.Status != 200 && unstable(res.Status):
 		check.Skipped = true
 		check.Detail = "上游不可用/限流（HTTP " + fmt.Sprint(res.Status) + "），按不定处理"
+	case isPolicyOrSessionBlocked(res.Status, res.Err):
+		check.Skipped = true
+		check.Detail = "上游触发安全策略/会话封锁（HTTP 400），按不定处理"
 	case res.Status == 400 && isAdaptiveThinkingUnsupported(res.Err):
 		check.Skipped = true
 		check.Detail = "该型号不支持 adaptive thinking，跳过绑定校验"
@@ -354,6 +357,9 @@ func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 	case res.Status != 200 && unstable(res.Status):
 		check.Skipped = true
 		check.Detail = "上游不可用/限流（HTTP " + fmt.Sprint(res.Status) + "），按不定处理"
+	case isPolicyOrSessionBlocked(res.Status, res.Err):
+		check.Skipped = true
+		check.Detail = "上游触发安全策略/会话封锁（HTTP 400），按不定处理"
 	case res.Status == 400 && isCompactUnsupported(res.Err):
 		check.Skipped = true
 		check.Detail = "该型号不支持上下文压缩（compact），跳过"
@@ -393,6 +399,29 @@ func compactCorpus(tokens int) string {
 func unstable(status int) bool {
 	return status >= 500 || status == 429 || status == 408 ||
 		status == 401 || status == 403 || status == 404 || status == 470
+}
+
+// isPolicyOrSessionBlocked reports whether an upstream HTTP 400 error is a
+// content-policy refusal or account/session block rather than a missing
+// capability/protocol implementation, so deep checks skip honestly instead of
+// recording a false failure.
+func isPolicyOrSessionBlocked(status int, errText string) bool {
+	if status != 400 || strings.TrimSpace(errText) == "" {
+		return false
+	}
+	lower := strings.ToLower(errText)
+	for _, needle := range []string{
+		"unable to respond",
+		"已封锁当前会话",
+		"策略违规",
+		"usage policy",
+		"content filtering policy",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func contains(values []string, want string) bool {

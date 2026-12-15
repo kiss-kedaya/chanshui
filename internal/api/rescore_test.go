@@ -477,9 +477,16 @@ func TestRescorePartialStatusAndPelicanArtworkSync(t *testing.T) {
 	}
 }
 
-// Pelican template clone surfaces as an anti-cheat evidence signal without
+// Standalone template_clone never enters anticheat, while confirmed
+// pelican_static_replay surfaces as an anti-cheat evidence signal without
 // affecting the channel total score.
 func TestAntiCheatPelicanTemplateCloneDoesNotDeductTotal(t *testing.T) {
+	basePelican := map[string]any{
+		"status": "ok", "has_svg": true, "html_bytes": 4000, "ms": 20000,
+		"jev_flags": []map[string]any{
+			{"code": "template_clone", "severity": "warn", "title": "SVG 骨架与历史样本高度雷同", "detail": "与历史报告 12345678 相似度 98.5%"},
+		},
+	}
 	v := Verdict{
 		Fingerprint: map[string]any{
 			"basis": "numeric", "family": "claude", "top_model": rescoreTestModel, "top_prob": 0.995,
@@ -488,17 +495,28 @@ func TestAntiCheatPelicanTemplateCloneDoesNotDeductTotal(t *testing.T) {
 		Injection: map[string]any{"score": 10},
 		Tools:     map[string]any{"pass": true},
 		Thinking:  map[string]any{"score": 12, "max_score": 12},
-		Pelican: map[string]any{
-			"status": "ok", "has_svg": true, "html_bytes": 4000, "ms": 20000,
-			"jev_flags": []map[string]any{
-				{"code": "template_clone", "severity": "warn", "title": "SVG 骨架与历史样本高度雷同", "detail": "与历史报告 12345678 相似度 98.5%"},
-			},
+		Pelican:   basePelican,
+	}
+	if ac := evaluateAntiCheat(v, rescoreTestModel); ac != nil && ac.Detected {
+		t.Fatalf("standalone template_clone must not enter anticheat.signals, got %+v", ac)
+	}
+
+	// Confirmed static replay (fast/zero-token) still fires pelican_static_replay without moving channel total.
+	v.Pelican = map[string]any{
+		"status": "ok", "has_svg": true, "html_bytes": 4000, "ms": 550,
+		"confirmed_static_replay": true,
+		"jev_flags": []map[string]any{
+			{"code": "instant_generation", "severity": "warn", "title": "画图耗时异常极短", "detail": "550ms"},
+			{"code": "template_clone", "severity": "warn", "title": "SVG 骨架与历史样本高度雷同", "detail": "与历史报告 12345678 相似度 98.5%"},
 		},
 	}
 	baseTotal := buildTotal(v, rescoreTestModel)
 	ac := evaluateAntiCheat(v, rescoreTestModel)
-	if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "pelican_template_clone") {
-		t.Fatalf("expected pelican_template_clone signal, got %+v", ac)
+	if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "pelican_static_replay") {
+		t.Fatalf("expected pelican_static_replay signal, got %+v", ac)
+	}
+	if hasSignalCode(ac.Signals, "pelican_template_clone") {
+		t.Fatalf("pelican_template_clone must not be emitted alongside pelican_static_replay, got %+v", ac.Signals)
 	}
 	if !strings.Contains(ac.Summary, "鹈鹕画图不计入渠道总分") {
 		t.Fatalf("expected pelican-only summary, got %q", ac.Summary)
@@ -507,6 +525,115 @@ func TestAntiCheatPelicanTemplateCloneDoesNotDeductTotal(t *testing.T) {
 	afterTotal := buildTotal(v, rescoreTestModel)
 	if afterTotal.Score != baseTotal.Score {
 		t.Fatalf("pelican signal must not change total score: before=%d after=%d", baseTotal.Score, afterTotal.Score)
+	}
+}
+
+// Rescore clears legacy pelican_template_clone signals from genuine slow
+// integrated artworks, strips stale template_clone from jev_flags, and unflags
+// pelican_artworks.flagged so honest artworks return to the public gallery.
+func TestRescoreClearsLegacyPelicanTemplateCloneAndUnflags(t *testing.T) {
+	db := openRescoreDB(t)
+	ctx := context.Background()
+
+	cleanID := "f2000000000000000000000000000001"
+	cleanHTML := samplePelicanHTML("2027", "#dbeafe", "#2563eb")
+	raw, score := rescoreVerdictJSON(t, rescoreTestModel, honestEvidence(511), func(v *Verdict) {
+		v.AntiCheat = &AntiCheatVerdict{
+			Detected:       true,
+			ConfirmedCount: 1,
+			PenalizedParts: []string{"pelican"},
+			Signals: []AntiCheatSignal{{
+				Code:     "pelican_template_clone",
+				Section:  "pelican",
+				Severity: "confirmed",
+				Title:    "鹈鹕画图复用历史 SVG 模板",
+				Detail:   "与历史报告 12345678 的 SVG 结构骨架相似度达 98.3%",
+			}},
+			Summary: "检测到 1 项鹈鹕画图作假证据",
+		}
+		v.Pelican = map[string]any{
+			"status": "ok", "has_svg": true, "has_animation": true,
+			"html_bytes": len(cleanHTML), "ms": 88000,
+			"input_tokens": 1800, "output_tokens": 3200,
+			"usage_present": true, "output_reported": true,
+			"kline_binding": map[string]any{
+				"mode": "kline_vision", "expected": "2027", "vision_answer": "2027",
+				"found": true, "placement": "integrated", "status": "integrated",
+			},
+			"jev_flags": []map[string]any{
+				{"code": "template_clone", "severity": "warn", "title": "SVG 骨架与历史样本高度雷同", "detail": "与历史报告 12345678 的 SVG 结构骨架相似度达 98.3%"},
+			},
+		}
+	})
+	seedRescoreRow(t, db, cleanID, "web", "2026-12-15T06:00:00Z", rescoreTestModel, raw, score)
+	if err := db.SavePelicanArtwork(ctx, history.PelicanArtwork{
+		ReportID: cleanID, Model: rescoreTestModel, ModelCanon: rescoreTestModel, Family: "claude",
+		CreatedAt: "2026-12-15T06:00:00Z", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		Source: "web", VerdictScore: &score, HasSVG: true, HasAnimation: true,
+		KLineStatus: "integrated", KLineExpected: "2027", ElementCount: 12, HTMLBytes: len(cleanHTML),
+		HTML: cleanHTML, Flagged: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fast (550ms) confirmed replay must stay flagged with pelican_static_replay.
+	fastID := "f2000000000000000000000000000002"
+	fastRaw, fastScore := rescoreVerdictJSON(t, rescoreTestModel, honestEvidence(611), func(v *Verdict) {
+		v.Pelican = map[string]any{
+			"status": "ok", "has_svg": true, "has_animation": true,
+			"html_bytes": len(cleanHTML), "ms": 550,
+			"input_tokens": 200, "output_tokens": 500,
+			"usage_present": true, "output_reported": true,
+			"confirmed_static_replay": true,
+			"kline_binding": map[string]any{
+				"mode": "kline_vision", "expected": "2027", "vision_answer": "2027",
+				"found": true, "placement": "integrated", "status": "integrated",
+			},
+			"jev_flags": []map[string]any{
+				{"code": "instant_generation", "severity": "warn", "title": "画图耗时异常极短", "detail": "550ms"},
+				{"code": "template_clone", "severity": "warn", "title": "SVG 骨架与历史样本高度雷同", "detail": "与历史报告 12345678 相似度 98.5%"},
+			},
+		}
+	})
+	seedRescoreRow(t, db, fastID, "web", "2026-12-15T06:05:00Z", rescoreTestModel, fastRaw, fastScore)
+	if err := db.SavePelicanArtwork(ctx, history.PelicanArtwork{
+		ReportID: fastID, Model: rescoreTestModel, ModelCanon: rescoreTestModel, Family: "claude",
+		CreatedAt: "2026-12-15T06:05:00Z", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		Source: "web", VerdictScore: &fastScore, HasSVG: true, HasAnimation: true,
+		KLineStatus: "integrated", KLineExpected: "2027", ElementCount: 12, HTMLBytes: len(cleanHTML),
+		HTML: cleanHTML, Flagged: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, diffs := runRescoreForTest(t, db, RescoreModeAntiCheat, true)
+	d := diffs[cleanID]
+	if d.Decision != "write" || !hasCode(d.Removed, "pelican_template_clone") {
+		t.Fatalf("expected rescore to clear legacy pelican_template_clone, got %+v", d)
+	}
+	vAfter, _ := loadVerdict(t, db, cleanID)
+	if _, hasAC := vAfter["anticheat"]; hasAC {
+		t.Fatalf("expected anticheat to be cleared on clean report, got %+v", vAfter["anticheat"])
+	}
+	if pm, ok := vAfter["pelican"].(map[string]any); ok {
+		if flags, exists := pm["jev_flags"]; exists && flags != nil {
+			t.Fatalf("expected stale template_clone stripped from jev_flags, got %+v", flags)
+		}
+	}
+	artClean, err := db.GetPelicanArtwork(ctx, cleanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artClean.Flagged {
+		t.Fatalf("expected clean pelican artwork to be unflagged after rescore, got %+v", artClean)
+	}
+
+	artFast, err := db.GetPelicanArtwork(ctx, fastID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !artFast.Flagged {
+		t.Fatalf("fast static replay artwork must remain flagged after rescore, got %+v", artFast)
 	}
 }
 

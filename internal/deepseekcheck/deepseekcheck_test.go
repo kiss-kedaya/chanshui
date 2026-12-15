@@ -227,3 +227,53 @@ func TestRunOfficialRelayWithRewritten400AndFPProdFormat(t *testing.T) {
 		t.Fatalf("non-official fingerprint must hard-fail: %+v", badFP)
 	}
 }
+
+func TestRunSkipsDeadEndpointsAndAnthropicProtocolWithoutFalseUnofficial(t *testing.T) {
+	// 1. SkippedProtocolVerdict for Anthropic Messages endpoints: unknown status, all checks skipped.
+	sv := SkippedProtocolVerdict("messages")
+	if sv.Status != "unknown" || sv.Official != nil || sv.HardTotal != 0 || len(sv.Checks) == 0 {
+		t.Fatalf("unexpected SkippedProtocolVerdict: %+v", sv)
+	}
+	for _, c := range sv.Checks {
+		if !c.Skipped || c.Pass {
+			t.Fatalf("all checks in SkippedProtocolVerdict must be skipped: %+v", c)
+		}
+	}
+
+	// 2. Dead HTTP 401/403/404 endpoints must skip all hard checks (unknown, never unofficial).
+	for _, status := range []int{401, 403, 404} {
+		c := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+			return RawResponse{Status: status, Body: []byte(`{"error":{"message":"route or auth rejected"}}`)}, nil
+		}}
+		v := Run(context.Background(), c, "deepseek-flash", Options{}, 20)
+		if v.Status != "unknown" || v.Official != nil || v.HardTotal != 0 {
+			t.Fatalf("HTTP %d dead channel must yield unknown/0 hard checks, got %+v", status, v)
+		}
+		for _, ck := range v.Checks {
+			if !ck.Soft && (!ck.Skipped || ck.Pass) {
+				t.Fatalf("HTTP %d: hard check %s should be skipped, got %+v", status, ck.Name, ck)
+			}
+		}
+	}
+
+	// 3. All-400 dead endpoints (invalid model name with request_id, or MissingSessionID)
+	// must skip logprobs/sse_wire/system_fingerprint AND param_strictness (never falsely pass 4/4!).
+	dead400Bodies := []string{
+		`{"error":{"message":"The supported API model names are deepseek-flash, deepseek-v4-pro (request_id: 6646716a-4328-46d5-9620-7d294cdb72f0)","type":"invalid_request_error"}}`,
+		`{"error":{"message":"MissingSessionID: session_id header required","type":"invalid_request_error"}}`,
+	}
+	for _, body := range dead400Bodies {
+		c := stubClient{fn: func(path string, req map[string]any) (RawResponse, error) {
+			return RawResponse{Status: 400, Body: []byte(body), Err: body}, nil
+		}}
+		v := Run(context.Background(), c, "deepseek-v4.1-flash-1214", Options{}, 20)
+		if v.Status != "unknown" || v.Official != nil || v.HardTotal != 0 {
+			t.Fatalf("all-400 dead channel (%s) must yield unknown/0 hard checks, got %+v", body, v)
+		}
+		for _, ck := range v.Checks {
+			if !ck.Soft && (!ck.Skipped || ck.Pass) {
+				t.Fatalf("all-400 dead channel: hard check %s should be skipped, got %+v", ck.Name, ck)
+			}
+		}
+	}
+}

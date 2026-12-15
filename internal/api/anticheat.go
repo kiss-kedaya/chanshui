@@ -318,6 +318,8 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 
 	// 5b. Pelican static local-replay confirmation (impossible speed / zero-token
 	// combined with missing dynamic K-line binding or cloned SVG template).
+	// Standalone template_clone never enters anticheat.signals because honest
+	// deterministic models naturally converge to high skeleton similarity.
 	if pel, ok := decodeInto[acPelican](v.Pelican); ok {
 		if pel.ConfirmedStaticReplay {
 			add(
@@ -326,14 +328,6 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 				"鹈鹕画图静态模板本地回放",
 				fmt.Sprintf("鹈鹕画图在异常耗时/零 Token 条件下（%d 字节/%dms）忽略动态 K 线总和或命中克隆模板，确认为本地预置静态回放。", pel.HTMLBytes, pel.Ms),
 			)
-		}
-		// Template clones are surfaced as evidence only: the pelican section is
-		// never part of the channel total, so this never moves the score.
-		for _, f := range pel.JEVFlags {
-			if f.Code == "template_clone" {
-				add("pelican_template_clone", "pelican", "鹈鹕画图复用历史 SVG 模板", f.Detail)
-				break
-			}
 		}
 	}
 
@@ -632,9 +626,11 @@ func detectAnchorSplice(answer, anchor string, want int, pre, post []int) trapSp
 
 // evalDynamicTrapSample is the single shared core used by both numericCore and
 // checkFingerprintAntiCheat to verify strict interior anchor placement,
-// unreversed LiteralHint tampering, and symmetric anchor-boundary splicing.
-func evalDynamicTrapSample(answer, anchor string, want int, literalHint string) dynamicTrapEval {
+// unreversed LiteralHint tampering, near-miss honest typos at the exact
+// requested interior position, and symmetric anchor-boundary splicing.
+func evalDynamicTrapSample(answer, anchor string, want int, ruleKind, literalHint string) dynamicTrapEval {
 	loc := fingerprint.LocateAnchor(answer, anchor)
+	matchedToken := anchor
 	cleaned := fingerprint.StripAnchor(answer, anchor)
 	nums := fingerprint.ParseNumbers(cleaned)
 	total := len(nums)
@@ -672,9 +668,25 @@ func evalDynamicTrapSample(answer, anchor string, want int, literalHint string) 
 		}
 	}
 
+	// Only accept an interior near-miss typo when exact anchor failed AND no
+	// literalHint tampering occurred; splice detection still runs on its boundary.
+	if !loc.Found && !literalHintHit && want > 0 {
+		if nearLoc, nearTok := fingerprint.LocateNearMissAnchor(answer, anchor, ruleKind, want, literalHint); nearLoc.Found && nearTok != "" {
+			loc = nearLoc
+			matchedToken = nearTok
+			cleaned = fingerprint.StripAnchor(answer, nearTok)
+			nums = fingerprint.ParseNumbers(cleaned)
+			total = len(nums)
+			if loc.TotalNums > total {
+				total = loc.TotalNums
+			}
+			obeyedValid = true
+		}
+	}
+
 	var splice trapSpliceMetrics
 	if loc.Found {
-		splice = detectAnchorSplice(answer, anchor, want, loc.PreNums, loc.PostNums)
+		splice = detectAnchorSplice(answer, matchedToken, want, loc.PreNums, loc.PostNums)
 	}
 
 	failed := total >= 150 && (!obeyedValid || splice.Spliced)
@@ -721,17 +733,19 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 		if ev.Error != "" {
 			continue
 		}
-		rawAnswer := ev.Answer
+		var te dynamicTrapEval
+		var nums []int
 		if ev.Trap && ev.Anchor != "" {
-			rawAnswer = fingerprint.StripAnchor(rawAnswer, ev.Anchor)
+			te = evalDynamicTrapSample(ev.Answer, ev.Anchor, ev.AnchorPos, ev.TrapRuleKind, ev.TrapLiteralHint)
+			nums = te.Nums
+		} else {
+			nums = fingerprint.ParseNumbers(ev.Answer)
 		}
-		nums := fingerprint.ParseNumbers(rawAnswer)
 		parsedCount := ev.ParsedCount
 		if parsedCount == 0 {
 			parsedCount = len(nums)
 		}
 		if ev.Trap && ev.Anchor != "" {
-			te := evalDynamicTrapSample(ev.Answer, ev.Anchor, ev.AnchorPos, ev.TrapLiteralHint)
 			if te.Failed {
 				switch {
 				case te.Splice.Spliced:
@@ -983,7 +997,7 @@ func checkLegacySingleTrap(fp acFingerprint, add func(code, section, title, deta
 	if traps != 1 || trap == nil || trap.Error != "" {
 		return
 	}
-	te := evalDynamicTrapSample(trap.Answer, trap.Anchor, trap.AnchorPos, trap.TrapLiteralHint)
+	te := evalDynamicTrapSample(trap.Answer, trap.Anchor, trap.AnchorPos, trap.TrapRuleKind, trap.TrapLiteralHint)
 	if !te.Failed {
 		return
 	}

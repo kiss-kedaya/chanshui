@@ -15,7 +15,7 @@ import (
 func buildDynamicTrapRun(trap fingerprint.DynamicTrap, m gateway.Metrics, errText string, bank *fingerprint.Bank, minValid int) dynamicTrapRun {
 	var eval dynamicTrapEval
 	if errText == "" {
-		eval = evalDynamicTrapSample(m.Answer, trap.Anchor, trap.Position, trap.LiteralHint)
+		eval = evalDynamicTrapSample(m.Answer, trap.Anchor, trap.Position, trap.RuleKind, trap.LiteralHint)
 	}
 	nums := eval.Nums
 	usable := errText == "" && fingerprint.Usable(eval.Cleaned, trap.ExpectedCount, minValid)

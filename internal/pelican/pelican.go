@@ -576,7 +576,14 @@ func EvaluateJEV(art SanitizedArtwork, binding KLineBinding, ms int64, inputToke
 		add("cross_turn_number_drift", "warn", "跨轮数值跳变（疑似切模路由）",
 			fmt.Sprintf("上轮 K 线识图答出 %s，本轮画图却写入正确总和 %s，存在跨轮切换更强模型的迹象。", binding.VisionAnswer, binding.Expected))
 	}
-	if maxSkeletonSim >= 96.0 && matchedShortID != "" {
+	zeroToken := art.HTMLBytes >= 1000 && inputTokens == 0 && outputTokens == 0 && (usagePresent || outputReported)
+	isZeroTokenUsage := inputTokens == 0 && outputTokens == 0 && (usagePresent || outputReported)
+	// Same-model deterministic convergence on identical prompts can exceed 96%
+	// skeleton similarity on genuine slow runs that visually integrated the
+	// fresh dynamic K-line sum; only emit template_clone when corroborated by
+	// missing/unintegrated binding, suspiciously fast latency (<5s), or zero tokens.
+	suspiciousClone := !binding.Found || binding.Placement != "integrated" || ms < 5000 || isZeroTokenUsage
+	if maxSkeletonSim >= 96.0 && matchedShortID != "" && suspiciousClone {
 		add("template_clone", "warn", "SVG 骨架与历史样本高度雷同",
 			fmt.Sprintf("与历史报告 %s 的 SVG 结构骨架相似度达 %.1f%%，疑似静态模板或缓存复用。", matchedShortID, maxSkeletonSim))
 	}
@@ -584,7 +591,7 @@ func EvaluateJEV(art SanitizedArtwork, binding KLineBinding, ms int64, inputToke
 		add("instant_generation", "warn", "画图耗时异常极短",
 			fmt.Sprintf("%d 字节动画 HTML 在 %dms 内返回，明显低于大模型正常流式生成耗时。", art.HTMLBytes, ms))
 	}
-	if art.HTMLBytes >= 1000 && inputTokens == 0 && outputTokens == 0 && (usagePresent || outputReported) {
+	if zeroToken {
 		add("zero_token_output", "warn", "完整动画上报零输出 Token",
 			"生成完整动画 HTML 但上游上报 output_tokens=0，疑似本地预置回放。")
 	}

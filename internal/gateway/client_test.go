@@ -305,3 +305,50 @@ func TestCallMessagesCacheHeaderFallback(t *testing.T) {
 		t.Errorf("CacheHeader = %q, want MISS from cf-cache-status", m.CacheHeader)
 	}
 }
+
+func TestCallMessagesFlatAndNonJSONErrorNotMaskedAsContentMissing(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantSubstr string
+	}{
+		{"flat_message_401", 401, `{"message":"Invalid API key provided"}`, "HTTP 401 Invalid API key provided"},
+		{"flat_detail_403", 403, `{"detail":"Account lacks model permission"}`, "HTTP 403 Account lacks model permission"},
+		{"flat_msg_403", 403, `{"msg":"Session blocked by relay"}`, "HTTP 403 Session blocked by relay"},
+		{"string_error_401", 401, `{"error":"invalid_token"}`, "HTTP 401 invalid_token"},
+		{"plain_text_403", 403, `Access denied by upstream proxy`, "HTTP 403 Access denied by upstream proxy"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			c := Client{BaseURL: srv.URL, Key: "sk-test-secret"}
+			m, err := c.callMessagesOnce(context.Background(), CallRequest{Model: "claude-opus-5-5", MaxTokens: 16, Prompt: "hi"})
+			if err != nil {
+				t.Fatalf("unexpected Go error: %v", err)
+			}
+			if m.Status != tc.status {
+				t.Fatalf("Status = %d, want %d", m.Status, tc.status)
+			}
+			if strings.Contains(m.Err, "content missing") {
+				t.Fatalf("error must not be masked as content missing, got %q", m.Err)
+			}
+			if !strings.Contains(m.Err, tc.wantSubstr) {
+				t.Fatalf("Err = %q, want substring %q", m.Err, tc.wantSubstr)
+			}
+		})
+	}
+
+	// HTTP 200 missing content still returns invalid Messages response error.
+	var m200 Metrics
+	m200.Status = 200
+	if err := parseMessagesBody([]byte(`{"id":"msg_1"}`), &m200); err == nil || !strings.Contains(err.Error(), "content missing") {
+		t.Fatalf("HTTP 200 missing content should still error, got err=%v m=%+v", err, m200)
+	}
+}
