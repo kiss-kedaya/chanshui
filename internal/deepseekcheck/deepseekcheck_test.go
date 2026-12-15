@@ -240,10 +240,10 @@ func TestRunSkipsDeadEndpointsAndAnthropicProtocolWithoutFalseUnofficial(t *test
 		}
 	}
 
-	// 2. Dead HTTP 401/403/404 endpoints must skip all hard checks (unknown, never unofficial).
-	for _, status := range []int{401, 403, 404} {
+	// 2. Dead/billing HTTP 401/402/403/404 endpoints must skip all hard checks (unknown, never unofficial).
+	for _, status := range []int{401, 402, 403, 404} {
 		c := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
-			return RawResponse{Status: status, Body: []byte(`{"error":{"message":"route or auth rejected"}}`)}, nil
+			return RawResponse{Status: status, Body: []byte(`{"error":{"message":"route, auth, or balance rejected"}}`)}, nil
 		}}
 		v := Run(context.Background(), c, "deepseek-flash", Options{}, 20)
 		if v.Status != "unknown" || v.Official != nil || v.HardTotal != 0 {
@@ -253,6 +253,69 @@ func TestRunSkipsDeadEndpointsAndAnthropicProtocolWithoutFalseUnofficial(t *test
 			if !ck.Soft && (!ck.Skipped || ck.Pass) {
 				t.Fatalf("HTTP %d: hard check %s should be skipped, got %+v", status, ck.Name, ck)
 			}
+			if status == 402 && ck.Name == "native_search" && !ck.Skipped {
+				t.Fatalf("HTTP 402: native_search should be skipped, got %+v", ck)
+			}
+		}
+	}
+
+	// 2b. Partial billing/non-200 baseline (logprobs=400, sse=402, reused official tool_call_id):
+	// sse_wire, param_strictness, usage_cache_fields, and system_fingerprint must all skip rather than
+	// triple-penalizing into unofficial when zero HTTP 200 chat responses were received.
+	partial402Client := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if path == "/tools/search" {
+			return RawResponse{Status: 404, Body: []byte(`not found`)}, nil
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			return RawResponse{Status: 402, Body: []byte(`{"error":{"message":"Insufficient Balance"}}`), Err: "HTTP 402"}, nil
+		}
+		return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"logprobs unsupported"}}`), Err: "HTTP 400"}, nil
+	}}
+	v402 := Run(context.Background(), partial402Client, "deepseek-v4.1-flash", Options{ToolCallID: "call_00_FKyMHw3e6C9RMkjoQXP42138"}, 20)
+	if v402.Status != "suspicious" || v402.Official != nil || v402.HardPassed != 1 || v402.HardTotal != 2 {
+		t.Fatalf("logprobs=400 + sse=402 + official tool_call_id must yield suspicious 1/2 (not unofficial 1/4), got %+v", v402)
+	}
+	for _, ck := range v402.Checks {
+		switch ck.Name {
+		case "sse_wire", "system_fingerprint", "param_strictness", "usage_cache_fields":
+			if !ck.Skipped {
+				t.Fatalf("expected %s skipped when zero HTTP 200 baselines exist, got %+v", ck.Name, ck)
+			}
+		case "logprobs":
+			if ck.Skipped || ck.Pass {
+				t.Fatalf("expected logprobs hard fail on HTTP 400, got %+v", ck)
+			}
+		case "tool_call_id":
+			if ck.Skipped || !ck.Pass {
+				t.Fatalf("expected reused official tool_call_id to pass, got %+v", ck)
+			}
+		}
+	}
+
+	// 2c. Positive guard: when SSE returns HTTP 200 without system_fingerprint (even if logprobs=400),
+	// system_fingerprint must STILL hard-fail so third-party proxies keep being caught.
+	thirdPartySSE200 := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if path == "/tools/search" {
+			return RawResponse{Status: 404, Body: []byte(`not found`)}, nil
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			return RawResponse{
+				Status: 200,
+				SSEData: []string{
+					`{"id":"1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"323"},"finish_reason":"stop"}]}`,
+					`[DONE]`,
+				},
+			}, nil
+		}
+		return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"logprobs unsupported"}}`), Err: "HTTP 400"}, nil
+	}}
+	v3p := Run(context.Background(), thirdPartySSE200, "deepseek-v4.1-flash", Options{ToolCallID: "call_edcfc2b53d154d4ebab1abfc"}, 20)
+	if v3p.Status != "unofficial" || v3p.Official == nil || *v3p.Official {
+		t.Fatalf("3P proxy returning SSE 200 without system_fingerprint must still be unofficial, got %+v", v3p)
+	}
+	for _, ck := range v3p.Checks {
+		if ck.Name == "system_fingerprint" && (ck.Skipped || ck.Pass) {
+			t.Fatalf("expected system_fingerprint to hard-fail when SSE returned HTTP 200 without fp, got %+v", ck)
 		}
 	}
 

@@ -102,7 +102,7 @@ func isTransient(status int, err error) bool {
 }
 
 func isUnavailableOrAuth(status int) bool {
-	return status == 401 || status == 403 || status == 404
+	return status == 401 || status == 402 || status == 403 || status == 404
 }
 
 func isBaselineNonParam400(status int, body []byte, errText string) bool {
@@ -289,7 +289,7 @@ func Run(ctx context.Context, client Client, model string, opts Options, timeout
 		observedFP = extractFingerprint(toolRes.Body)
 	}
 	expectedFP := expectedFingerprint(model)
-	fpCheck := evalSystemFingerprint(observedFP, expectedFP, lpRes, lpErr, sseRes, sseErr)
+	fpCheck := evalSystemFingerprint(observedFP, expectedFP, lpRes, lpErr, sseRes, sseErr, needTool && !isBaselineNon200(toolRes, toolErr))
 
 	var searchCheck Check
 	if opts.SearchPassed != nil {
@@ -402,6 +402,8 @@ func evalLogprobs(res RawResponse, err error) Check {
 		switch {
 		case err != nil:
 			c.Detail = fmt.Sprintf("请求超时或网络波动（%s），标不定", clip(err.Error(), 80))
+		case res.Status == 402:
+			c.Detail = "HTTP 402（余额不足/计费受限），标不定"
 		case isUnavailableOrAuth(res.Status):
 			c.Detail = fmt.Sprintf("HTTP %d（鉴权/路由不可用），标不定", res.Status)
 		case isBaselineNonParam400(res.Status, res.Body, res.Err):
@@ -672,6 +674,8 @@ func evalSSEWire(res RawResponse, err error) Check {
 		switch {
 		case err != nil:
 			c.Detail = "流式探针超时或上游波动，标不定"
+		case res.Status == 402:
+			c.Detail = "HTTP 402（余额不足/计费受限），标不定"
 		case isUnavailableOrAuth(res.Status):
 			c.Detail = fmt.Sprintf("HTTP %d（鉴权/路由不可用），标不定", res.Status)
 		case isBaselineNonParam400(res.Status, res.Body, res.Err):
@@ -736,10 +740,14 @@ func evalSSEWire(res RawResponse, err error) Check {
 	return c
 }
 
-func evalSystemFingerprint(observed, expected string, lpRes RawResponse, lpErr error, sseRes RawResponse, sseErr error) Check {
+func evalSystemFingerprint(observed, expected string, lpRes RawResponse, lpErr error, sseRes RawResponse, sseErr error, extra200 ...bool) Check {
 	c := Check{Name: "system_fingerprint", Title: "系统指纹基线"}
 	if observed == "" {
-		if isBaselineDead(lpRes, lpErr) && isBaselineDead(sseRes, sseErr) {
+		has200 := !isBaselineNon200(lpRes, lpErr) || !isBaselineNon200(sseRes, sseErr)
+		if len(extra200) > 0 && extra200[0] {
+			has200 = true
+		}
+		if !has200 {
 			c.Skipped = true
 			c.Detail = "无有效响应提取 system_fingerprint，标不定"
 			return c
@@ -780,7 +788,7 @@ func evalSystemFingerprint(observed, expected string, lpRes RawResponse, lpErr e
 
 func evalNativeSearch(res RawResponse, err error) Check {
 	c := Check{Name: "native_search", Title: "原生搜索端点", Status: res.Status, Soft: true}
-	if err != nil || res.Status == 0 || res.Status == 408 || res.Status == 429 || res.Status >= 500 {
+	if err != nil || res.Status == 0 || res.Status == 402 || res.Status == 408 || res.Status == 429 || res.Status >= 500 {
 		c.Skipped = true
 		c.Detail = "原生搜索探针超时或波动，标不定"
 		return c
