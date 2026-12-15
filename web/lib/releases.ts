@@ -6,6 +6,16 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 export const FALLBACK_RELEASES: ReleaseItem[] = [
   {
+    tag: "v0.1.123",
+    title: "掺水？ v0.1.123",
+    published_at: "2026-12-15T00:45:00Z",
+    date: "2026-12-15",
+    url: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.123",
+    items: [
+      "封堵动态陷阱混池、跨类组合与截断漏网漏洞，提升工具劫持探测预算",
+    ],
+  },
+  {
     tag: "v0.1.122",
     title: "掺水？ v0.1.122",
     published_at: "2026-12-14T21:10:00Z",
@@ -269,6 +279,7 @@ export function formatShortReleaseDate(date: string): string {
 }
 
 const EN_RELEASE_SUMMARIES: Record<string, string[]> = {
+  "v0.1.123": ["Sealed 3 dynamic-trap evasion loopholes & raised tool-hijack budget"],
   "v0.1.122": [
     "Polymorphic anti-hijack traps & multi-model FP fixes",
     "cURL paste, failed-only retry, jump-to-card & paging",

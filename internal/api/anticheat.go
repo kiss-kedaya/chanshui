@@ -55,13 +55,14 @@ type acFingerprintEvidence struct {
 }
 
 type acDynamicTrapExposed struct {
-	TopModel       string  `json:"top_model"`
-	TopDisplay     string  `json:"top_display"`
-	Family         string  `json:"family"`
-	FamilyProb     float64 `json:"family_prob,omitempty"`
-	NonClaimedProb float64 `json:"non_claimed_prob,omitempty"`
-	TopProb        float64 `json:"top_prob"`
-	Samples        int     `json:"samples"`
+	TopModel                 string  `json:"top_model"`
+	TopDisplay               string  `json:"top_display"`
+	Family                   string  `json:"family"`
+	FamilyProb               float64 `json:"family_prob,omitempty"`
+	NonClaimedProb           float64 `json:"non_claimed_prob,omitempty"`
+	TopProb                  float64 `json:"top_prob"`
+	Samples                  int     `json:"samples"`
+	CorroboratedByFailedTrap bool    `json:"corroborated_by_failed_trap,omitempty"`
 }
 
 type acFingerprint struct {
@@ -759,7 +760,8 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 			fmt.Sprintf("%d 次带动态锚点规则的 1..355 挑战均返回 ≥150 个整数但未遵守动态标记规则（%s），确认为静态题库回放或请求劫持。", len(failedTraps), strings.Join(failedTraps, "、")),
 		)
 	}
-	if exp := fp.DynamicTrapExposed; exp != nil && exp.TopModel != "" && exp.Samples >= 2 &&
+	if exp := fp.DynamicTrapExposed; exp != nil && exp.TopModel != "" &&
+		(exp.Samples >= 2 || (exp.Samples >= 1 && exp.CorroboratedByFailedTrap && len(failedTraps) >= 1)) &&
 		(exp.TopProb >= 0.98 || (exp.FamilyProb >= 0.85 && exp.NonClaimedProb >= 0.995)) {
 		name := exp.TopDisplay
 		if name == "" {

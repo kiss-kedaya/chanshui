@@ -367,7 +367,7 @@ func canaryRangeHijack(ctx context.Context, c Caller, model string, timeoutSecon
 	)
 	res, err := c.PostMessagesRaw(ctx, map[string]any{
 		"model":      model,
-		"max_tokens": 2048,
+		"max_tokens": 3072,
 		"messages":   []any{map[string]any{"role": "user", "content": prompt}},
 	}, "", timeoutSeconds)
 	if err != nil {
@@ -469,7 +469,7 @@ func toolRangeHijack(ctx context.Context, c Caller, model string, timeoutSeconds
 		}
 		return map[string]any{
 			"model":      model,
-			"max_tokens": 2048,
+			"max_tokens": 4096,
 			"tools": []any{map[string]any{
 				"name":        spec.Name,
 				"description": spec.Desc,

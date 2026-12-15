@@ -221,9 +221,67 @@ type dynamicTrapRun struct {
 	nums   []int
 	eval   dynamicTrapEval
 	ms     int64
+	status int
 	usable bool
 	err    string
 	attr   fingerprint.Attribution
+}
+
+func evalConfirmedTrapExposure(model, claimedFamily string, outs []fingerprint.Output, bank *fingerprint.Bank, minOutputs int) map[string]any {
+	combined := fingerprint.Attribute(outs, bank)
+	if combined.UsedOutputs < minOutputs {
+		return nil
+	}
+	if integrity.FingerprintState(model, combined.Family, combined.TopModel) != integrity.FingerprintFake {
+		return nil
+	}
+	combCrossFamily := claimedFamily != "" &&
+		integrity.FingerprintFamily(combined.Family) != "" &&
+		integrity.FingerprintFamily(combined.Family) != "unknown" &&
+		integrity.FingerprintFamily(combined.Family) != claimedFamily
+	combClaimedFamilyProb := 0.0
+	hardSwapProb := 0.0
+	winningLineProb := 0.0
+	for _, cand := range combined.Results {
+		if claimedFamily != "" && integrity.ModelFamily(cand.ModelID) == claimedFamily {
+			combClaimedFamilyProb += cand.Prob
+		}
+		if integrity.FingerprintState(model, cand.Family, cand.ModelID) == integrity.FingerprintFake {
+			hardSwapProb += cand.Prob
+		}
+		if integrity.FingerprintState(combined.TopModel, cand.Family, cand.ModelID) != integrity.FingerprintFake {
+			winningLineProb += cand.Prob
+		}
+	}
+	nonClaimedProb := 1.0 - combClaimedFamilyProb
+	if !combCrossFamily {
+		nonClaimedProb = hardSwapProb
+	}
+	confirmedExposure := (combCrossFamily && (combined.FamilyProb >= 0.98 || (combined.FamilyProb >= 0.85 && nonClaimedProb >= 0.995))) ||
+		(!combCrossFamily && ((!combined.LowConfidence && combined.TopProb >= 0.995) || (winningLineProb >= 0.85 && hardSwapProb >= 0.995)))
+	if !confirmedExposure {
+		return nil
+	}
+	disp := combined.TopModel
+	if ref := bank.NumericModel(combined.TopModel); ref != nil && ref.DisplayName != "" {
+		disp = ref.DisplayName
+	}
+	confProb := combined.TopProb
+	if combCrossFamily && combined.FamilyProb > confProb {
+		confProb = combined.FamilyProb
+	}
+	if !combCrossFamily && winningLineProb > confProb {
+		confProb = winningLineProb
+	}
+	return map[string]any{
+		"top_model":        combined.TopModel,
+		"top_display":      disp,
+		"family":           combined.Family,
+		"family_prob":      combined.FamilyProb,
+		"non_claimed_prob": nonClaimedProb,
+		"top_prob":         confProb,
+		"samples":          combined.UsedOutputs,
+	}
 }
 
 func numericProbeMaxTokens(bank *fingerprint.Bank, model string) int {
@@ -332,6 +390,7 @@ func runDynamicTrapProbe(ctx context.Context, g gateway.Client, q Request, bank 
 		nums:   nums,
 		eval:   eval,
 		ms:     m.Ms,
+		status: m.Status,
 		usable: usable,
 		err:    errText,
 		attr:   attr,
@@ -364,6 +423,7 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 	firstError := ""
 	var trap1 *dynamicTrapRun
 	var trap2 *dynamicTrapRun
+	var trap3 *dynamicTrapRun
 	for len(outs) < maxSamples && requests < len(challenges) {
 		if ctx.Err() != nil {
 			break
@@ -475,31 +535,36 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 		}
 	}
 	a := fingerprint.Attribute(outs, bank)
-	// Layer 2 confirmation trap: fires when trap #1 failed the dynamic rule
-	// (missing anchor, boundary tampering, severe misplacement, unreversed
-	// LiteralHint, or anchor-boundary stream splice with >=150 ints), OR when
-	// normal samples matched the claimed model while trap #1 attributed to a
-	// confirmed substitution or showed anomalously weak attribution with >2x
-	// latency (re-checking occasional fallback to the true slower upstream).
+	// Layer 2 confirmation trap (up to 3 total slots; honest channels only run 1):
+	// Fires confirmation when trap #1 failed the dynamic rule, returned an
+	// inconclusive/truncated/empty response while normal sampling succeeded,
+	// attributed to a confirmed substitution (even when normal sampling landed
+	// on LowConfidence/non-fake via mixed-pool dilution), or showed anomalously
+	// weak attribution with >2x latency. If one of trap #1/#2 is inconclusive
+	// while the other fails or diverges, fires trap #3 so cheaters cannot dodge
+	// confirmation by dropping/truncating a single trap.
 	var dynamicTrapExposed map[string]any
-	if enableDynamicTrap && trap1 != nil && ctx.Err() == nil && a.UsedOutputs >= minSamples && trap1.err == "" {
-		normalMatched := !a.LowConfidence && integrity.FingerprintState(q.Model, a.Family, a.TopModel) == integrity.FingerprintMatch
-		trap1Failed := trap1.eval.Failed
-		trap1State := integrity.FingerprintState(q.Model, trap1.attr.Family, trap1.attr.TopModel)
-		trap1HardSwap := trap1State == integrity.FingerprintFake
+	traps := make([]*dynamicTrapRun, 0, 3)
+	if trap1 != nil {
+		traps = append(traps, trap1)
+	}
+	isCleanObey := func(tr *dynamicTrapRun) bool {
+		return tr != nil && tr.err == "" && tr.eval.ObeyedValid && !tr.eval.Splice.Spliced
+	}
+	isTrapFailed := func(tr *dynamicTrapRun) bool {
+		return tr != nil && tr.err == "" && tr.eval.Failed
+	}
+	isTrapInconclusive := func(tr *dynamicTrapRun) bool {
+		return tr != nil && !isCleanObey(tr) && !isTrapFailed(tr)
+	}
+	isTrapPermanentErr := func(tr *dynamicTrapRun) bool {
+		return tr != nil && tr.err != "" && gateway.PermanentRequestError(tr.status)
+	}
+	if enableDynamicTrap && trap1 != nil && ctx.Err() == nil && a.UsedOutputs >= minSamples && !isTrapPermanentErr(trap1) {
+		normalState := integrity.FingerprintState(q.Model, a.Family, a.TopModel)
+		normalMatched := !a.LowConfidence && normalState == integrity.FingerprintMatch
+		normalNotPenalized := a.LowConfidence || normalState != integrity.FingerprintFake
 		claimedFamily := integrity.ModelFamily(q.Model)
-		trap1CrossFamily := claimedFamily != "" &&
-			integrity.FingerprintFamily(trap1.attr.Family) != "" &&
-			integrity.FingerprintFamily(trap1.attr.Family) != "unknown" &&
-			integrity.FingerprintFamily(trap1.attr.Family) != claimedFamily
-		claimedFamilyProb := 0.0
-		if claimedFamily != "" {
-			for _, cand := range trap1.attr.Results {
-				if integrity.ModelFamily(cand.ModelID) == claimedFamily {
-					claimedFamilyProb += cand.Prob
-				}
-			}
-		}
 		var normalMs []int64
 		for _, rawEv := range evidence {
 			mEv, ok := rawEv.(map[string]any)
@@ -517,66 +582,88 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 			}
 		}
 		medianNormalMs := medianInt64(normalMs)
-		trap1CleanObey := trap1.eval.ObeyedValid && !trap1.eval.Splice.Spliced
-		trap1Diverged := trap1CleanObey && trap1.usable && normalMatched &&
-			trap1.attr.UsedOutputs > 0 && trap1HardSwap &&
-			(trap1.attr.TopProb >= 0.50 || (trap1CrossFamily && (trap1.attr.FamilyProb >= 0.40 || claimedFamilyProb < 0.15)))
-		trap1WeakAttr := trap1CleanObey && trap1.usable && normalMatched &&
-			a.TopProb >= 0.98 && trap1.attr.UsedOutputs > 0 && trap1.attr.TopProb < 0.45 &&
-			medianNormalMs > 0 && trap1.ms > 2*medianNormalMs
-		if trap1Failed || trap1Diverged || trap1WeakAttr {
+		isTrapDiverged := func(tr *dynamicTrapRun) bool {
+			if !isCleanObey(tr) || !tr.usable || !normalNotPenalized || tr.attr.UsedOutputs == 0 {
+				return false
+			}
+			if integrity.FingerprintState(q.Model, tr.attr.Family, tr.attr.TopModel) != integrity.FingerprintFake {
+				return false
+			}
+			if tr.attr.TopProb >= 0.50 {
+				return true
+			}
+			trCrossFamily := claimedFamily != "" &&
+				integrity.FingerprintFamily(tr.attr.Family) != "" &&
+				integrity.FingerprintFamily(tr.attr.Family) != "unknown" &&
+				integrity.FingerprintFamily(tr.attr.Family) != claimedFamily
+			if !trCrossFamily {
+				return false
+			}
+			if tr.attr.FamilyProb >= 0.40 {
+				return true
+			}
+			trClaimedProb := 0.0
+			for _, cand := range tr.attr.Results {
+				if integrity.ModelFamily(cand.ModelID) == claimedFamily {
+					trClaimedProb += cand.Prob
+				}
+			}
+			return trClaimedProb < 0.15
+		}
+		isTrapWeakAttr := func(tr *dynamicTrapRun) bool {
+			return isCleanObey(tr) && tr.usable && normalMatched &&
+				a.TopProb >= 0.98 && tr.attr.UsedOutputs > 0 && tr.attr.TopProb < 0.45 &&
+				medianNormalMs > 0 && tr.ms > 2*medianNormalMs
+		}
+		trapNeedsConfirm := func(tr *dynamicTrapRun) bool {
+			return isTrapFailed(tr) || isTrapDiverged(tr) || isTrapWeakAttr(tr)
+		}
+
+		if trapNeedsConfirm(trap1) || isTrapInconclusive(trap1) {
 			cfg2 := fingerprint.GenerateDynamicTrap("numeric-trap-2", rng)
 			res2 := runDynamicTrapProbe(ctx, g, q, bank, cfg2, minValid)
 			trap2 = &res2
+			traps = append(traps, trap2)
 			evidence = append(evidence, trap2.ev)
-			if (trap1Diverged || trap1WeakAttr) && trap2.err == "" && trap2.eval.ObeyedValid && !trap2.eval.Splice.Spliced && trap2.usable {
-				combined := fingerprint.Attribute([]fingerprint.Output{trap1.out, trap2.out}, bank)
-				combHardSwap := integrity.FingerprintState(q.Model, combined.Family, combined.TopModel) == integrity.FingerprintFake
-				combCrossFamily := claimedFamily != "" &&
-					integrity.FingerprintFamily(combined.Family) != "" &&
-					integrity.FingerprintFamily(combined.Family) != "unknown" &&
-					integrity.FingerprintFamily(combined.Family) != claimedFamily
-				combClaimedFamilyProb := 0.0
-				hardSwapProb := 0.0
-				winningLineProb := 0.0
-				for _, cand := range combined.Results {
-					if claimedFamily != "" && integrity.ModelFamily(cand.ModelID) == claimedFamily {
-						combClaimedFamilyProb += cand.Prob
-					}
-					if integrity.FingerprintState(q.Model, cand.Family, cand.ModelID) == integrity.FingerprintFake {
-						hardSwapProb += cand.Prob
-					}
-					if integrity.FingerprintState(combined.TopModel, cand.Family, cand.ModelID) != integrity.FingerprintFake {
-						winningLineProb += cand.Prob
+
+			// If one of trap #1/#2 was inconclusive (empty/"ok"/truncated/transient)
+			// while the other failed or diverged, run a single bounded trap #3
+			// confirmation so cheaters cannot escape by dropping one trap.
+			if ctx.Err() == nil && !isTrapPermanentErr(trap2) &&
+				((isTrapInconclusive(trap1) && trapNeedsConfirm(trap2)) ||
+					(trapNeedsConfirm(trap1) && isTrapInconclusive(trap2))) {
+				cfg3 := fingerprint.GenerateDynamicTrap("numeric-trap-3", rng)
+				res3 := runDynamicTrapProbe(ctx, g, q, bank, cfg3, minValid)
+				trap3 = &res3
+				traps = append(traps, trap3)
+				evidence = append(evidence, trap3.ev)
+			}
+
+			var cleanUsable []*dynamicTrapRun
+			anySuspectClean := false
+			failedCount := 0
+			for _, tr := range traps {
+				if isTrapFailed(tr) {
+					failedCount++
+				}
+				if isCleanObey(tr) && tr.usable {
+					cleanUsable = append(cleanUsable, tr)
+					if isTrapDiverged(tr) || isTrapWeakAttr(tr) {
+						anySuspectClean = true
 					}
 				}
-				nonClaimedProb := 1.0 - combClaimedFamilyProb
-				if !combCrossFamily {
-					nonClaimedProb = hardSwapProb
-				}
-				confirmedExposure := combined.UsedOutputs >= 2 && combHardSwap &&
-					((combCrossFamily && (combined.FamilyProb >= 0.98 || (combined.FamilyProb >= 0.85 && nonClaimedProb >= 0.995))) ||
-						(!combCrossFamily && ((!combined.LowConfidence && combined.TopProb >= 0.995) || (winningLineProb >= 0.85 && hardSwapProb >= 0.995))))
-				if confirmedExposure {
-					disp := combined.TopModel
-					if ref := bank.NumericModel(combined.TopModel); ref != nil && ref.DisplayName != "" {
-						disp = ref.DisplayName
-					}
-					confProb := combined.TopProb
-					if combCrossFamily && combined.FamilyProb > confProb {
-						confProb = combined.FamilyProb
-					}
-					if !combCrossFamily && winningLineProb > confProb {
-						confProb = winningLineProb
-					}
-					dynamicTrapExposed = map[string]any{
-						"top_model":        combined.TopModel,
-						"top_display":      disp,
-						"family":           combined.Family,
-						"family_prob":      combined.FamilyProb,
-						"non_claimed_prob": nonClaimedProb,
-						"top_prob":         confProb,
-						"samples":          combined.UsedOutputs,
+			}
+			// Path 1: 2 clean obeyed traps combined confirm substitution (>=98% cross-family or >=99.5% cross-line).
+			if len(cleanUsable) >= 2 && anySuspectClean {
+				dynamicTrapExposed = evalConfirmedTrapExposure(q.Model, claimedFamily, []fingerprint.Output{cleanUsable[0].out, cleanUsable[1].out}, bank, 2)
+			}
+			// Path 2: Cross-type combination (>=1 failed trap + >=1 clean trap confirming substitution at ultra-strict threshold).
+			if dynamicTrapExposed == nil && failedCount >= 1 && len(cleanUsable) >= 1 && normalNotPenalized {
+				for _, ct := range cleanUsable {
+					if exp := evalConfirmedTrapExposure(q.Model, claimedFamily, []fingerprint.Output{ct.out}, bank, 1); exp != nil {
+						exp["corroborated_by_failed_trap"] = true
+						dynamicTrapExposed = exp
+						break
 					}
 				}
 			}
@@ -611,7 +698,7 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 	if trap1 != nil {
 		checked, obeyed, missed, tampered, spliced := 0, 0, 0, 0, 0
 		extremeSplice := false
-		for _, tr := range []*dynamicTrapRun{trap1, trap2} {
+		for _, tr := range traps {
 			if tr == nil || tr.err != "" {
 				continue
 			}

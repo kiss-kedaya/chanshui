@@ -545,6 +545,197 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			t.Fatalf("weak-attribution recheck followed by honest trap2 must have 0 FP, got %+v", ac)
 		}
 	})
+	t.Run("cross_type_1_ignored_plus_1_swapped_catches_fp_dynamic_trap_mismatch", func(t *testing.T) {
+		// Reproduces ai.eblan.top f3bed2e8: trap1 ignores anchor (hijacked),
+		// trap2 obeys anchor on cheaper underlying model -> must fire fp_dynamic_trap_mismatch!
+		s, _, _, _ := testSetup(t)
+		var seq atomic.Int32
+		var trapCalls atomic.Int32
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Messages []struct {
+					Content any `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			prompt, _ := body.Messages[0].Content.(string)
+			k := seq.Add(1)
+			cnt := requestedCountFromPrompt(prompt, 320)
+			var ans string
+			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
+				if trapCalls.Add(1) == 1 {
+					// Trap 1: hijacker misses anchor completely.
+					ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 4100+int64(k))
+				} else {
+					// Trap 2: obeys anchor but routes to cheaper DeepSeek model!
+					ans = insertAnchorAfter(bankSampleSeeded(t, s, "deepseek-v4-flash", cnt, 4200+int64(k)), anchor, pos)
+				}
+			} else {
+				ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 4000+int64(k))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": []any{map[string]string{"type": "text", "text": ans}},
+			})
+		}))
+		defer up.Close()
+
+		res, err := s.numericCore(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "claude-opus-5", Timeout: 10}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setRealisticEvidenceMs(res, 6500)
+		if trapCalls.Load() != 2 {
+			t.Fatalf("expected 2 trap calls, got %d", trapCalls.Load())
+		}
+		ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-opus-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_dynamic_trap_mismatch") {
+			t.Fatalf("expected cross-type 1-ignored + 1-swapped to fire fp_dynamic_trap_mismatch, got %+v", ac)
+		}
+	})
+
+	t.Run("mixed_pool_low_confidence_still_triggers_trap2_and_catches_swap", func(t *testing.T) {
+		// Reproduces www.yusr.ai 3100d210: normal samples are diluted into
+		// LowConfidence (still passing fingerprint), while dynamic traps expose
+		// a cross-family cheaper model.
+		s, _, _, _ := testSetup(t)
+		var seq atomic.Int32
+		var normCalls atomic.Int32
+		var trapCalls atomic.Int32
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Messages []struct {
+					Content any `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			prompt, _ := body.Messages[0].Content.(string)
+			k := seq.Add(1)
+			cnt := requestedCountFromPrompt(prompt, 320)
+			var ans string
+			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
+				trapCalls.Add(1)
+				ans = insertAnchorAfter(bankSampleSeeded(t, s, "deepseek-v4-flash", cnt, 5200+int64(k)), anchor, pos)
+			} else {
+				// Mix Opus and Sonnet/GPT noise so normal attribution stays LowConfidence (<0.90) on claude family.
+				idx := normCalls.Add(1)
+				mdl := "claude-opus-5"
+				if idx%3 == 0 {
+					mdl = "claude-sonnet-4-6"
+				} else if idx%3 == 1 {
+					mdl = "claude-opus-4-7"
+				}
+				ans = bankSampleSeeded(t, s, mdl, cnt, 5000+int64(k))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": []any{map[string]string{"type": "text", "text": ans}},
+			})
+		}))
+		defer up.Close()
+
+		res, err := s.numericCore(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "claude-opus-5", Timeout: 10}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setRealisticEvidenceMs(res, 6500)
+		if trapCalls.Load() != 2 {
+			t.Fatalf("expected LowConfidence mixed-pool swap to fire trap2, got trapCalls=%d", trapCalls.Load())
+		}
+		ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-opus-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_dynamic_trap_mismatch") {
+			t.Fatalf("expected fp_dynamic_trap_mismatch on LowConfidence mixed pool, got %+v", ac)
+		}
+	})
+
+	t.Run("truncated_or_empty_trap1_retries_up_to_trap3_and_catches_hijacker", func(t *testing.T) {
+		// Reproduces api.jingai.cc e060a916 (pc=101) / vip.mdkj.lol 82558062 (pc=22):
+		// trap1 returns <150 ints (inconclusive), then trap2 & trap3 both ignore anchor -> caught!
+		s, _, _, _ := testSetup(t)
+		var seq atomic.Int32
+		var trapCalls atomic.Int32
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Messages []struct {
+					Content any `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			prompt, _ := body.Messages[0].Content.(string)
+			k := seq.Add(1)
+			cnt := requestedCountFromPrompt(prompt, 320)
+			var ans string
+			if _, _, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
+				if trapCalls.Add(1) == 1 {
+					// Truncated inconclusive output (<150 ints, no anchor).
+					ans = bankSampleSeeded(t, s, "claude-opus-5", 22, 6100+int64(k))
+				} else {
+					// Trap 2 & Trap 3 ignore anchor with full 320-int hijacked sequence.
+					ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 6200+int64(k))
+				}
+			} else {
+				ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 6000+int64(k))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": []any{map[string]string{"type": "text", "text": ans}},
+			})
+		}))
+		defer up.Close()
+
+		res, err := s.numericCore(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "claude-opus-5", Timeout: 10}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setRealisticEvidenceMs(res, 6500)
+		if trapCalls.Load() != 3 {
+			t.Fatalf("expected 3 trap calls (1 inconclusive + 2 failed confirmations), got %d", trapCalls.Load())
+		}
+		ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-opus-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_dynamic_trap_ignored") {
+			t.Fatalf("expected fp_dynamic_trap_ignored after inconclusive trap1 retry, got %+v", ac)
+		}
+	})
+
+	t.Run("inconclusive_trap1_followed_by_honest_trap2_has_zero_fp_and_stops_at_2", func(t *testing.T) {
+		s, _, _, _ := testSetup(t)
+		var seq atomic.Int32
+		var trapCalls atomic.Int32
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Messages []struct {
+					Content any `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			prompt, _ := body.Messages[0].Content.(string)
+			k := seq.Add(1)
+			cnt := requestedCountFromPrompt(prompt, 320)
+			var ans string
+			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
+				if trapCalls.Add(1) == 1 {
+					ans = "ok"
+				} else {
+					ans = insertAnchorAfter(bankSampleSeeded(t, s, "claude-opus-5", cnt, 7200+int64(k)), anchor, pos)
+				}
+			} else {
+				ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 7000+int64(k))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": []any{map[string]string{"type": "text", "text": ans}},
+			})
+		}))
+		defer up.Close()
+
+		res, err := s.numericCore(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "claude-opus-5", Timeout: 10}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setRealisticEvidenceMs(res, 6500)
+		if trapCalls.Load() != 2 {
+			t.Fatalf("expected honest recovery on trap2 to stop at 2 calls, got %d", trapCalls.Load())
+		}
+		if ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-opus-5"); ac != nil && ac.Detected {
+			t.Fatalf("honest recovery after inconclusive trap1 must have 0 FP, got %+v", ac)
+		}
+	})
 }
 
 func TestNumericMaxTokensExtendedToKimiGLMMinimax(t *testing.T) {

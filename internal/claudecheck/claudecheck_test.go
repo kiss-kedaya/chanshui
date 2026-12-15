@@ -921,8 +921,8 @@ func TestCanaryRangeHijackDetectsHijackerAndPassesClean(t *testing.T) {
 	if failCheck.Pass || failCheck.Skipped || !strings.Contains(failCheck.Detail, "劫持") {
 		t.Fatalf("comma-hijacked 1..355 output must fail: %+v", failCheck)
 	}
-	if seenMaxTokens != 2048 {
-		t.Fatalf("canaryRangeHijack max_tokens = %d, want 2048", seenMaxTokens)
+	if seenMaxTokens != 3072 {
+		t.Fatalf("canaryRangeHijack max_tokens = %d, want 3072", seenMaxTokens)
 	}
 	if strings.Contains(seenPrompt, "RMZK") || strings.Contains(seenPrompt, "CHK_") {
 		t.Fatalf("prompt must not contain literal expected canary or CHK_: %q", seenPrompt)
@@ -993,9 +993,11 @@ func TestToolRangeHijackCatchesToolStrippingAndPassesClean(t *testing.T) {
 	// but strips tool_use (tools=0) and injects bare comma integers on [1..355] -> FAIL.
 	var mu sync.Mutex
 	var ctrlPrompt, trapPrompt string
+	var seenToolMaxTokens int
 	hijackCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
 		p := content(body)
 		mu.Lock()
+		seenToolMaxTokens, _ = body["max_tokens"].(int)
 		if strings.Contains(p, "1 到 354") {
 			ctrlPrompt = p
 			mu.Unlock()
@@ -1008,6 +1010,9 @@ func TestToolRangeHijackCatchesToolStrippingAndPassesClean(t *testing.T) {
 	failCheck := toolRangeHijack(context.Background(), hijackCaller, "claude-opus-5-5", 10)
 	if failCheck.Pass || failCheck.Skipped || !strings.Contains(failCheck.Detail, "tools=0") {
 		t.Fatalf("expected tool-stripping hijack fail, got %+v", failCheck)
+	}
+	if seenToolMaxTokens != 4096 {
+		t.Fatalf("toolRangeHijack max_tokens = %d, want 4096", seenToolMaxTokens)
 	}
 	if !strings.Contains(ctrlPrompt, "生成 120 个") || !strings.Contains(trapPrompt, "生成 120 个") {
 		t.Fatalf("both arms must share same count 120: ctrl=%q trap=%q", ctrlPrompt, trapPrompt)

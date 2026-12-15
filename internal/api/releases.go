@@ -63,6 +63,13 @@ var (
 
 var bundledReleases = []ReleaseItem{
 	{
+		Tag: "v0.1.123", Title: "掺水？ v0.1.123", PublishedAt: "2026-12-15T00:45:00Z", Date: "2026-12-15",
+		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.123",
+		Items: []string{
+			"封堵动态陷阱混池、跨类组合与截断漏网漏洞，提升工具劫持探测预算",
+		},
+	},
+	{
 		Tag: "v0.1.122", Title: "掺水？ v0.1.122", PublishedAt: "2026-12-14T21:10:00Z", Date: "2026-12-15",
 		URL: "https://github.com/kiss-kedaya/chanshui/releases/tag/v0.1.122",
 		Items: []string{
