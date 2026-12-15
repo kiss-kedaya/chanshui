@@ -1,4 +1,4 @@
-import type { DetectVerdict } from "@/lib/api";
+import type { DetectVerdict, Probe } from "@/lib/api";
 
 // Formatting only: scoring and fingerprint inference remain on the Go backend.
 export function reportHost(base: string): string {
@@ -1337,4 +1337,155 @@ export function gptChannelChips(v: DetectVerdict): Chip[] {
   }
 
   return out;
+}
+
+export interface AbortedReportInfo {
+  isPreflightAbort: boolean;
+  isCancelled: boolean;
+  message: string;
+  hintKey: string;
+  httpStatus: number | null;
+}
+
+function hasAnySectionData(v: DetectVerdict | null | undefined): boolean {
+  if (!v) return false;
+  return Boolean(
+    v.fingerprint ||
+      v.injection ||
+      v.iq ||
+      v.vision ||
+      v.tools ||
+      v.web ||
+      v.thinking ||
+      v.knowledge ||
+      v.cache ||
+      v.claude_deep ||
+      v.force_cache ||
+      v.deepseek_official ||
+      v.kimi_kvv ||
+      v.gpt_official ||
+      v.tokenizer ||
+      v.identity_signals ||
+      v.token_inflation ||
+      v.pelican ||
+      v.anticheat?.detected,
+  );
+}
+
+function abortTroubleshootingHint(message: string, isCancelled: boolean): { hintKey: string; httpStatus: number | null } {
+  if (isCancelled) {
+    return {
+      hintKey: "本次检测已被手动停止，未生成有效评分；可直接返回首页重新发起检测。",
+      httpStatus: null,
+    };
+  }
+  const m = message.match(/HTTP\s+(\d{3})/i);
+  const httpStatus = m ? Number(m[1]) : null;
+  const lower = message.toLowerCase();
+  if (
+    lower.includes("claude code") ||
+    lower.includes("codex") ||
+    lower.includes("仅允许官方")
+  ) {
+    return {
+      hintKey: "上游分组限制仅允许官方客户端访问，自动兼容模拟仍被拒绝；请换用支持标准 API 的分组或直连通道。",
+      httpStatus,
+    };
+  }
+  if (
+    httpStatus === 404 ||
+    lower.includes("not configured") ||
+    lower.includes("model not found") ||
+    lower.includes("does not exist") ||
+    lower.includes("不支持此模型")
+  ) {
+    return {
+      hintKey: "上游网关未配置该模型名：请返回首页点击「从当前网关拉取」选择实际可用模型名，或核对中转站模型映射。",
+      httpStatus,
+    };
+  }
+  if (
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    lower.includes("invalid token") ||
+    lower.includes("unauthorized") ||
+    lower.includes("insufficient") ||
+    lower.includes("余额") ||
+    lower.includes("额度") ||
+    lower.includes("拒绝鉴权")
+  ) {
+    return {
+      hintKey: "上游拒绝鉴权或余额不足：请检查 API Key 是否有效、分组权限是否放行该模型，以及账户余额是否充足。",
+      httpStatus,
+    };
+  }
+  if (
+    httpStatus === 502 ||
+    httpStatus === 503 ||
+    httpStatus === 504 ||
+    lower.includes("no such host") ||
+    lower.includes("connection refused") ||
+    lower.includes("connection reset") ||
+    lower.includes("timeout") ||
+    lower.includes("超时")
+  ) {
+    return {
+      hintKey: "上游接口连接异常或临时不可用：请确认接口地址可公网访问、TLS 证书正常后稍后重试。",
+      httpStatus,
+    };
+  }
+  return {
+    hintKey: "本次检测在预检阶段即遭上游拒绝，未能采集任何有效数据；请核对接口地址、密钥或模型名后重新检测。",
+    httpStatus,
+  };
+}
+
+// Detects a finished report that aborted completely with zero section data
+// (both new reports carrying verdict.abort_error and historical preflight-aborted
+// partial reports where 100% of probes failed and verdict.total is null).
+export function resolveAbortedReport(
+  status: string | undefined,
+  verdict: DetectVerdict | null | undefined,
+  probes: Probe[] | undefined,
+): AbortedReportInfo | null {
+  if (status === "queued" || status === "running") return null;
+  if (verdict?.total) return null;
+
+  const explicit = (verdict?.abort_error || "").trim();
+  if (explicit) {
+    const isCancelled = status === "cancelled";
+    const { hintKey, httpStatus } = abortTroubleshootingHint(explicit, isCancelled);
+    return {
+      isPreflightAbort: true,
+      isCancelled,
+      message: explicit,
+      hintKey,
+      httpStatus,
+    };
+  }
+
+  const list = probes ?? [];
+  if (list.length === 0 || hasAnySectionData(verdict)) return null;
+  const allTerminatedFailed = list.every(
+    (p) => p.status === "error" || p.status === "cancelled",
+  );
+  if (!allTerminatedFailed) return null;
+
+  const isCancelled =
+    status === "cancelled" || list.every((p) => p.status === "cancelled");
+  const firstErr = (list.find((p) => p.error?.trim())?.error || "").trim();
+  const isPreflightAbort =
+    !isCancelled &&
+    (/^整单失败[:：]/.test(firstErr) ||
+      (Boolean(firstErr) && list.every((p) => (p.error || "").trim() === firstErr)));
+  const message =
+    firstErr || (isCancelled ? "检测已停止" : "上游请求全部失败，未能采集有效数据");
+  const { hintKey, httpStatus } = abortTroubleshootingHint(message, isCancelled);
+  return {
+    isPreflightAbort,
+    isCancelled,
+    message,
+    hintKey,
+    httpStatus,
+  };
 }

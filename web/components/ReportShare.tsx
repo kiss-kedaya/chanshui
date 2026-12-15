@@ -24,6 +24,7 @@ export interface ReportShareProps {
   onSiteAliasChange?: (next: string) => void;
   onExportJSON?: () => void;
   verifyParam?: string;
+  aborted?: boolean;
   modalOpen?: boolean;
   onModalOpenChange?: (open: boolean) => void;
 }
@@ -55,6 +56,7 @@ export default function ReportShare({
   onSiteAliasChange,
   onExportJSON,
   verifyParam,
+  aborted = false,
   modalOpen,
   onModalOpenChange,
 }: ReportShareProps) {
@@ -91,7 +93,7 @@ export default function ReportShare({
     };
   }, []);
 
-  const canExportCert = Boolean(verdict && model);
+  const canExportCert = Boolean(verdict && model && !aborted);
   const verifyUrl = useMemo(() => fallbackVerifyUrl(id, cert), [id, cert]);
   const shortCertNo = useMemo(() => {
     if (cert?.cert_no) return cert.cert_no;

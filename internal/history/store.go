@@ -224,7 +224,8 @@ func (s *Store) ListBefore(limit int, before int64) ([]Summary, error) {
 		CAST(json_extract(verdict_json, '$.usage.total_tokens') AS INTEGER)
 		FROM detections WHERE expires_at > ?
 		AND source != 'api'
-		AND COALESCE(total_score, iq_score, -1) != 0`
+		AND COALESCE(total_score, iq_score, -1) != 0
+		AND NOT (status IN ('partial', 'failed', 'cancelled', 'interrupted') AND total_score IS NULL AND iq_score IS NULL)`
 	args := []any{time.Now().Unix()}
 	if before > 0 {
 		query += " AND id < ?"

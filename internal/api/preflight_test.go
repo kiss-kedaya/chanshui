@@ -55,8 +55,49 @@ func TestPreflightAbortsOnUnknownModel(t *testing.T) {
 	if task.Status != "partial" || !strings.Contains(task.Probes[0].Error, "整单失败") {
 		t.Fatalf("task = %+v", task.Probes)
 	}
+	if !strings.Contains(task.Verdict.AbortError, "整单失败") {
+		t.Fatalf("expected Verdict.AbortError populated, got %q", task.Verdict.AbortError)
+	}
+	if task.Verdict.Timing == nil || task.Verdict.Timing.FinishedAt == "" {
+		t.Fatalf("expected Timing.FinishedAt populated, got %+v", task.Verdict.Timing)
+	}
 	if strings.Count(task.Probes[0].Error, "已尝试") != 1 {
 		t.Fatalf("preflight 404 model error must not double-wrap FriendlyError: %q", task.Probes[0].Error)
+	}
+}
+
+func TestRetryAfterPreflightAbortRerunsPreflightFast(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(404)
+		fmt.Fprint(w, `{"error":{"type":"new_api_error","message":"Model deepseek-v4.1-flash-1214 is not configured"}}`)
+	}))
+	defer up.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	task := &Task{
+		Source:  "web",
+		Status:  "running",
+		Verdict: Verdict{AbortError: "整单失败：HTTP 404", Timing: &Timing{Runs: 1}},
+		Probes: []Probe{
+			{ID: "fingerprint", Status: "queued"},
+			{ID: "injection", Status: "queued"},
+			{ID: "tools", Status: "queued"},
+		},
+		cancel:  cancel,
+		answers: map[string]QuestionResult{},
+	}
+	s.run(ctx, task, Request{Model: "deepseek-v4.1-flash-1214", BaseURL: up.URL, Timeout: 10}, map[string]bool{
+		"fingerprint": true, "injection": true, "tools": true,
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("retry of preflight-aborted task should fail fast in 1 preflight call, got %d", calls.Load())
+	}
+	if task.Status != "partial" || !strings.Contains(task.Verdict.AbortError, "404") {
+		t.Fatalf("expected AbortError with 404, got status=%q abort=%q", task.Status, task.Verdict.AbortError)
 	}
 }
 

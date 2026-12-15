@@ -4487,6 +4487,14 @@ tr:hover td {
 .result-skeleton {
   min-height: 133px;
 }
+.result-skeleton.is-empty {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+.result-skeleton.is-empty .muted {
+  margin-top: 0;
+}
 .skeleton-line {
   display: block;
   height: 9px;
@@ -5063,6 +5071,47 @@ tr:hover td {
 }
 .score-hero.is-pending .progress-track {
   margin: 14px 0 12px;
+}
+.score-hero.is-aborted {
+  display: grid;
+  gap: 12px;
+}
+.sh-aborted-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sh-abort-code {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--bad) 32%, transparent);
+}
+.sh-abort-error {
+  margin-top: 2px;
+}
+.sh-abort-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.sh-abort-actions a {
+  text-decoration: none;
+}
+.timeline-abort-fold {
+  margin-top: 12px;
+}
+.timeline-abort-fold .probe-grid {
+  margin-top: 10px;
 }
 .sh-count {
   margin-left: 12px;

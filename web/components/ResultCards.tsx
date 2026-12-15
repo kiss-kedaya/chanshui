@@ -18,6 +18,7 @@ import {
   modelFamily,
   presentedTotal,
   probabilityVisible,
+  resolveAbortedReport,
   resolveFingerprintState,
   thinkingHasFreshSignature,
   thinkingHasStaleSignature,
@@ -534,6 +535,7 @@ function knowledgeLabel(k: { label?: string; cutoff?: string; correct?: number; 
 export default function ResultCards({
   verdict: v,
   model,
+  status,
   loading = false,
   collapsePendingSkeletons = false,
   showCache = false,
@@ -549,6 +551,7 @@ export default function ResultCards({
 }: {
   verdict: DetectVerdict;
   model?: string;
+  status?: string;
   loading?: boolean;
   collapsePendingSkeletons?: boolean;
   showCache?: boolean;
@@ -647,6 +650,52 @@ export default function ResultCards({
       }
     : v;
   const anticheat = v.anticheat;
+  const aborted = !loading ? resolveAbortedReport(status, v, probes) : null;
+  if (aborted) {
+    return (
+      <div ref={resultsRef} className="results results-settled">
+        <section
+          id="card-aborted"
+          className="result-card score-hero is-aborted"
+          data-level={aborted.isCancelled ? "unknown" : "fake"}
+        >
+          <div className="sh-aborted-head">
+            <h2 className="sh-kicker">
+              {aborted.isCancelled
+                ? tr("检测已停止")
+                : aborted.isPreflightAbort
+                  ? tr("预检已中止")
+                  : tr("检测未完成")}
+            </h2>
+            {aborted.httpStatus != null && (
+              <span className="sh-abort-code is-pill">HTTP {aborted.httpStatus}</span>
+            )}
+          </div>
+          <p className="sh-headline">
+            {aborted.isCancelled
+              ? tr("检测已停止，未生成评分")
+              : tr("检测失败 · 上游拒绝请求")}
+          </p>
+          <p className="sh-lede">{tr(aborted.hintKey)}</p>
+          <div className="sh-abort-error">
+            <ErrorFold text={aborted.message} />
+          </div>
+          <div className="sh-abort-actions">
+            <a
+              className="btn-primary"
+              href={model ? "/?model=" + encodeURIComponent(model) : "/"}
+            >
+              <Icon name="refresh" width="14" height="14" />
+              <span>{tr("修改配置重新检测")}</span>
+            </a>
+            <a className="btn-secondary" href="/history">
+              <span>{tr("查看全部报告")}</span>
+            </a>
+          </div>
+        </section>
+      </div>
+    );
+  }
   const sectionSet = v.sections && v.sections.length > 0 ? new Set(v.sections) : null;
   const collapseEmpty = collapsePendingSkeletons && loading;
   const wantSection = (id: string) => !sectionSet || sectionSet.has(id);
@@ -810,7 +859,7 @@ export default function ResultCards({
           </span>
         </div>
         {!f ? (
-          <ResultSkeleton label={loading ? tr("指纹检测中…") : tr("暂无结果")} />
+          <ResultSkeleton label={loading ? tr("指纹检测中…") : tr("暂无结果")} active={loading} />
         ) : (
           <>
             {f.error ? (
@@ -956,7 +1005,7 @@ export default function ResultCards({
           </span>
         </div>
         {!a ? (
-          <ResultSkeleton label={loading ? tr("采样中…") : tr("暂无结果")} />
+          <ResultSkeleton label={loading ? tr("采样中…") : tr("暂无结果")} active={loading} />
         ) : a.error ? (
           <ErrorFold text={a.error} />
         ) : (
@@ -1144,7 +1193,7 @@ export default function ResultCards({
             </span>
           </div>
           {!t ? (
-            <ResultSkeleton label={loading ? tr("等待思维链…") : tr("暂无结果")} />
+            <ResultSkeleton label={loading ? tr("等待思维链…") : tr("暂无结果")} active={loading} />
           ) : t.error || t.err ? (
             <ErrorFold text={t.error || t.err || ""} />
           ) : (
@@ -1343,7 +1392,7 @@ export default function ResultCards({
             </span>
           </div>
           {!dso ? (
-            <ResultSkeleton label={loading ? tr("原厂通道鉴定中…") : tr("暂无结果")} />
+            <ResultSkeleton label={loading ? tr("原厂通道鉴定中…") : tr("暂无结果")} active={loading} />
           ) : dso.error && !(dso.checks?.length) ? (
             <ErrorFold text={dso.error} />
           ) : (
@@ -1454,7 +1503,7 @@ export default function ResultCards({
             </span>
           </div>
           {!kvv ? (
-            <ResultSkeleton label={loading ? tr("Kimi KVV 校验中…") : tr("暂无结果")} />
+            <ResultSkeleton label={loading ? tr("Kimi KVV 校验中…") : tr("暂无结果")} active={loading} />
           ) : kvv.error && !(kvv.checks?.length) ? (
             <ErrorFold text={kvv.error} />
           ) : (
@@ -1578,7 +1627,7 @@ export default function ResultCards({
             </span>
           </div>
           {!gpo ? (
-            <ResultSkeleton label={loading ? tr("GPT 官方协议核验中…") : tr("暂无结果")} />
+            <ResultSkeleton label={loading ? tr("GPT 官方协议核验中…") : tr("暂无结果")} active={loading} />
           ) : gpo.error && !(gpo.checks?.length) ? (
             <ErrorFold text={gpo.error} />
           ) : (
@@ -1682,7 +1731,7 @@ export default function ResultCards({
             </span>
           </div>
           {!tok ? (
-            <ResultSkeleton label={loading ? tr("分词器探测中…") : tr("暂无结果")} />
+            <ResultSkeleton label={loading ? tr("分词器探测中…") : tr("暂无结果")} active={loading} />
           ) : (
             (() => {
               const statusMap: Record<string, { text: string; cls: string }> = {
@@ -1788,7 +1837,7 @@ export default function ResultCards({
             </span>
           </div>
           {!idSig ? (
-            <ResultSkeleton label={loading ? tr("API 物理身份探测中…") : tr("暂无结果")} />
+            <ResultSkeleton label={loading ? tr("API 物理身份探测中…") : tr("暂无结果")} active={loading} />
           ) : (
             (() => {
               const statusMap: Record<string, { text: string; cls: string }> = {
@@ -1894,7 +1943,7 @@ export default function ResultCards({
             </span>
           </div>
           {!inflation ? (
-            <ResultSkeleton label={loading ? tr("Token 膨胀检测中…") : tr("暂无结果")} />
+            <ResultSkeleton label={loading ? tr("Token 膨胀检测中…") : tr("暂无结果")} active={loading} />
           ) : inflation.error && !(inflation.rounds?.length) ? (
             <ErrorFold text={inflation.error} />
           ) : inflation.method === "multiturn_conservation_v2" ? (
@@ -2278,7 +2327,7 @@ export default function ResultCards({
           </span>
         </div>
         {!q || (loading && q.per_question.length === 0) ? (
-          <ResultSkeleton label={loading ? tr("推理测试中…") : tr("暂无结果")} />
+          <ResultSkeleton label={loading ? tr("推理测试中…") : tr("暂无结果")} active={loading} />
         ) : (
           (() => {
             const iqProbes = (probes || []).filter((p) => /^Q\d+$/i.test(p.id));
@@ -2429,7 +2478,7 @@ export default function ResultCards({
             </span>
           </div>
           {!vision ? (
-            <ResultSkeleton label={loading ? tr("识图测试中…") : tr("暂无结果")} />
+            <ResultSkeleton label={loading ? tr("识图测试中…") : tr("暂无结果")} active={loading} />
           ) : (
             <>
               <div className="metric-line">
@@ -2526,7 +2575,7 @@ export default function ResultCards({
             </span>
           </div>
           {!result ? (
-            <ResultSkeleton label={loading ? tr("检测中…") : tr("暂无结果")} />
+            <ResultSkeleton label={loading ? tr("检测中…") : tr("暂无结果")} active={loading} />
           ) : result.error ? (
             <ErrorFold text={result.error} />
           ) : (
@@ -2554,7 +2603,7 @@ export default function ResultCards({
           <h3>{tr("知识截止日期")}</h3>
         </div>
         {!knowledge ? (
-          <ResultSkeleton label={loading ? tr("知识截止探针中…") : tr("暂无结果")} />
+          <ResultSkeleton label={loading ? tr("知识截止探针中…") : tr("暂无结果")} active={loading} />
         ) : knowledge.error ? (
           <ErrorFold text={knowledge.error} />
         ) : (
@@ -2596,7 +2645,7 @@ export default function ResultCards({
           </span>
         </div>
         {!v.cache ? (
-          <ResultSkeleton label={loading ? tr("缓存验证中…") : tr("暂无结果")} />
+          <ResultSkeleton label={loading ? tr("缓存验证中…") : tr("暂无结果")} active={loading} />
         ) : v.cache.error ? (
           <ErrorFold text={v.cache.error} />
         ) : (

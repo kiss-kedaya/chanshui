@@ -772,3 +772,63 @@ test("GPT official card, channel chips, buying decision strip, and quick cert ac
   assert.doesNotMatch(compactHtml, /预览证书/);
   assert.doesNotMatch(compactHtml, /复制战报 MD/);
 });
+
+test("preflight-aborted report renders clear failure hero instead of stuck skeleton cards and collapses duplicate timeline errors", () => {
+  const err404 =
+    "整单失败：上游不支持此模型的 API 路径（HTTP 404）；已尝试 1 次\nHTTP 404 new_api_error Model deepseek-v4.1-flash-1214 is not configured";
+  const probes = [
+    { id: "fingerprint", name: "模型指纹归因", status: "error", ms: 0, error: err404 },
+    { id: "injection", name: "注入大小", status: "error", ms: 0, error: err404 },
+    { id: "tools", name: "工具调用检测", status: "error", ms: 0, error: err404 },
+  ];
+  // Historical preflight-aborted report (no abort_error field, total=null, all probes failed)
+  const legacyHtml = render(
+    {
+      protocol: "auto",
+      tools: null,
+      web: null,
+      injection: null,
+      fingerprint: null,
+      thinking: null,
+      vision: null,
+      cache: null,
+      knowledge: null,
+      iq: null,
+      total: null,
+    },
+    { model: "deepseek-v4.1-flash-1214", status: "partial", loading: false, probes },
+  );
+  assert.match(legacyHtml, /id="card-aborted"/);
+  assert.match(legacyHtml, /检测失败 · 上游拒绝请求/);
+  assert.match(legacyHtml, /HTTP 404/);
+  assert.match(legacyHtml, /从当前网关拉取/);
+  assert.match(legacyHtml, /修改配置重新检测/);
+  assert.doesNotMatch(legacyHtml, /result-skeleton/);
+  assert.doesNotMatch(legacyHtml, /暂无结果/);
+
+  // New preflight-aborted report with explicit abort_error
+  const explicitHtml = render(
+    { abort_error: "整单失败：上游拒绝鉴权，请检查密钥与模型权限（HTTP 401）；已尝试 1 次", total: null },
+    { model: "gpt-6.3-astra", status: "partial", loading: false, probes: [] },
+  );
+  assert.match(explicitHtml, /id="card-aborted"/);
+  assert.match(explicitHtml, /HTTP 401/);
+  assert.match(explicitHtml, /上游拒绝鉴权或余额不足/);
+
+  // ProbeTimeline collapses identical preflight-abort errors into a fold
+  const ProbeTimeline = loadModule("../components/ProbeTimeline.tsx").default;
+  const tlHtml = renderToStaticMarkup(
+    React.createElement(ProbeTimeline, { status: "partial", probes }),
+  );
+  assert.match(tlHtml, /预检失败，已中止全部探针/);
+  assert.match(tlHtml, /timeline-abort-fold/);
+  assert.match(tlHtml, /查看被中止的 3 项探针明细/);
+  assert.doesNotMatch(tlHtml, /报告已生成，部分请求失败/);
+
+  // Sidebar never renders terminal null-score rows as pending
+  const SidebarMod = loadModule("../components/Sidebar.tsx");
+  assert.equal(SidebarMod.sidebarBadgeTone({ status: "running", total_score: null, iq_score: null }), " is-pending");
+  assert.equal(SidebarMod.sidebarBadgeTone({ status: "partial", total_score: null, iq_score: null }), " is-bad");
+  assert.equal(SidebarMod.isLiveHistoryStatus("running"), true);
+  assert.equal(SidebarMod.isLiveHistoryStatus("partial"), false);
+});

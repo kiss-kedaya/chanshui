@@ -229,6 +229,18 @@ func TestListHidesZeroScoresButKeepsOpenAndLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = s.db.Exec("UPDATE detections SET status='running' WHERE id=?", openID); err != nil {
+		t.Fatal(err)
+	}
+	aborted := sampleRecord(1)
+	aborted.IQScore = nil
+	abortedID, err := s.Save(aborted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("UPDATE detections SET status='partial' WHERE id=?", abortedID); err != nil {
+		t.Fatal(err)
+	}
 	good := sampleRecord(2)
 	good.IQScore = intPtr(80)
 	goodID, err := s.Save(good)
@@ -246,12 +258,16 @@ func TestListHidesZeroScoresButKeepsOpenAndLookup(t *testing.T) {
 	for _, item := range list {
 		got[item.ID] = true
 	}
-	if got[zeroID] || !got[openID] || !got[goodID] {
-		t.Fatalf("list ids = %v, want open %d and good %d only", got, openID, goodID)
+	if got[zeroID] || got[abortedID] || !got[openID] || !got[goodID] {
+		t.Fatalf("list ids = %v, want open %d and good %d only (excluding zero %d and aborted %d)", got, openID, goodID, zeroID, abortedID)
 	}
 	rec, err := s.Get(zeroID)
 	if err != nil || rec.IQScore == nil || *rec.IQScore != 0 {
 		t.Fatalf("zero report lookup = %+v %v", rec, err)
+	}
+	abortedRec, err := s.Get(abortedID)
+	if err != nil || abortedRec.Status != "partial" {
+		t.Fatalf("aborted report direct lookup = %+v %v", abortedRec, err)
 	}
 }
 

@@ -551,6 +551,7 @@ export interface DetectVerdict {
   timing?: { started_at: string; finished_at?: string; total_ms: number; last_run_ms: number; runs: number };
   usage?: UsageSummary | null;
   protocol?: string;
+  abort_error?: string;
   client_mimic?: "claude_code" | "codex_cli" | string;
   client_mimic_note?: string;
   sections?: string[];

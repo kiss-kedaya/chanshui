@@ -22,6 +22,7 @@ import {
   presentedTotal,
   reportPath,
   reportVerdict,
+  resolveAbortedReport,
   resolveFingerprintState,
   setSiteAlias,
   thinkingHasFreshSignature,
@@ -593,7 +594,11 @@ function ReportIndex() {
     }
   }
 
-  const rows = (items || []).filter((row) => (row.total_score ?? row.iq_score) !== 0 || row.anticheat_detected);
+  const rows = (items || []).filter((row) => {
+    const score = row.total_score ?? row.iq_score;
+    if (score == null) return !row.status || row.status === "queued" || row.status === "running";
+    return score !== 0 || row.anticheat_detected;
+  });
   const isFlaggedRow = (row: HistorySummary) => {
     const score = row.total_score ?? row.iq_score;
     return Boolean(row.anticheat_detected || (score != null && score < 60));
@@ -996,6 +1001,8 @@ function HistoryDetailInner() {
     : null);
 
   const isActive = Boolean(data && ["queued", "running"].includes(data.status));
+  const abortedReport =
+    data && !isActive ? resolveAbortedReport(data.status, data.verdict_json, data.probes) : null;
   const failedProbesCount = data
     ? (data.probes || []).filter((p) => p.status === "error" || p.status === "cancelled").length
     : 0;
@@ -1111,6 +1118,7 @@ function HistoryDetailInner() {
             onSiteAliasChange={handleAliasChange}
             onExportJSON={exportJSON}
             verifyParam={verifySig}
+            aborted={Boolean(abortedReport)}
             modalOpen={certModalOpen}
             onModalOpenChange={setCertModalOpen}
           />
@@ -1134,7 +1142,7 @@ function HistoryDetailInner() {
           verifySig={verifySig}
         />
       )}
-      {data && !isActive && failedProbesCount > 0 && (
+      {data && !isActive && !abortedReport && failedProbesCount > 0 && (
         <RetryFailedBar
           reportId={data.report_id}
           failedCount={failedProbesCount}
@@ -1155,6 +1163,7 @@ function HistoryDetailInner() {
         <ResultCards
           verdict={data.verdict_json}
           model={data.model}
+          status={data.status}
           loading={isActive}
           collapsePendingSkeletons={isActive}
           showCache={data.probes?.some((p) => p.id === "cache")}

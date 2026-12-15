@@ -19,12 +19,18 @@ function isAbort(e: unknown): boolean {
   return Boolean(e && typeof e === "object" && (e as { name?: string }).name === "AbortError");
 }
 
+export function isLiveHistoryStatus(status?: string): boolean {
+  return !status || status === "queued" || status === "running";
+}
+
 export function sidebarBadgeTone(
-  item: Pick<HistorySummary, "anticheat_detected" | "total_score" | "iq_score">,
+  item: Pick<HistorySummary, "anticheat_detected" | "total_score" | "iq_score" | "status">,
 ): string {
   if (item.anticheat_detected) return " is-bad";
   const score = item.total_score ?? item.iq_score;
-  if (score == null) return " is-pending";
+  if (score == null) {
+    return isLiveHistoryStatus(item.status) ? " is-pending" : " is-bad";
+  }
   if (score >= 85) return " is-ok";
   if (score >= 60) return " is-warn";
   return " is-bad";
@@ -111,6 +117,7 @@ export default function Sidebar() {
           prev.every(
             (x, i) =>
               x.id === next[i].id &&
+              x.status === next[i].status &&
               x.model === next[i].model &&
               x.total_score === next[i].total_score &&
               x.iq_score === next[i].iq_score &&
@@ -203,7 +210,11 @@ export default function Sidebar() {
     void refresh(true);
   }, [pathname, refresh]);
 
-  const visibleItems = items.filter((x) => (x.total_score ?? x.iq_score) !== 0 || x.anticheat_detected);
+  const visibleItems = items.filter((x) => {
+    const score = x.total_score ?? x.iq_score;
+    if (score == null) return isLiveHistoryStatus(x.status);
+    return score !== 0 || x.anticheat_detected;
+  });
 
   useEffect(() => {
     syncScrollCue();
@@ -341,12 +352,29 @@ export default function Sidebar() {
                 </div>
                 <div className="history-meta">
                   <div className="history-badges">
-                    <b className={"hist-badge" + badgeTone} title={x.total_score == null ? tr("旧报告只有推理分") : tr("总分")}>
+                    <b
+                      className={"hist-badge" + badgeTone}
+                      title={
+                        score == null
+                          ? isLiveHistoryStatus(x.status)
+                            ? tr("检测进行中")
+                            : tr("检测失败")
+                          : x.total_score == null
+                            ? tr("旧报告只有推理分")
+                            : tr("总分")
+                      }
+                    >
                       {score == null ? (
-                        <>
-                          <i className="live-dot live-dot--pending" aria-hidden="true" />
-                          {tr("待完成")}
-                        </>
+                        isLiveHistoryStatus(x.status) ? (
+                          <>
+                            <i className="live-dot live-dot--pending" aria-hidden="true" />
+                            {tr("待完成")}
+                          </>
+                        ) : x.status === "cancelled" ? (
+                          tr("已停止")
+                        ) : (
+                          tr("检测失败")
+                        )
                       ) : (
                         tr("{n} 分", { n: score })
                       )}

@@ -24,6 +24,13 @@ export default function ProbeTimeline({
     (p) => !["queued", "running"].includes(p.status),
   ).length;
   const active = ["queued", "running"].includes(status);
+  const allError =
+    !active && probes.length > 0 && probes.every((p) => p.status === "error");
+  const firstProbeErr = (probes[0]?.error || "").trim();
+  const isUnifiedAbort =
+    allError &&
+    Boolean(firstProbeErr) &&
+    probes.every((p) => (p.error || "").trim() === firstProbeErr);
   const ratio = probes.length ? finished / probes.length : 0;
   const ringR = 19;
   const ringC = 2 * Math.PI * ringR;
@@ -34,11 +41,15 @@ export default function ProbeTimeline({
         ? tr("正在收集证据")
         : status === "cancelled"
           ? tr("检测已停止")
-          : status === "partial"
-            ? tr("报告已生成，部分请求失败")
-            : status === "interrupted"
-              ? tr("检测已中断")
-              : tr("检测报告已生成");
+          : isUnifiedAbort
+            ? tr("预检失败，已中止全部探针")
+            : allError
+              ? tr("检测失败，所有探针均未完成")
+              : status === "partial"
+                ? tr("报告已生成，部分请求失败")
+                : status === "interrupted"
+                  ? tr("检测已中断")
+                  : tr("检测报告已生成");
   return (
     <section
       id="probe-timeline"
@@ -99,6 +110,32 @@ export default function ProbeTimeline({
       >
         <div style={{ transform: "scaleX(" + ratio + ")" }} />
       </div>
+      {isUnifiedAbort ? (
+        <details className="fold timeline-abort-fold">
+          <summary>{tr("查看被中止的 {n} 项探针明细", { n: probes.length })}</summary>
+          <div className="probe-grid">
+            {probes.map((p, i) => (
+              <div key={p.id} className={"probe probe-" + p.status}>
+                <span className="probe-index">
+                  {String(i + 1).padStart(2, "0")}
+                </span>
+                <span className="probe-name">
+                  {/^Q\d+$/.test(p.id)
+                    ? "Q" +
+                      (questionProbes.findIndex((q) => q.id === p.id) + 1) +
+                      " · "
+                    : ""}
+                  {tr(p.name)}
+                </span>
+                <small className="probe-state">
+                  <span className="probe-dot is-round" />
+                  {tr("已中止")}
+                </small>
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : (
       <div className="probe-grid">
         {probes.map((p, i) => (
           <div key={p.id} className={"probe probe-" + p.status}>
@@ -129,6 +166,7 @@ export default function ProbeTimeline({
           </div>
         ))}
       </div>
+      )}
       {retrySlot}
       <span className="sr-only" role="status">
         {tr("{title}，已完成 {done} 项，共 {total} 项", { title, done: finished, total: probes.length })}

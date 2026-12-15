@@ -678,6 +678,8 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	if t.Verdict.Timing != nil {
 		previousMs, runs = t.Verdict.Timing.TotalMs, t.Verdict.Timing.Runs
 	}
+	wasPreflightAborted := strings.TrimSpace(t.Verdict.AbortError) != ""
+	t.Verdict.AbortError = ""
 	t.Verdict.Timing = &Timing{StartedAt: started.UTC().Format(time.RFC3339Nano), TotalMs: previousMs, Runs: runs + 1}
 	if t.Verdict.Usage != nil {
 		t.baseUsage = *t.Verdict.Usage
@@ -705,12 +707,13 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		}
 		t.mu.Unlock()
 	}
-	if clientErr == nil && (selected == nil || (t.Source != "api" && runs == 0 && len(t.Verdict.Sections) > 0)) {
-		// Full fresh runs and scoped web runs (e.g. iq_vision_only) run one tiny
-		// preflight check; retries restore Verdict.ClientMimic and public API section calls skip it.
+	if clientErr == nil && (selected == nil || wasPreflightAborted || (t.Source != "api" && runs == 0 && len(t.Verdict.Sections) > 0)) {
+		// Full fresh runs, retries of preflight-aborted tasks, and scoped web runs
+		// run one tiny preflight check; partial retries restore Verdict.ClientMimic
+		// and public API section calls skip it.
 		mimicMode, mimicNote, abortMsg := s.preflight(ctx, &g, q)
 		if abortMsg != "" {
-			s.abortTask(t, redact(abortMsg, q.Key))
+			s.abortTask(t, redact(abortMsg, q.Key), started, previousMs)
 			return
 		}
 		if mimicMode != "" {
@@ -1708,7 +1711,8 @@ func isHardDeadHostError(errText string) bool {
 }
 
 // abortTask marks every unfinished probe with the preflight error.
-func (s *Server) abortTask(t *Task, msg string) {
+func (s *Server) abortTask(t *Task, msg string, started time.Time, previousMs int64) {
+	now := time.Now()
 	t.mu.Lock()
 	for i := range t.Probes {
 		if t.Probes[i].Status == "queued" || t.Probes[i].Status == "running" {
@@ -1716,11 +1720,19 @@ func (s *Server) abortTask(t *Task, msg string) {
 			t.Probes[i].Error = msg
 		}
 	}
+	t.Verdict.AbortError = msg
 	if t.Verdict.Timing != nil {
-		t.Verdict.Timing.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		t.Verdict.Timing.FinishedAt = now.UTC().Format(time.RFC3339Nano)
+		lastMs := now.Sub(started).Milliseconds()
+		if lastMs < 0 {
+			lastMs = 0
+		}
+		t.Verdict.Timing.LastRunMs = lastMs
+		t.Verdict.Timing.TotalMs = previousMs + lastMs
 	}
+	t.refreshUsageLocked()
 	t.Status = "partial"
-	t.finished = time.Now()
+	t.finished = now
 	t.mu.Unlock()
 	s.persist(t)
 }

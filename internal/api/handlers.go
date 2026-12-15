@@ -115,6 +115,7 @@ type Verdict struct {
 	Timing           *Timing                `json:"timing,omitempty"`
 	Usage            *gateway.UsageSnapshot `json:"usage,omitempty"`
 	Protocol         string                 `json:"protocol,omitempty"`
+	AbortError       string                 `json:"abort_error,omitempty"`
 	ClientMimic      string                 `json:"client_mimic,omitempty"`
 	ClientMimicNote  string                 `json:"client_mimic_note,omitempty"`
 	Sections         []string               `json:"sections,omitempty"`
@@ -781,6 +782,7 @@ func (s *Server) retry(w http.ResponseWriter, r *http.Request) {
 	}
 	t.Status = "queued"
 	t.Warning = ""
+	// Note: keep Verdict.AbortError until run() checks whether to re-run preflight.
 	ctx, cancel := s.executionContext(q, t.ExpiresAt)
 	t.cancel = cancel
 	t.mu.Unlock()
