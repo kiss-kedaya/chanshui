@@ -169,7 +169,7 @@ func TestOpenAIIdentityCatchesNamedSwapAndSwallowedEffort(t *testing.T) {
 }
 
 func TestGeminiIdentityCatchesG3Downgrade(t *testing.T) {
-	// Claimed gemini-4-neon returning 8 prompt tokens + rejecting max_tokens=65537 -> contradiction!
+	// 1. Claimed gemini-4-neon returning 8 prompt tokens + rejecting max_tokens=65537 with cap error -> contradiction!
 	fakeG4 := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
 		if mt, _ := body["max_tokens"].(int); mt == 65537 {
 			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"max_tokens exceeds 65536"}}`)}, nil
@@ -181,12 +181,49 @@ func TestGeminiIdentityCatchesG3Downgrade(t *testing.T) {
 		t.Fatalf("expected contradiction on g3-sized gemini-4-neon, got %+v", v)
 	}
 
-	// Genuine gemini-4-neon (40 prompt tokens + accepts 65537) -> consistent!
+	// 2. Genuine gemini-4-neon (40 prompt tokens + accepts 65537) -> consistent!
 	realG4 := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
 		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"prompt_tokens": 40, "completion_tokens": 1}})}, nil
 	}}
 	vr := Run(context.Background(), realG4, "gemini-4-neon", Options{})
 	if vr.Status != "consistent" {
 		t.Fatalf("expected consistent gemini-4-neon, got %+v", vr)
+	}
+
+	// 3. Genuine gemini-4-neon behind reverse-proxy/compat relay (no 34-tok wrapper -> short_tokens=12)
+	// accepting max_tokens=65537 -> consistent with soft short_tokens check (never false Gemini 3.x accusation!).
+	compatG4 := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"prompt_tokens": 12, "completion_tokens": 1}})}, nil
+	}}
+	vc := Run(context.Background(), compatG4, "gemini-4-neon", Options{})
+	if vc.Status != "consistent" || vc.ShortTokens == nil || *vc.ShortTokens != 12 {
+		t.Fatalf("expected consistent on compat gemini-4-neon with short_tokens=12, got %+v", vc)
+	}
+	if len(vc.Checks) != 2 || !vc.Checks[0].Soft || vc.Checks[0].Pass || !vc.Checks[1].Pass {
+		t.Fatalf("expected soft short_tokens + passing output_cap, got %+v", vc.Checks)
+	}
+
+	// 4. Reverse-proxy gemini-4-neon where short_tokens=12 and output_cap times out/502s -> no_info (never contradiction!).
+	noCapG4 := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		if mt, _ := body["max_tokens"].(int); mt == 65537 {
+			return RawResponse{Status: 504}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"prompt_tokens": 12, "completion_tokens": 1}})}, nil
+	}}
+	vn := Run(context.Background(), noCapG4, "gemini-4-neon", Options{})
+	if vn.Status != "no_info" {
+		t.Fatalf("expected no_info when only soft short_tokens<=12 is observed, got %+v", vn)
+	}
+
+	// 5. Unrelated HTTP 400 (e.g. stream=false unsupported) on max_tokens=65537 -> skipped, not contradiction!
+	unrelated400 := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		if mt, _ := body["max_tokens"].(int); mt == 65537 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"stream=false is not supported on this endpoint"}}`)}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"prompt_tokens": 12, "completion_tokens": 1}})}, nil
+	}}
+	vu := Run(context.Background(), unrelated400, "gemini-4-neon", Options{})
+	if vu.Status != "no_info" || !vu.Checks[1].Skipped {
+		t.Fatalf("expected skipped output_cap and no_info on unrelated 400, got %+v", vu)
 	}
 }
