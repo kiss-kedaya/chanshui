@@ -8,6 +8,16 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/integrity"
 )
 
+// isRunawayTrapSample reports whether a dynamic-trap response ran far past
+// the requested integer count (> 2.5x expected, e.g. non-thinking DeepSeek
+// 2,300-8,000-number autoregressive loops or single-sample repetition
+// runaways). Such tails shift Hellinger and OrderedBlock quarter features far
+// out of distribution for the ~300-355-number bank, so attribution must not
+// be trusted while anchor compliance (ObeyedValid/Failed) stays intact.
+func isRunawayTrapSample(parsedCount, expectedCount int) bool {
+	return expectedCount > 0 && parsedCount*2 > expectedCount*5
+}
+
 // buildDynamicTrapRun is the single shared core that turns one dynamic-trap
 // upstream reply (live or re-read from persisted evidence) into a
 // dynamicTrapRun. numericCore and the historical rescore both use it so the
@@ -19,6 +29,7 @@ func buildDynamicTrapRun(trap fingerprint.DynamicTrap, m gateway.Metrics, errTex
 	}
 	nums := eval.Nums
 	usable := errText == "" && fingerprint.Usable(eval.Cleaned, trap.ExpectedCount, minValid)
+	runaway := errText == "" && isRunawayTrapSample(len(nums), trap.ExpectedCount)
 	outText := ""
 	if usable {
 		outText = eval.Cleaned
@@ -53,8 +64,11 @@ func buildDynamicTrapRun(trap fingerprint.DynamicTrap, m gateway.Metrics, errTex
 	if eval.Splice.Evaluated {
 		ev["splice_gap"] = math.Round(eval.Splice.Gap*10000) / 10000
 	}
+	if runaway {
+		ev["trap_runaway"] = true
+	}
 	var attr fingerprint.Attribution
-	if usable && eval.ObeyedValid {
+	if usable && !runaway && eval.ObeyedValid {
 		attr = fingerprint.Attribute([]fingerprint.Output{out}, bank)
 		if attr.UsedOutputs > 0 && attr.TopModel != "" {
 			ev["trap_top_model"] = attr.TopModel
@@ -63,16 +77,17 @@ func buildDynamicTrapRun(trap fingerprint.DynamicTrap, m gateway.Metrics, errTex
 		}
 	}
 	return dynamicTrapRun{
-		trap:   trap,
-		out:    out,
-		ev:     ev,
-		nums:   nums,
-		eval:   eval,
-		ms:     m.Ms,
-		status: m.Status,
-		usable: usable,
-		err:    errText,
-		attr:   attr,
+		trap:    trap,
+		out:     out,
+		ev:      ev,
+		nums:    nums,
+		eval:    eval,
+		ms:      m.Ms,
+		status:  m.Status,
+		usable:  usable,
+		runaway: runaway,
+		err:     errText,
+		attr:    attr,
 	}
 }
 
@@ -126,7 +141,7 @@ func (j trapJudge) permanentErr(tr *dynamicTrapRun) bool {
 }
 
 func (j trapJudge) diverged(tr *dynamicTrapRun) bool {
-	if !j.cleanObey(tr) || !tr.usable || !j.normalNotPenalized || tr.attr.UsedOutputs == 0 {
+	if !j.cleanObey(tr) || !tr.usable || tr.runaway || !j.normalNotPenalized || tr.attr.UsedOutputs == 0 {
 		return false
 	}
 	if integrity.FingerprintState(j.model, tr.attr.Family, tr.attr.TopModel) != integrity.FingerprintFake {
@@ -155,7 +170,7 @@ func (j trapJudge) diverged(tr *dynamicTrapRun) bool {
 }
 
 func (j trapJudge) weakAttr(tr *dynamicTrapRun) bool {
-	return j.cleanObey(tr) && tr.usable && j.normalMatched &&
+	return j.cleanObey(tr) && tr.usable && !tr.runaway && j.normalMatched &&
 		j.normal.TopProb >= 0.98 && tr.attr.UsedOutputs > 0 && tr.attr.TopProb < 0.45 &&
 		j.medianNormalMs > 0 && tr.ms > 2*j.medianNormalMs
 }
@@ -167,6 +182,9 @@ func (j trapJudge) needsConfirm(tr *dynamicTrapRun) bool {
 // singleExposed reports whether one clean trap output alone reaches the strict
 // single-sample confirmed-substitution bar.
 func (j trapJudge) singleExposed(tr *dynamicTrapRun) bool {
+	if tr == nil || !tr.usable || tr.runaway {
+		return false
+	}
 	return evalConfirmedTrapExposure(j.model, j.claimedFamily, []fingerprint.Output{tr.out}, j.bank, 1) != nil
 }
 
@@ -176,7 +194,9 @@ func (j trapJudge) needsTrap3(trap1, trap2 *dynamicTrapRun) bool {
 		return false
 	}
 	crossType := (j.failed(trap1) && j.diverged(trap2) && !j.singleExposed(trap2)) ||
-		(j.diverged(trap1) && j.failed(trap2) && !j.singleExposed(trap1))
+		(j.diverged(trap1) && j.failed(trap2) && !j.singleExposed(trap1)) ||
+		(j.failed(trap1) && j.cleanObey(trap2) && trap2.runaway) ||
+		(j.cleanObey(trap1) && trap1.runaway && j.failed(trap2))
 	return (j.inconclusive(trap1) && j.needsConfirm(trap2)) ||
 		(j.needsConfirm(trap1) && j.inconclusive(trap2)) ||
 		crossType
@@ -196,7 +216,7 @@ func (j trapJudge) exposure(traps []*dynamicTrapRun) map[string]any {
 		if j.failed(tr) {
 			failedCount++
 		}
-		if j.cleanObey(tr) && tr.usable {
+		if j.cleanObey(tr) && tr.usable && !tr.runaway {
 			cleanUsable = append(cleanUsable, tr)
 			if j.diverged(tr) || j.weakAttr(tr) {
 				anySuspectClean = true

@@ -216,16 +216,17 @@ func (s *Server) numeric(ctx context.Context, g gateway.Client, q Request) (any,
 }
 
 type dynamicTrapRun struct {
-	trap   fingerprint.DynamicTrap
-	out    fingerprint.Output
-	ev     map[string]any
-	nums   []int
-	eval   dynamicTrapEval
-	ms     int64
-	status int
-	usable bool
-	err    string
-	attr   fingerprint.Attribution
+	trap    fingerprint.DynamicTrap
+	out     fingerprint.Output
+	ev      map[string]any
+	nums    []int
+	eval    dynamicTrapEval
+	ms      int64
+	status  int
+	usable  bool
+	runaway bool
+	err     string
+	attr    fingerprint.Attribution
 }
 
 func evalConfirmedTrapExposure(model, claimedFamily string, outs []fingerprint.Output, bank *fingerprint.Bank, minOutputs int) map[string]any {
