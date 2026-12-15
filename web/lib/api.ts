@@ -436,6 +436,75 @@ export interface GPTOfficialVerdict {
   reason?: string;
   error?: string;
 }
+export interface TokenizerClassScore {
+  id: string;
+  lab?: string;
+  lab_name?: string;
+  series?: string;
+  series_zh?: string;
+  exact: number;
+  related: number;
+  matched: number;
+  compared: number;
+  overhead: number;
+}
+export interface TokenizerLabScore {
+  lab: string;
+  lab_name: string;
+  total: number;
+}
+export interface TokenizerVerdict {
+  status: "consistent" | "inconsistent" | "uncertain" | "observed" | "skipped" | string;
+  kind?: "exact" | "related" | "unknown" | string;
+  top_class?: string;
+  top_lab?: string;
+  top_lab_name?: string;
+  top_series?: string;
+  top_series_zh?: string;
+  confidence?: number;
+  unknown_prob?: number;
+  matched?: number;
+  compared?: number;
+  overhead?: number;
+  baseline_drift?: boolean;
+  answered?: number;
+  bank_classes?: number;
+  expected_classes?: string[];
+  expected_vendor?: string;
+  first_party?: boolean;
+  claim_probability?: number;
+  claim_status?: "consistent" | "inconsistent" | "uncertain" | string;
+  top_classes?: TokenizerClassScore[];
+  top_labs?: TokenizerLabScore[];
+  reason?: string;
+  note?: string;
+  error?: string;
+}
+export interface IdentitySignalCheck {
+  name: string;
+  title: string;
+  status?: number;
+  pass: boolean;
+  skipped?: boolean;
+  soft?: boolean;
+  detail?: string;
+}
+export interface IdentitySignalsVerdict {
+  family?: "claude" | "gpt" | "gemini" | string;
+  status: "consistent" | "contradiction" | "named_other" | "sanitized" | "swallowed" | "no_info" | "skipped" | string;
+  named_model?: string;
+  strength?: string;
+  candidates?: string[];
+  sanitized?: boolean;
+  swallowed?: boolean;
+  output_cap?: number;
+  sig_models?: string[];
+  sig_compact_count?: number;
+  short_tokens?: number | null;
+  checks?: IdentitySignalCheck[];
+  reason?: string;
+  note?: string;
+}
 export interface CertMeta {
   cert_no: string;
   sig: string;
@@ -490,6 +559,8 @@ export interface DetectVerdict {
   deepseek_official?: DeepSeekOfficialVerdict | null;
   kimi_kvv?: KimiKVVVerdict | null;
   gpt_official?: GPTOfficialVerdict | null;
+  tokenizer?: TokenizerVerdict | null;
+  identity_signals?: IdentitySignalsVerdict | null;
   knowledge?: KnowledgeVerdict | null;
   token_inflation?: TokenInflationVerdict | null;
   vision?: VisionVerdict | null;

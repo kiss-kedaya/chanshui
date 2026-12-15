@@ -6,9 +6,13 @@ This project contains code, model references and captured model outputs from sev
 
 Some numeric candidate baselines are derived from the ModelTrace data referenced in `data_ref/provenance.json` (commit `d4131b30243dfa05e70180b5eedde742103f1d73` at the time of writing). Check the upstream repository's license and terms before redistributing or using the data commercially.
 
-## lm-detector numeric baselines
+## dubias (formerly lm-detector) numeric & tokenizer baselines
 
-The current 75-model numeric bank in `internal/fingerprint/bank.generated.json` is converted from `Ikaleio/lm-detector` commit `70159b7536a2ceb55c478c8c9472da81d3627e59` (`data/unified_bank.json`). That data derives from ModelTrace captures, so both upstream repositories' licenses and terms apply to the derived matrices. `data_ref/unified_bank.json` keeps the earlier ModelTrace snapshot for reference.
+The current 83-model numeric bank in `internal/fingerprint/bank.generated.json` and 62-class differential tokenizer bank in `internal/tokenizer/tokenizer_bank.json` are derived from `Ikaleio/dubias` (formerly `Ikaleio/lm-detector`) commit `720dadf3589b2db2ca4f3646f688915349631bfb` (`data/unified_bank.json` and `data/tokenizer_bank.json`). That data derives in part from ModelTrace captures, so upstream repositories' licenses and terms apply to the derived matrices. `data_ref/unified_bank.json` keeps the earlier ModelTrace snapshot for reference.
+
+## LLMprobe-engine behavioral & prompt-proof identity signals
+
+The 34-model v3e behavioral baselines and prompt-proof API physical identity heuristics (parameter validation errors, output-cap bounds, thinking signature header decoding, and reasoning-token profiles) draw inspiration from `Bazaarlinkorg/LLMprobe-engine` (v0.12.0).
 
 ## DeepSeek samples
 

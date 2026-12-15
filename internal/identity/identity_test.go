@@ -1,0 +1,192 @@
+package identity
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"testing"
+)
+
+type stubClient struct {
+	msgFn  func(body map[string]any, beta string) (RawResponse, error)
+	chatFn func(path string, body map[string]any) (RawResponse, error)
+}
+
+func (s stubClient) PostMessagesRaw(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (RawResponse, error) {
+	if s.msgFn == nil {
+		return RawResponse{Status: 404}, nil
+	}
+	return s.msgFn(body, beta)
+}
+
+func (s stubClient) PostChatRaw(ctx context.Context, path string, body map[string]any, timeoutSeconds int) (RawResponse, error) {
+	if s.chatFn == nil {
+		return RawResponse{Status: 404}, nil
+	}
+	return s.chatFn(path, body)
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// buildSyntheticSig builds a minimal valid protobuf thinking signature with
+// outer f1=env, f2=sealed_body(f1=header(f8="thinking", optional f6=model)).
+func buildSyntheticSig(model string) string {
+	var hdr []byte
+	// f8 (wt=2): tag = (8<<3)|2 = 0x42
+	hdr = append(hdr, 0x42, byte(len("thinking")))
+	hdr = append(hdr, []byte("thinking")...)
+	if model != "" {
+		// f6 (wt=2): tag = (6<<3)|2 = 0x32
+		hdr = append(hdr, 0x32, byte(len(model)))
+		hdr = append(hdr, []byte(model)...)
+	}
+	// sealed body: f1 (wt=2) = hdr
+	var body []byte
+	body = append(body, 0x0a, byte(len(hdr)))
+	body = append(body, hdr...)
+	// outer: f1 (wt=0) = 4, f2 (wt=2) = body
+	var outer []byte
+	outer = append(outer, 0x08, 0x04)
+	outer = append(outer, 0x12, byte(len(body)))
+	outer = append(outer, body...)
+	return base64.StdEncoding.EncodeToString(outer)
+}
+
+func TestClaudeSignatureHeaderDecode(t *testing.T) {
+	sig46 := buildSyntheticSig("claude-opus-4-6-20260101")
+	h := DecodeSignatureHeader(sig46)
+	if h == nil || h.Compact || HeaderModelToCanonical(h.Model) != "anthropic/claude-opus-4.6" {
+		t.Fatalf("unexpected decoded header for opus-4-6: %+v", h)
+	}
+	sigCompact := buildSyntheticSig("")
+	hc := DecodeSignatureHeader(sigCompact)
+	if hc == nil || !hc.Compact || hc.Model != "" {
+		t.Fatalf("expected compact header, got %+v", hc)
+	}
+}
+
+func TestClaudeIdentityCatchesNamedSwapAndRespectsSanitizedRelay(t *testing.T) {
+	// 1. Upstream 400 names sonnet-4-6 while user claimed opus-5-5 -> named_other!
+	spoof := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if mt, _ := body["max_tokens"].(int); mt == 10000000 {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "max_tokens: 10000000 > 128000, which is the maximum allowed number of output tokens for claude-sonnet-4-6"},
+			})}, nil
+		}
+		if _, ok := body["thinking"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "'claude-sonnet-4-6' does not support between_tools"},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m1"}`)}, nil
+	}}
+	v := Run(context.Background(), spoof, "claude-opus-5-5", Options{Protocol: "messages"})
+	if v.Status != "named_other" || v.NamedModel != "anthropic/claude-sonnet-4.6" {
+		t.Fatalf("expected named_other anthropic/claude-sonnet-4.6, got %+v", v)
+	}
+
+	// 2. Parameter-dropping relay accepting both stage-1 probes -> sanitized (never false accusation!).
+	sanitizedRelay := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m2"}`)}, nil
+	}}
+	vs := Run(context.Background(), sanitizedRelay, "claude-opus-5-5", Options{Protocol: "messages"})
+	if vs.Status != "sanitized" || !vs.Sanitized {
+		t.Fatalf("expected sanitized on param-dropping relay, got %+v", vs)
+	}
+
+	// 3. Honest opus-5.5 returning its own named 400 + accepting large max_tokens -> consistent!
+	honest := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if _, ok := body["thinking"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "claude-opus-5-5 does not support between_tools"},
+			})}, nil
+		}
+		if _, ok := body["tool_choice"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "claude-opus-5-5 does not support forced tool_choice"},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m3"}`)}, nil
+	}}
+	vh := Run(context.Background(), honest, "claude-opus-5-5", Options{Protocol: "messages", ThinkingSigs: []string{buildSyntheticSig("")}})
+	if vh.Status != "consistent" || vh.NamedModel != "anthropic/claude-opus-5.5" {
+		t.Fatalf("expected consistent opus-5.5, got %+v", vh)
+	}
+}
+
+func TestOpenAIIdentityCatchesNamedSwapAndSwallowedEffort(t *testing.T) {
+	// 1. Upstream 400 names gpt-5.4-2026-03-05 while user claimed gpt-6.2-sol -> named_other!
+	spoof := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		eff, _ := body["reasoning_effort"].(string)
+		switch eff {
+		case "ultra":
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{"error": map[string]any{"message": "Invalid value: 'ultra'. Expected one of..."}})}, nil
+		case "max":
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{"error": map[string]any{"message": "Unsupported value: 'max' is not supported with the 'gpt-5.4-2026-03-05' model."}})}, nil
+		default:
+			return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"completion_tokens": 3}})}, nil
+		}
+	}}
+	v := Run(context.Background(), spoof, "gpt-6.2-sol", Options{})
+	if v.Status != "named_other" || v.NamedModel != "openai/gpt-5.4" {
+		t.Fatalf("expected named_other openai/gpt-5.4, got %+v", v)
+	}
+
+	// 2. Swallowed bogus effort -> swallowed (no false contradiction!).
+	swallow := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"completion_tokens": 3}})}, nil
+	}}
+	vs := Run(context.Background(), swallow, "gpt-6.2-sol", Options{})
+	if vs.Status != "swallowed" || !vs.Swallowed {
+		t.Fatalf("expected swallowed, got %+v", vs)
+	}
+
+	// 3. Honest gpt-6.2-sol (rejects none, accepts max with pos reasoning, medium/high/primeLow zero) -> consistent!
+	honest := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		eff, _ := body["reasoning_effort"].(string)
+		switch eff {
+		case "ultra":
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid option"}}`)}, nil
+		case "none":
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Reasoning is mandatory for this endpoint"}}`)}, nil
+		case "max":
+			return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"completion_tokens": 25, "completion_tokens_details": map[string]any{"reasoning_tokens": 20}}})}, nil
+		default:
+			return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"completion_tokens": 2, "completion_tokens_details": map[string]any{"reasoning_tokens": 0}}})}, nil
+		}
+	}}
+	vh := Run(context.Background(), honest, "gpt-6.2-sol", Options{})
+	if vh.Status != "consistent" {
+		t.Fatalf("expected consistent gpt-6.2-sol, got %+v", vh)
+	}
+}
+
+func TestGeminiIdentityCatchesG3Downgrade(t *testing.T) {
+	// Claimed gemini-4-neon returning 8 prompt tokens + rejecting max_tokens=65537 -> contradiction!
+	fakeG4 := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		if mt, _ := body["max_tokens"].(int); mt == 65537 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"max_tokens exceeds 65536"}}`)}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"prompt_tokens": 8, "completion_tokens": 1}})}, nil
+	}}
+	v := Run(context.Background(), fakeG4, "gemini-4-neon", Options{})
+	if v.Status != "contradiction" || v.ShortTokens == nil || *v.ShortTokens != 8 {
+		t.Fatalf("expected contradiction on g3-sized gemini-4-neon, got %+v", v)
+	}
+
+	// Genuine gemini-4-neon (40 prompt tokens + accepts 65537) -> consistent!
+	realG4 := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"prompt_tokens": 40, "completion_tokens": 1}})}, nil
+	}}
+	vr := Run(context.Background(), realG4, "gemini-4-neon", Options{})
+	if vr.Status != "consistent" {
+		t.Fatalf("expected consistent gemini-4-neon, got %+v", vr)
+	}
+}

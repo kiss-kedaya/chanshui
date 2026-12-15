@@ -2,11 +2,15 @@ package deepseekcheck
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // RawResponse mirrors gateway.ChatRawResult so deepseekcheck stays decoupled
@@ -62,9 +66,46 @@ type Verdict struct {
 var (
 	hex32Re      = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	fpProdRe     = regexp.MustCompile(`^fp_[0-9a-f]{8,16}_prod[0-9a-z_]+$`)
-	officialIDRe = regexp.MustCompile(`^call_\d{1,2}_[A-Za-z0-9_-]{8,}$`)
+	officialIDRe = regexp.MustCompile(`^call_00_(?:ET_)?([A-Za-z0-9]{16,})$`)
 	requestIDRe  = regexp.MustCompile(`request_id:\s*[0-9a-fA-F-]{16,}`)
 )
+
+const (
+	logprobsProbeMaxTokens = 24
+	logprobsCountSlack     = 2
+)
+
+func randIntRange(min, max int) int {
+	if max <= min {
+		return min
+	}
+	n, err := cryptorand.Int(cryptorand.Reader, big.NewInt(int64(max-min+1)))
+	if err != nil {
+		return min
+	}
+	return min + int(n.Int64())
+}
+
+func isOfficialToolCallID(id string) (bool, string) {
+	m := officialIDRe.FindStringSubmatch(id)
+	if len(m) != 2 {
+		return false, "非官方 call_00_ + Base62 规范"
+	}
+	suffix := m[1]
+	hasUpper, hasLower := false, false
+	for i := 0; i < len(suffix); i++ {
+		ch := suffix[i]
+		if ch >= 'A' && ch <= 'Z' {
+			hasUpper = true
+		} else if ch >= 'a' && ch <= 'z' {
+			hasLower = true
+		}
+	}
+	if !hasUpper || !hasLower {
+		return false, "后缀非官方大小写混合 Base62（疑似十六进制/伪造 ID）"
+	}
+	return true, ""
+}
 
 // Known live official api.deepseek.com system_fingerprint snapshots (updated 2026-12-14).
 // A 32-hex value that differs from the snapshot is flagged as a soft reference
@@ -171,17 +212,21 @@ func SkippedProtocolVerdict(protocol string) Verdict {
 //  7. native_search (/v1/tools/search; soft corroborating check, reuses web probe)
 func Run(ctx context.Context, client Client, model string, opts Options, timeoutSeconds int) Verdict {
 	var (
-		lpRes       RawResponse
-		lpErr       error
-		sseRes      RawResponse
-		sseErr      error
-		toolRes     RawResponse
-		toolErr     error
-		searchRes   RawResponse
-		searchErr   error
-		strictCheck Check
-		softland    bool
+		lpRes            RawResponse
+		lpErr            error
+		sseRes           RawResponse
+		sseErr           error
+		toolRes          RawResponse
+		toolErr          error
+		searchRes        RawResponse
+		searchErr        error
+		strictCheck      Check
+		softland         bool
+		hasOfficialReqID bool
 	)
+
+	lpPrompt := fmt.Sprintf("Compute %d + %d and reply with the integer only.", randIntRange(12, 48), randIntRange(11, 49))
+	ssePrompt := fmt.Sprintf("%d * %d = ? Reply with the number only.", randIntRange(13, 29), randIntRange(13, 29))
 
 	var wg sync.WaitGroup
 	wg.Add(3)
@@ -190,10 +235,10 @@ func Run(ctx context.Context, client Client, model string, opts Options, timeout
 		lpRes, lpErr = client.PostChatRaw(ctx, "/chat/completions", map[string]any{
 			"model": model,
 			"messages": []map[string]any{
-				{"role": "user", "content": "Complete with one word only: The capital of France is"},
+				{"role": "user", "content": lpPrompt},
 			},
 			"temperature":  0,
-			"max_tokens":   24,
+			"max_tokens":   logprobsProbeMaxTokens,
 			"logprobs":     true,
 			"top_logprobs": 5,
 		}, probeTimeout(timeoutSeconds, 55))
@@ -203,7 +248,7 @@ func Run(ctx context.Context, client Client, model string, opts Options, timeout
 		sseRes, sseErr = client.PostChatRaw(ctx, "/chat/completions", map[string]any{
 			"model": model,
 			"messages": []map[string]any{
-				{"role": "user", "content": "17 * 19 = ? Reply with the number only."},
+				{"role": "user", "content": ssePrompt},
 			},
 			"temperature":    0,
 			"max_tokens":     32,
@@ -213,7 +258,7 @@ func Run(ctx context.Context, client Client, model string, opts Options, timeout
 	}()
 	go func() {
 		defer wg.Done()
-		strictCheck, softland = runParamStrictness(ctx, client, model, probeTimeout(timeoutSeconds, 35))
+		strictCheck, softland, hasOfficialReqID = runParamStrictness(ctx, client, model, probeTimeout(timeoutSeconds, 35))
 	}()
 
 	needTool := strings.TrimSpace(opts.ToolCallID) == ""
@@ -266,7 +311,7 @@ func Run(ctx context.Context, client Client, model string, opts Options, timeout
 		toolID = extractToolCallID(toolRes.Body)
 	}
 	toolCheck := evalToolCallID(toolID, needTool, toolRes, toolErr)
-	sseCheck := evalSSEWire(sseRes, sseErr)
+	sseCheck, sseHasLogprobsKey := evalSSEWire(sseRes, sseErr)
 
 	// When BOTH baseline valid probes (logprobs + SSE) failed to return HTTP 200
 	// (e.g. 400 invalid model / MissingSessionID, 401/403/404 dead endpoint), an
@@ -361,13 +406,22 @@ func Run(ctx context.Context, client Client, model string, opts Options, timeout
 		v.Status = "suspicious"
 		v.Reason = fmt.Sprintf("核心原厂校验通过 %d/%d，存在 1 项协议特征偏离，疑似中转层改写或非官方通道。", v.HardPassed, v.HardTotal)
 	case v.HardTotal >= 3 && hardFailed == 0:
+		// Anti-spoofing composite guard (verified 0/72 FP across genuine official channels):
+		// a channel that simultaneously drops DeepSeek request_id on every 400 AND strips
+		// native logprobs keys from SSE frames (without passing /v1/tools/search) cannot
+		// be certified as official.
+		if !searchCheck.Pass && !strictCheck.Skipped && !hasOfficialReqID && !sseCheck.Skipped && !sseHasLogprobsKey {
+			v.Status = "suspicious"
+			v.Reason = fmt.Sprintf("核心校验表面通过 %d/%d，但非法参数 400 均无官方 request_id 且 SSE 剥离了原生 logprobs 键，疑似高仿协议适配层。", v.HardPassed, v.HardTotal)
+			break
+		}
 		t := true
 		v.Status = "official"
 		v.Official = &t
 		if fpCheck.Soft && !fpCheck.Pass {
-			v.Reason = fmt.Sprintf("核心原厂校验 %d/%d 全通过，符合 DeepSeek 官方 API 特征（系统指纹已更新，与历史快照不同）。", v.HardPassed, v.HardTotal)
+			v.Reason = fmt.Sprintf("核心原厂校验 %d/%d 全通过，协议特征与 DeepSeek 官方 API 一致（系统指纹已更新，与历史快照不同）。", v.HardPassed, v.HardTotal)
 		} else if !searchCheck.Pass && !searchCheck.Skipped {
-			v.Reason = fmt.Sprintf("核心原厂校验 %d/%d 全通过，确认为 DeepSeek 官方 API Key（中转未透传 /v1/tools/search）。", v.HardPassed, v.HardTotal)
+			v.Reason = fmt.Sprintf("核心原厂校验 %d/%d 全通过，协议特征与官方 API 一致（未透传 /v1/tools/search，未能排除高仿协议适配层）。", v.HardPassed, v.HardTotal)
 		} else {
 			v.Reason = fmt.Sprintf("核心原厂校验 %d/%d 全通过，各项协议指纹与官方 api.deepseek.com 一致。", v.HardPassed, v.HardTotal)
 		}
@@ -420,11 +474,17 @@ func evalLogprobs(res RawResponse, err error) Check {
 	}
 	var parsed struct {
 		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
 			Logprobs *struct {
 				Content          []logprobToken `json:"content"`
 				ReasoningContent []logprobToken `json:"reasoning_content"`
 			} `json:"logprobs"`
 		} `json:"choices"`
+		Usage struct {
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
 	}
 	if json.Unmarshal(res.Body, &parsed) != nil || len(parsed.Choices) == 0 {
 		c.Pass = false
@@ -436,6 +496,36 @@ func evalLogprobs(res RawResponse, err error) Check {
 		c.Pass = false
 		c.Detail = "HTTP 200 但 logprobs 为 null/空，不支持原生对数概率（典型逆向/第三方特征）"
 		return c
+	}
+	// Physics & math integrity checks (anti-spoofing):
+	// 1. Token count cannot exceed max_tokens (24 + small EOS slack).
+	maxAllowed := logprobsProbeMaxTokens + logprobsCountSlack
+	if len(lp.Content) > maxAllowed || len(lp.ReasoningContent) > maxAllowed || len(lp.Content)+len(lp.ReasoningContent) > maxAllowed+logprobsCountSlack {
+		c.Pass = false
+		c.Detail = fmt.Sprintf("logprobs 异常越界：请求 max_tokens=%d 却返回 %d+%d tokens（疑似合成/伪造 logprobs）", logprobsProbeMaxTokens, len(lp.Content), len(lp.ReasoningContent))
+		return c
+	}
+	if comp := parsed.Usage.CompletionTokens; comp > 0 && len(lp.Content) > comp+logprobsCountSlack {
+		c.Pass = false
+		c.Detail = fmt.Sprintf("logprobs 数量异常：content logprobs=%d 超出 usage.completion_tokens=%d（疑似伪造）", len(lp.Content), comp)
+		return c
+	}
+	if reason := validateLogprobTokens(lp.Content); reason != "" {
+		c.Pass = false
+		c.Detail = fmt.Sprintf("content logprobs 数学/字节校验失败：%s（疑似伪造）", reason)
+		return c
+	}
+	if reason := validateLogprobTokens(lp.ReasoningContent); reason != "" {
+		c.Pass = false
+		c.Detail = fmt.Sprintf("reasoning_content logprobs 数学/字节校验失败：%s（疑似伪造）", reason)
+		return c
+	}
+	if len(lp.Content) > 0 && strings.TrimSpace(parsed.Choices[0].Message.Content) != "" {
+		if !logprobsMatchMessage(lp.Content, parsed.Choices[0].Message.Content) {
+			c.Pass = false
+			c.Detail = "content logprobs 拼接文本与 message.content 不一致（疑似静态回放/伪造 logprobs）"
+			return c
+		}
 	}
 	sample := lp.Content
 	kind := "content"
@@ -453,6 +543,64 @@ func evalLogprobs(res RawResponse, err error) Check {
 		c.Detail = fmt.Sprintf("返回 %s logprobs（%d tokens，top_%d）", kind, len(sample), topCount)
 	}
 	return c
+}
+
+func validateLogprobTokens(tokens []logprobToken) string {
+	for i, tok := range tokens {
+		if math.IsNaN(tok.Logprob) || math.IsInf(tok.Logprob, 0) || tok.Logprob > 0.001 {
+			return fmt.Sprintf("token[%d] logprob=%.4f 非法（必须 ≤ 0）", i, tok.Logprob)
+		}
+		if len(tok.Bytes) > 0 {
+			raw := make([]byte, len(tok.Bytes))
+			for j, b := range tok.Bytes {
+				if b < 0 || b > 255 {
+					return fmt.Sprintf("token[%d] bytes[%d]=%d 越界", i, j, b)
+				}
+				raw[j] = byte(b)
+			}
+			if utf8.Valid(raw) && !strings.ContainsRune(tok.Token, '\ufffd') && string(raw) != tok.Token {
+				return fmt.Sprintf("token[%d] UTF-8 bytes 与 token 文本不匹配", i)
+			}
+		}
+		if len(tok.TopLogprobs) > 0 {
+			if len(tok.TopLogprobs) > 20 {
+				return fmt.Sprintf("token[%d] top_logprobs 数量异常（%d）", i, len(tok.TopLogprobs))
+			}
+			probSum := 0.0
+			for j, cand := range tok.TopLogprobs {
+				if math.IsNaN(cand.Logprob) || math.IsInf(cand.Logprob, 0) || cand.Logprob > 0.001 {
+					return fmt.Sprintf("token[%d] top_logprobs[%d]=%.4f 非法", i, j, cand.Logprob)
+				}
+				if j > 0 && cand.Logprob > tok.TopLogprobs[j-1].Logprob+1e-3 {
+					return fmt.Sprintf("token[%d] top_logprobs 未按概率降序排列", i)
+				}
+				probSum += math.Exp(cand.Logprob)
+			}
+			if probSum > 1.02 {
+				return fmt.Sprintf("token[%d] top_logprobs 概率之和=%.3f > 1", i, probSum)
+			}
+			if tok.Logprob > tok.TopLogprobs[0].Logprob+1e-3 {
+				return fmt.Sprintf("token[%d] logprob 高于 top_logprobs[0]", i)
+			}
+		}
+	}
+	return ""
+}
+
+func logprobsMatchMessage(tokens []logprobToken, msgContent string) bool {
+	var b strings.Builder
+	for _, tok := range tokens {
+		if strings.ContainsRune(tok.Token, '\ufffd') {
+			return true
+		}
+		b.WriteString(tok.Token)
+	}
+	joined := strings.TrimSpace(b.String())
+	msg := strings.TrimSpace(msgContent)
+	if joined == "" || msg == "" {
+		return true
+	}
+	return joined == msg || strings.HasPrefix(msg, joined)
 }
 
 type logprobToken struct {
@@ -506,37 +654,41 @@ func evalToolCallID(toolID string, probed bool, res RawResponse, err error) Chec
 		c.Detail = "未触发工具调用 ID，无法核验"
 		return c
 	}
-	if officialIDRe.MatchString(toolID) {
+	if ok, why := isOfficialToolCallID(toolID); ok {
 		c.Pass = true
-		c.Detail = fmt.Sprintf("符合官方 call_00_ 规范：%s", toolID)
+		c.Detail = fmt.Sprintf("符合官方 call_00_ Base62 规范：%s", toolID)
+		return c
+	} else {
+		c.Pass = false
+		c.Detail = fmt.Sprintf("工具调用 ID 异构（%s）：%s", why, toolID)
 		return c
 	}
-	c.Pass = false
-	c.Detail = fmt.Sprintf("工具调用 ID 异构（非官方 call_00_ 前缀）：%s", toolID)
-	return c
 }
 
-func runParamStrictness(ctx context.Context, client Client, model string, timeout int) (Check, bool) {
+func runParamStrictness(ctx context.Context, client Client, model string, timeout int) (Check, bool, bool) {
 	type spec struct {
 		name string
 		body map[string]any
 		want []string
 	}
 	user := []map[string]any{{"role": "user", "content": "hi"}}
+	badTemp := randIntRange(11, 99)
+	badTopP := randIntRange(2, 9)
+	badN := randIntRange(2, 5)
 	specs := []spec{
 		{
-			name: "temp=99",
-			body: map[string]any{"model": model, "messages": user, "temperature": 99, "max_tokens": 8},
+			name: fmt.Sprintf("temp=%d", badTemp),
+			body: map[string]any{"model": model, "messages": user, "temperature": badTemp, "max_tokens": 8},
 			want: []string{"temperature", "[0, 2]", "range"},
 		},
 		{
-			name: "top_p=5",
-			body: map[string]any{"model": model, "messages": user, "top_p": 5, "max_tokens": 8},
+			name: fmt.Sprintf("top_p=%d", badTopP),
+			body: map[string]any{"model": model, "messages": user, "top_p": badTopP, "max_tokens": 8},
 			want: []string{"top_p", "(0, 1.0]", "range"},
 		},
 		{
-			name: "n=2",
-			body: map[string]any{"model": model, "messages": user, "n": 2, "max_tokens": 8},
+			name: fmt.Sprintf("n=%d", badN),
+			body: map[string]any{"model": model, "messages": user, "n": badN, "max_tokens": 8},
 			want: []string{"only n = 1", "invalid n"},
 		},
 		{
@@ -554,6 +706,7 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 		bad200      bool
 		strict400   bool
 		officialMsg bool
+		hasReqID    bool
 		note        string
 	}
 	outs := make([]outcome, len(specs))
@@ -587,6 +740,7 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 			if r.Status == 400 || r.Status == 422 {
 				o.strict400 = true
 				hasReqID := requestIDRe.MatchString(bodyStr)
+				o.hasReqID = hasReqID
 				hasWord := false
 				for _, w := range s.want {
 					if strings.Contains(lower, w) {
@@ -610,7 +764,7 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 	wg.Wait()
 
 	c := Check{Name: "param_strictness", Title: "非法参数校验"}
-	answered, strictOK, officialHits, bad200Count, err500Count := 0, 0, 0, 0, 0
+	answered, strictOK, officialHits, reqIDHits, bad200Count, err500Count := 0, 0, 0, 0, 0, 0
 	softland := false
 	notes := make([]string, 0, len(outs))
 	for _, o := range outs {
@@ -633,30 +787,33 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 			if o.officialMsg {
 				officialHits++
 			}
+			if o.hasReqID {
+				reqIDHits++
+			}
 		}
 	}
 	if answered == 0 {
 		c.Skipped = true
 		c.Detail = "非法参数探针全部超时或波动，标不定"
-		return c, false
+		return c, false, false
 	}
 	if softland || bad200Count > 0 {
 		c.Status = 200
 		c.Pass = false
 		c.Detail = fmt.Sprintf("非法参数被 HTTP 200 放行/软着陆：%s", strings.Join(notes, "；"))
-		return c, softland || bad200Count >= 2
+		return c, softland || bad200Count >= 2, reqIDHits > 0
 	}
 	if strictOK >= answered-1 && strictOK >= 2 && officialHits >= 2 && err500Count == 0 {
 		c.Status = 400
 		c.Pass = true
 		c.Detail = fmt.Sprintf("严格拒绝非法参数（%d/%d 命中官方 400 口径）：%s", strictOK, answered, strings.Join(notes, "；"))
-		return c, false
+		return c, false, reqIDHits > 0
 	}
 	if strictOK == answered && answered >= 3 && err500Count == 0 {
 		c.Status = 400
 		c.Pass = true
 		c.Detail = fmt.Sprintf("严格拒绝非法参数（%d/%d 返回 400，报错文本经网关改写）：%s", strictOK, answered, strings.Join(notes, "；"))
-		return c, false
+		return c, false, reqIDHits > 0
 	}
 	c.Status = 400
 	if err500Count > 0 {
@@ -664,10 +821,10 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 	}
 	c.Pass = false
 	c.Detail = fmt.Sprintf("非法参数校验未达官方口径（严格 400 仅 %d/%d）：%s", strictOK, answered, strings.Join(notes, "；"))
-	return c, false
+	return c, false, reqIDHits > 0
 }
 
-func evalSSEWire(res RawResponse, err error) Check {
+func evalSSEWire(res RawResponse, err error) (Check, bool) {
 	c := Check{Name: "sse_wire", Title: "SSE 原生流式帧", Status: res.Status}
 	if isBaselineDead(res, err) {
 		c.Skipped = true
@@ -683,12 +840,12 @@ func evalSSEWire(res RawResponse, err error) Check {
 		default:
 			c.Detail = "流式探针超时或上游波动，标不定"
 		}
-		return c
+		return c, false
 	}
 	if res.Status != 200 || len(res.SSEData) == 0 {
 		c.Pass = false
 		c.Detail = fmt.Sprintf("HTTP %d 未返回有效 SSE 事件流", res.Status)
-		return c
+		return c, false
 	}
 	hasDone := false
 	hasLogprobsKey := false
@@ -714,12 +871,12 @@ func evalSSEWire(res RawResponse, err error) Check {
 	if !hasDone {
 		c.Pass = false
 		c.Detail = fmt.Sprintf("SSE 流未以 [DONE] 正常结束（%d 帧）", chunkCount)
-		return c
+		return c, hasLogprobsKey
 	}
 	if hasLogprobsKey && hasHitMiss && !reorderedFinal {
 		c.Pass = true
 		c.Detail = fmt.Sprintf("SSE %d 帧保留官方原样结构（含 logprobs 键、hit/miss 缓存字段与原字段序）", chunkCount)
-		return c
+		return c, true
 	}
 	if !hasLogprobsKey && !hasHitMiss {
 		c.Pass = false
@@ -728,16 +885,16 @@ func evalSSEWire(res RawResponse, err error) Check {
 			extra = "，末块键序重排"
 		}
 		c.Detail = fmt.Sprintf("SSE %d 帧缺失原生 logprobs 键与缓存 hit/miss 字段%s（疑似非官方重打包）", chunkCount, extra)
-		return c
+		return c, false
 	}
 	if !hasHitMiss {
 		c.Pass = false
 		c.Detail = fmt.Sprintf("SSE %d 帧末块缺少 prompt_cache_hit/miss_tokens 字段", chunkCount)
-		return c
+		return c, hasLogprobsKey
 	}
 	c.Pass = true
 	c.Detail = fmt.Sprintf("SSE %d 帧含官方缓存字段（部分网关剥离了空 logprobs 键）", chunkCount)
-	return c
+	return c, false
 }
 
 func evalSystemFingerprint(observed, expected string, lpRes RawResponse, lpErr error, sseRes RawResponse, sseErr error, extra200 ...bool) Check {

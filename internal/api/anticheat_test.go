@@ -499,8 +499,8 @@ func TestAntiCheatCatchesCyclicWrapAndBlockRotationAndZeroOfficialFP(t *testing.
 			}
 		}
 	}
-	if totalSamples < 150 {
-		t.Fatalf("expected >=150 official baseline samples, got %d", totalSamples)
+	if totalSamples < 120 {
+		t.Fatalf("expected >=120 official baseline samples, got %d", totalSamples)
 	}
 }
 

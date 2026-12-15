@@ -42,6 +42,7 @@ type RawResult struct {
 	// timestamps (ms since request start) of non-empty SSE text_delta frames.
 	TextChunkLens    []int
 	TextChunkTimesMs []int64
+	RawBody          []byte
 }
 
 // PostMessagesRaw POSTs an arbitrary Messages body. The deep checks need
@@ -80,6 +81,7 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 		return out, nil
 	}
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	out.RawBody = payload
 	var parsed struct {
 		StopReason string   `json:"stop_reason"`
 		Usage      rawUsage `json:"usage"`

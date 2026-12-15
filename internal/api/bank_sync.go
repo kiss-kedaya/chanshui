@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/kiss-kedaya/chanshui/internal/fingerprint"
+	"github.com/kiss-kedaya/chanshui/internal/tokenizer"
 	"io"
 	"log"
 	"net/http"
@@ -16,8 +17,10 @@ import (
 
 const (
 	bankStateKey           = "lm-detector-bank-v2"
-	latestBankCommitURL    = "https://api.github.com/repos/Ikaleio/lm-detector/commits/main"
+	tokenizerBankStateKey  = "dubias-tokenizer-bank-v1"
+	latestBankCommitURL    = "https://api.github.com/repos/Ikaleio/dubias/commits/main"
 	maxBankSyncBytes       = 64 << 20
+	maxTokenizerSyncBytes  = 4 << 20
 	bankSyncHTTPTimeout    = 60 * time.Second
 	bankSyncAttemptTimeout = 90 * time.Second
 )
@@ -29,15 +32,40 @@ func (s *Server) currentBank() *fingerprint.Bank {
 	defer s.bankMu.RUnlock()
 	return s.bank
 }
+func (s *Server) currentTokenizerBank() *tokenizer.Bank {
+	s.bankMu.RLock()
+	defer s.bankMu.RUnlock()
+	return s.tokenizerBank
+}
 func (s *Server) loadCachedBank() {
 	raw, e := s.store.LoadRuntimeState(s.ctx, bankStateKey)
-	if e != nil {
-		return
+	if e == nil {
+		var b fingerprint.Bank
+		if json.Unmarshal(raw, &b) == nil && fingerprint.MergeLocalReferences(&b) == nil && s.mergeCustomReferences(&b) == nil {
+			s.bank = &b
+		}
 	}
-	var b fingerprint.Bank
-	if json.Unmarshal(raw, &b) == nil && fingerprint.MergeLocalReferences(&b) == nil && s.mergeCustomReferences(&b) == nil {
-		s.bank = &b
+	if tokRaw, e := s.store.LoadRuntimeState(s.ctx, tokenizerBankStateKey); e == nil {
+		if tb, err := tokenizer.ParseBank(tokRaw); err == nil {
+			s.tokenizerBank = tb
+		}
 	}
+}
+func (s *Server) publishTokenizerBank(ctx context.Context, tb *tokenizer.Bank) error {
+	if err := tokenizer.ValidateBank(tb); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(tb)
+	if err != nil {
+		return err
+	}
+	if err := s.store.SaveRuntimeState(ctx, tokenizerBankStateKey, raw); err != nil {
+		return err
+	}
+	s.bankMu.Lock()
+	s.tokenizerBank = tb
+	s.bankMu.Unlock()
+	return nil
 }
 func (s *Server) publishBank(ctx context.Context, b *fingerprint.Bank) error {
 	s.bankWriteMu.Lock()
@@ -126,12 +154,22 @@ func (s *Server) syncBank(ctx context.Context, c *http.Client) error {
 		fingerprint.NumericBank
 		BuiltAt string `json:"built_at"`
 	}
-	url := "https://raw.githubusercontent.com/Ikaleio/lm-detector/" + head.SHA + "/data/unified_bank.json"
+	url := "https://raw.githubusercontent.com/Ikaleio/dubias/" + head.SHA + "/data/unified_bank.json"
 	if e := fetchSyncJSON(ctx, c, url, &remote); e != nil {
 		return e
 	}
-	next := &fingerprint.Bank{Numeric: remote.NumericBank, Behavioral: current.Behavioral, Source: map[string]string{"repository": "Ikaleio/lm-detector", "commit": head.SHA, "path": "data/unified_bank.json", "built_at": remote.BuiltAt, "synced_at": time.Now().UTC().Format(time.RFC3339)}}
-	return s.publishBank(ctx, next)
+	next := &fingerprint.Bank{Numeric: remote.NumericBank, Behavioral: current.Behavioral, Source: map[string]string{"repository": "Ikaleio/dubias", "commit": head.SHA, "path": "data/unified_bank.json", "built_at": remote.BuiltAt, "synced_at": time.Now().UTC().Format(time.RFC3339)}}
+	if err := s.publishBank(ctx, next); err != nil {
+		return err
+	}
+	// Best-effort sync of upstream tokenizer_bank.json at the same commit SHA;
+	// failures retain the verified embedded/cached tokenizer bank.
+	tokURL := "https://raw.githubusercontent.com/Ikaleio/dubias/" + head.SHA + "/data/tokenizer_bank.json"
+	var remoteTok tokenizer.Bank
+	if err := fetchSyncJSONWithLimit(ctx, c, tokURL, maxTokenizerSyncBytes, &remoteTok); err == nil {
+		_ = s.publishTokenizerBank(ctx, &remoteTok)
+	}
+	return nil
 }
 func (s *Server) startBankSync() {
 	s.wg.Add(1)

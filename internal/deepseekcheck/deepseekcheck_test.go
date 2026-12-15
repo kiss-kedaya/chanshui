@@ -157,7 +157,7 @@ func TestRunOfficialRelayWithoutSearchAndRotatedFingerprintStillOfficial(t *test
 			"id": "1", "system_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			"choices": []any{map[string]any{
 				"message":  map[string]any{"content": "Paris"},
-				"logprobs": map[string]any{"content": []any{map[string]any{"token": "Paris", "logprob": 0.0, "bytes": []int{80}, "top_logprobs": []any{map[string]any{"token": "Paris", "logprob": 0.0}}}}},
+				"logprobs": map[string]any{"content": []any{map[string]any{"token": "Paris", "logprob": 0.0, "bytes": []int{80, 97, 114, 105, 115}, "top_logprobs": []any{map[string]any{"token": "Paris", "logprob": 0.0}}}}},
 			}},
 			"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 1, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 20},
 		})}, nil
@@ -203,7 +203,7 @@ func TestRunOfficialRelayWithRewritten400AndFPProdFormat(t *testing.T) {
 			"id": "1", "system_fingerprint": fp,
 			"choices": []any{map[string]any{
 				"message":  map[string]any{"content": "Paris"},
-				"logprobs": map[string]any{"content": []any{map[string]any{"token": "Paris", "logprob": 0.0, "bytes": []int{80}, "top_logprobs": []any{map[string]any{"token": "Paris", "logprob": 0.0}}}}},
+				"logprobs": map[string]any{"content": []any{map[string]any{"token": "Paris", "logprob": 0.0, "bytes": []int{80, 97, 114, 105, 115}, "top_logprobs": []any{map[string]any{"token": "Paris", "logprob": 0.0}}}}},
 			}},
 			"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 1, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 20},
 		})}, nil
@@ -338,5 +338,198 @@ func TestRunSkipsDeadEndpointsAndAnthropicProtocolWithoutFalseUnofficial(t *test
 				t.Fatalf("all-400 dead channel: hard check %s should be skipped, got %+v", ck.Name, ck)
 			}
 		}
+	}
+}
+
+func TestAntiSpoofingHardening(t *testing.T) {
+	// 1. tool_call_id strictness: genuine call_00_ / call_00_ET_ mixed-case pass;
+	// call_0_<hex> (#31625) and all-lowercase call_00_<hex> fail.
+	validIDs := []string{
+		"call_00_BapzbV0rsAhcf0FTuhtR8210",
+		"call_00_ET_AbCdEfGhIjKlMnOp1234",
+		"call_00_FKyMHw3e6C9RMkjoQXP42138",
+	}
+	for _, id := range validIDs {
+		ck := evalToolCallID(id, false, RawResponse{}, nil)
+		if !ck.Pass {
+			t.Fatalf("genuine official tool_call_id %s must pass, got %+v", id, ck)
+		}
+	}
+	forgedIDs := []string{
+		"call_0_b4ed179a85c07c2469b3e883",  // single-zero hex (#31625)
+		"call_00_b4ed179a85c07c2469b3e883", // all-lowercase hex
+		"call_00_ABCDEFGH12345678901234",   // all-uppercase
+		"call_7b243a4b24a74456aebedf44",    // missing 00_
+	}
+	for _, id := range forgedIDs {
+		ck := evalToolCallID(id, false, RawResponse{}, nil)
+		if ck.Pass || ck.Skipped {
+			t.Fatalf("forged tool_call_id %s must hard-fail, got %+v", id, ck)
+		}
+	}
+
+	// 2. logprobs physics & math validation:
+	// 2a. Over-budget 34 tokens vs max_tokens=24 (#31625) must fail.
+	many := make([]map[string]any, 34)
+	for i := range many {
+		many[i] = map[string]any{"token": "a", "logprob": -0.1, "bytes": []int{97}, "top_logprobs": []any{map[string]any{"token": "a", "logprob": -0.1}}}
+	}
+	overBudget := evalLogprobs(RawResponse{Status: 200, Body: mustJSON(t, map[string]any{
+		"choices": []any{map[string]any{
+			"message":  map[string]any{"content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+			"logprobs": map[string]any{"content": many},
+		}},
+	})}, nil)
+	if overBudget.Pass {
+		t.Fatalf("34 logprob tokens for max_tokens=24 must fail: %+v", overBudget)
+	}
+
+	// 2b. Impossible positive logprob, unsorted top_logprobs, prob sum > 1, mismatched bytes, mismatched message content.
+	badCases := []struct {
+		name string
+		body map[string]any
+	}{
+		{"positive_logprob", map[string]any{
+			"choices": []any{map[string]any{
+				"message":  map[string]any{"content": "42"},
+				"logprobs": map[string]any{"content": []any{map[string]any{"token": "42", "logprob": 0.5, "bytes": []int{52, 50}}}},
+			}},
+		}},
+		{"unsorted_top_logprobs", map[string]any{
+			"choices": []any{map[string]any{
+				"message": map[string]any{"content": "42"},
+				"logprobs": map[string]any{"content": []any{map[string]any{
+					"token": "42", "logprob": -0.5, "bytes": []int{52, 50},
+					"top_logprobs": []any{
+						map[string]any{"token": "41", "logprob": -0.9},
+						map[string]any{"token": "42", "logprob": -0.5},
+					},
+				}}},
+			}},
+		}},
+		{"prob_sum_exceeds_one", map[string]any{
+			"choices": []any{map[string]any{
+				"message": map[string]any{"content": "42"},
+				"logprobs": map[string]any{"content": []any{map[string]any{
+					"token": "42", "logprob": -0.1, "bytes": []int{52, 50},
+					"top_logprobs": []any{
+						map[string]any{"token": "42", "logprob": -0.1},
+						map[string]any{"token": "43", "logprob": -0.2},
+					},
+				}}},
+			}},
+		}},
+		{"bytes_mismatch", map[string]any{
+			"choices": []any{map[string]any{
+				"message":  map[string]any{"content": "42"},
+				"logprobs": map[string]any{"content": []any{map[string]any{"token": "42", "logprob": -0.1, "bytes": []int{65, 66}}}},
+			}},
+		}},
+		{"content_text_mismatch", map[string]any{
+			"choices": []any{map[string]any{
+				"message":  map[string]any{"content": "67"},
+				"logprobs": map[string]any{"content": []any{map[string]any{"token": "Paris", "logprob": -0.01, "bytes": []int{80, 97, 114, 105, 115}}}},
+			}},
+		}},
+	}
+	for _, tc := range badCases {
+		ck := evalLogprobs(RawResponse{Status: 200, Body: mustJSON(t, tc.body)}, nil)
+		if ck.Pass {
+			t.Fatalf("case %s must fail evalLogprobs, got %+v", tc.name, ck)
+		}
+	}
+
+	// 2c. Partial split UTF-8 BPE token (containing U+FFFD) must NOT false-fail.
+	splitUTF8 := evalLogprobs(RawResponse{Status: 200, Body: mustJSON(t, map[string]any{
+		"choices": []any{map[string]any{
+			"message": map[string]any{"content": "中"},
+			"logprobs": map[string]any{"content": []any{
+				map[string]any{"token": "\ufffd", "logprob": -0.05, "bytes": []int{228, 184}},
+				map[string]any{"token": "\ufffd", "logprob": -0.01, "bytes": []int{173}},
+			}},
+		}},
+	})}, nil)
+	if !splitUTF8.Pass {
+		t.Fatalf("valid split UTF-8 BPE token must not false-fail: %+v", splitUTF8)
+	}
+
+	// 3. Composite spoofing downgrade: NO request_id on 400 AND SSE stripped logprobs -> suspicious!
+	spoofAdapter := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if path == "/tools/search" {
+			return RawResponse{Status: 404, Body: []byte(`not found`)}, nil
+		}
+		if temp, ok := body["temperature"].(int); ok && temp > 2 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid temperature value, valid range [0, 2]"}}`)}, nil
+		}
+		if tp, ok := body["top_p"].(int); ok && tp > 1 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid top_p value, valid range (0, 1.0]"}}`)}, nil
+		}
+		if n, ok := body["n"].(int); ok && n > 1 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid n value (only n = 1)"}}`)}, nil
+		}
+		if mt, ok := body["max_tokens"].(int); ok && mt == 0 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid max_tokens value, range [1, 393216]"}}`)}, nil
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			return RawResponse{
+				Status: 200,
+				SSEData: []string{
+					`{"id":"1","object":"chat.completion.chunk","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":"323"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":2,"total_tokens":22,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":20}}`,
+					`[DONE]`,
+				},
+			}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{
+			"id": "1", "system_fingerprint": "73542ed2c8053d571c85d712aa4ac397",
+			"choices": []any{map[string]any{
+				"message":  map[string]any{"content": "42"},
+				"logprobs": map[string]any{"content": []any{map[string]any{"token": "42", "logprob": -0.001, "bytes": []int{52, 50}, "top_logprobs": []any{map[string]any{"token": "42", "logprob": -0.001}}}}},
+			}},
+			"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 1, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 20},
+		})}, nil
+	}}
+	vSpoof := Run(context.Background(), spoofAdapter, "deepseek-v4.1-flash", Options{ToolCallID: "call_00_AbCdEfGh12345678"}, 20)
+	if vSpoof.Status != "suspicious" || vSpoof.Official != nil {
+		t.Fatalf("missing request_id + stripped SSE logprobs without /tools/search must downgrade to suspicious, got %+v", vSpoof)
+	}
+
+	// 4. Legitimate relay stripping ONLY SSE logprobs (while keeping official request_id) stays official.
+	legitSSEStripped := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if path == "/tools/search" {
+			return RawResponse{Status: 404, Body: []byte(`not found`)}, nil
+		}
+		if temp, ok := body["temperature"].(int); ok && temp > 2 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid temperature value [0, 2] (request_id: 11111111-1111-1111-1111-111111111111)"}}`)}, nil
+		}
+		if tp, ok := body["top_p"].(int); ok && tp > 1 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid top_p value (0, 1.0] (request_id: 22222222-2222-2222-2222-222222222222)"}}`)}, nil
+		}
+		if n, ok := body["n"].(int); ok && n > 1 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid n value (only n = 1) (request_id: 33333333-3333-3333-3333-333333333333)"}}`)}, nil
+		}
+		if mt, ok := body["max_tokens"].(int); ok && mt == 0 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid max_tokens value [1, 393216] (request_id: 44444444-4444-4444-4444-444444444444)"}}`)}, nil
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			return RawResponse{
+				Status: 200,
+				SSEData: []string{
+					`{"id":"1","object":"chat.completion.chunk","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":"323"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":2,"total_tokens":22,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":20}}`,
+					`[DONE]`,
+				},
+			}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{
+			"id": "1", "system_fingerprint": "73542ed2c8053d571c85d712aa4ac397",
+			"choices": []any{map[string]any{
+				"message":  map[string]any{"content": "42"},
+				"logprobs": map[string]any{"content": []any{map[string]any{"token": "42", "logprob": -0.001, "bytes": []int{52, 50}, "top_logprobs": []any{map[string]any{"token": "42", "logprob": -0.001}}}}},
+			}},
+			"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 1, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 20},
+		})}, nil
+	}}
+	vLegit := Run(context.Background(), legitSSEStripped, "deepseek-v4.1-flash", Options{ToolCallID: "call_00_AbCdEfGh12345678"}, 20)
+	if vLegit.Status != "official" || vLegit.Official == nil || !*vLegit.Official {
+		t.Fatalf("legitimate official relay with request_id + stripped SSE logprobs must remain official, got %+v", vLegit)
 	}
 }

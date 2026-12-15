@@ -76,6 +76,8 @@ func TestAutomaticSyncValidatedSwapAndPersistence(t *testing.T) {
 		var v any
 		if strings.Contains(r.URL.Path, "/commits/") {
 			v = map[string]string{"sha": sha}
+		} else if strings.Contains(r.URL.Path, sha+"/data/tokenizer_bank.json") {
+			v = s.currentTokenizerBank()
 		} else {
 			if !strings.Contains(r.URL.Path, sha+"/data/unified_bank.json") {
 				t.Error(r.URL.Path)
@@ -91,10 +93,10 @@ func TestAutomaticSyncValidatedSwapAndPersistence(t *testing.T) {
 	if s.currentBank() == old || old.Source["commit"] == sha || s.currentBank().Source["commit"] != sha {
 		t.Fatal("bank snapshot mutation")
 	}
-	if count != 2 {
+	if count != 3 {
 		t.Fatal(count)
 	}
-	if e = s.syncBank(context.Background(), client); e != nil || count != 3 {
+	if e = s.syncBank(context.Background(), client); e != nil || count != 4 {
 		t.Fatal("unchanged commit redownloaded", e, count)
 	}
 	raw, _ := json.Marshal(s.currentBank())

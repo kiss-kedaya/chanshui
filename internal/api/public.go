@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
 	"github.com/kiss-kedaya/chanshui/internal/history"
+	"github.com/kiss-kedaya/chanshui/internal/identity"
 	"github.com/kiss-kedaya/chanshui/internal/iq"
 	"math"
 	mathrand "math/rand"
@@ -15,7 +16,7 @@ import (
 
 const publicRate = time.Minute
 
-var publicSectionOrder = []string{"fingerprint", "injection", "cache", "tools", "web", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "gpt_official", "iq", "vision", "pelican"}
+var publicSectionOrder = []string{"fingerprint", "injection", "cache", "tools", "web", "tokenizer", "identity_signals", "knowledge", "token_inflation", "thinking", "deepseek_official", "kimi_kvv", "gpt_official", "iq", "vision", "pelican"}
 
 func (s *Server) takePublicSlot(host string) (bool, int) {
 	now := time.Now()
@@ -90,7 +91,7 @@ func parsePublicSections(raw json.RawMessage, model string) (map[string]bool, []
 		if !allowed[id] {
 			return nil, nil, fmt.Errorf("未知检测板块: %s", id)
 		}
-		if id != "thinking" && id != "deepseek_official" && id != "kimi_kvv" && id != "gpt_official" {
+		if id != "thinking" && id != "deepseek_official" && id != "kimi_kvv" && id != "gpt_official" && id != "identity_signals" {
 			sawOther = true
 		}
 		if id == "thinking" && !gateway.IsClaude(model) {
@@ -103,6 +104,9 @@ func parsePublicSections(raw json.RawMessage, model string) (map[string]bool, []
 			continue
 		}
 		if id == "gpt_official" && !gateway.IsGPTCacheModel(model) {
+			continue
+		}
+		if id == "identity_signals" && identity.IsSupportedModel(model) == "" {
 			continue
 		}
 		selected[id] = true
@@ -130,6 +134,12 @@ func parsePublicSections(raw json.RawMessage, model string) (map[string]bool, []
 			return nil, nil, fmt.Errorf("GPT 官方协议校验只适用于 gpt- / o1 / o3 / o4 / codex- 模型")
 		}
 		skipped = append(skipped, map[string]string{"id": "gpt_official", "reason": "GPT 官方协议校验只适用于 gpt- / o1 / o3 / o4 / codex- 模型，已跳过"})
+	}
+	if identity.IsSupportedModel(model) == "" && containsSection(list, "identity_signals") {
+		if !sawOther && len(selected) == 0 {
+			return nil, nil, fmt.Errorf("API 物理身份探测仅适用于 claude- / gpt-5+ / gemini-3+ 模型")
+		}
+		skipped = append(skipped, map[string]string{"id": "identity_signals", "reason": "API 物理身份探测仅适用于 claude- / gpt-5+ / gemini-3+ 模型，已跳过"})
 	}
 	if len(selected) == 0 {
 		return nil, nil, fmt.Errorf("至少选择一个检测板块")
@@ -241,9 +251,9 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 			q.Conversation = false
 			q.ClaudeDeep = false
 			q.ForceCache = false
-			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","thinking","deepseek_official","kimi_kvv","gpt_official"]`)
+			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","tokenizer","identity_signals","thinking","deepseek_official","kimi_kvv","gpt_official"]`)
 		case "standard":
-			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","web","knowledge","token_inflation","thinking","deepseek_official","kimi_kvv","gpt_official","iq","vision"]`)
+			sectionsRaw = json.RawMessage(`["fingerprint","injection","tools","web","tokenizer","identity_signals","knowledge","token_inflation","thinking","deepseek_official","kimi_kvv","gpt_official","iq","vision"]`)
 		case "deep":
 			q.Cache = true
 			q.Conversation = true
@@ -300,7 +310,8 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 	t.Verdict.Sections = orderedSections(selected)
 	names := map[string]string{
 		"fingerprint": "模型指纹归因", "injection": "注入大小", "cache": "缓存读写验证",
-		"tools": "工具调用检测", "web": "联网检测", "knowledge": "知识截止日期", "token_inflation": "Token 膨胀检测",
+		"tools": "工具调用检测", "web": "联网检测", "tokenizer": "分词器探测", "identity_signals": "API 物理身份",
+		"knowledge": "知识截止日期", "token_inflation": "Token 膨胀检测",
 		"thinking": "思维链回传", "deepseek_official": "DeepSeek 原厂鉴定", "kimi_kvv": "Kimi KVV 校验", "gpt_official": "GPT 官方协议",
 		"vision": "识图能力", "pelican": "鹈鹕骑车画图",
 	}
@@ -601,6 +612,8 @@ func publicOpenAPI() map[string]any {
 													"cache":             map[string]any{"type": "object"},
 													"tools":             map[string]any{"type": "object"},
 													"web":               map[string]any{"type": "object"},
+													"tokenizer":         map[string]any{"type": "object"},
+													"identity_signals":  map[string]any{"type": "object"},
 													"knowledge":         map[string]any{"type": "object"},
 													"token_inflation":   map[string]any{"type": "object"},
 													"thinking":          map[string]any{"type": "object"},

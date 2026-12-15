@@ -583,6 +583,8 @@ export default function ResultCards({
   const dso = v.deepseek_official;
   const kvv = v.kimi_kvv;
   const gpo = v.gpt_official;
+  const tok = v.tokenizer;
+  const idSig = v.identity_signals;
   const cache = v.cache;
   const conversationCache = Boolean(v.conversation && cache?.samples?.length);
   const cacheSamples = cache?.samples ?? [];
@@ -667,6 +669,16 @@ export default function ResultCards({
     Boolean(inflation) ||
     (!collapseEmpty && hasInflationProbe && loading) ||
     (!collapseEmpty && Boolean(sectionSet?.has("token_inflation")) && loading);
+  const hasTokenizerProbe = Boolean(probes?.some((p) => p.id === "tokenizer"));
+  const showTokenizer =
+    Boolean(tok) ||
+    (!collapseEmpty && hasTokenizerProbe && loading) ||
+    (!collapseEmpty && Boolean(sectionSet?.has("tokenizer")) && loading);
+  const hasIdentityProbe = Boolean(probes?.some((p) => p.id === "identity_signals"));
+  const showIdentitySignals =
+    Boolean(idSig) ||
+    (!collapseEmpty && hasIdentityProbe && loading) ||
+    (!collapseEmpty && Boolean(sectionSet?.has("identity_signals")) && loading);
   const showIntegrity = !v.total && Boolean(integrity) && !sectionSet;
   const showIdentityGroup =
     showFingerprint ||
@@ -678,6 +690,8 @@ export default function ResultCards({
     showDeepSeekOfficial ||
     showKimiKVV ||
     showGPTOfficial ||
+    showTokenizer ||
+    showIdentitySignals ||
     showTokenInflation;
   const showIQ = collapseEmpty ? Boolean(q) : wantSection("iq") || Boolean(q);
   const showVision = Boolean(vision) || (!collapseEmpty && wantSection("vision") && loading);
@@ -1649,6 +1663,214 @@ export default function ResultCards({
                     />
                   )}
                   {gpo.error ? <ErrorFold text={gpo.error} compact /> : null}
+                </>
+              );
+            })()
+          )}
+        </section>
+      )}
+      {showTokenizer && (
+        <section id="card-tokenizer" className="result-card">
+          <div className="rc-head">
+            <CardTitle
+              title="分词器探测"
+              label="分词器差分探测说明"
+              text="通过固定前后缀的短请求输入 Token 差分抵消隐藏系统提示词，在 62 类开源分词器与闭源专有分词器之间做贝叶斯开集识别；与模型回复内容无关，暂不计分仅作防伪佐证。"
+            />
+            <span className="rc-score">
+              <span className="basis-chip">{tr("暂不计分")}</span>
+            </span>
+          </div>
+          {!tok ? (
+            <ResultSkeleton label={loading ? tr("分词器探测中…") : tr("暂无结果")} />
+          ) : (
+            (() => {
+              const statusMap: Record<string, { text: string; cls: string }> = {
+                consistent: { text: tr("与声称型号一致"), cls: "good" },
+                inconsistent: { text: tr("分词器不匹配"), cls: "bad" },
+                uncertain: { text: tr("暂不确定"), cls: "warn" },
+                observed: { text: tr("已观测分词器"), cls: "muted" },
+                skipped: { text: tr("跳过 / 未采集"), cls: "muted" },
+              };
+              const st = statusMap[tok.status] ?? { text: tr("暂不确定"), cls: "muted" };
+              const isUnlisted =
+                tok.kind === "unknown" ||
+                (tok.status === "consistent" &&
+                  (tok.expected_classes?.length ?? 0) === 0 &&
+                  Boolean(tok.expected_vendor));
+              const primaryLabel = isUnlisted
+                ? tr("未公开专有分词器")
+                : lang === "zh" || lang === "zh-Hant"
+                  ? tok.top_series_zh || tok.top_series || tok.top_class || "—"
+                  : tok.top_series || tok.top_class || "—";
+              const expectedSub =
+                (tok.expected_classes?.length ?? 0) > 0
+                  ? tr("预期：{exp}", { exp: (tok.expected_classes ?? []).join(" / ") })
+                  : tok.expected_vendor
+                    ? tr("预期：{vendor} 闭源", { vendor: tok.expected_vendor })
+                    : tr("无预设映射");
+              return (
+                <>
+                  <div className="metric-line">
+                    <strong className={st.cls}>{st.text}</strong>
+                    {tok.answered ? (
+                      <span>
+                        {tr("已测 {n} 题差分（{classes} 类参考库）", {
+                          n: tok.answered,
+                          classes: tok.bank_classes ?? 62,
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
+                  {tok.status !== "skipped" && (
+                    <div className="inflation-kpis">
+                      <div>
+                        <span>{tr("最可能分词器")}</span>
+                        <strong className={st.cls}>{primaryLabel}</strong>
+                        <small className="inflation-kpi-sub">
+                          {isUnlisted
+                            ? tr("未收录概率 {pct}%", {
+                                pct: ((tok.unknown_prob ?? tok.confidence ?? 0) * 100).toFixed(1),
+                              })
+                            : tr("{cls} · 置信度 {pct}%", {
+                                cls: tok.top_class || "—",
+                                pct: ((tok.confidence ?? 0) * 100).toFixed(1),
+                              })}
+                        </small>
+                      </div>
+                      <div>
+                        <span>{tr("探针精确对齐")}</span>
+                        <strong className="muted">
+                          {tok.matched ?? 0} / {tok.compared ?? tok.answered ?? 0}
+                        </strong>
+                        <small className="inflation-kpi-sub">{expectedSub}</small>
+                      </div>
+                      <div>
+                        <span>{tr("固定输入开销")}</span>
+                        <strong className="muted">
+                          {tok.overhead != null ? tr("{n} token", { n: fmtInt(tok.overhead) }) : "—"}
+                        </strong>
+                        <small className="inflation-kpi-sub">
+                          {tok.baseline_drift ? tr("基线存在漂移") : tr("基线稳定")}
+                        </small>
+                      </div>
+                    </div>
+                  )}
+                  {tok.reason ? <p className="muted">{translateError(tok.reason, tr)}</p> : null}
+                  {(tok.top_classes?.length ?? 0) > 0 && (
+                    <Details
+                      label={tr("查看分词器候选分布")}
+                      value={(tok.top_classes ?? [])
+                        .map(
+                          (c, idx) =>
+                            `#${idx + 1} ${c.id} (${c.series || c.lab_name || c.lab || ""}): exact=${(c.exact * 100).toFixed(1)}%, related=${(c.related * 100).toFixed(1)}%, matched=${c.matched}/${c.compared}`,
+                        )
+                        .join("\n")}
+                    />
+                  )}
+                  {tok.error ? <ErrorFold text={tok.error} compact /> : null}
+                </>
+              );
+            })()
+          )}
+        </section>
+      )}
+      {showIdentitySignals && (
+        <section id="card-identity_signals" className="result-card">
+          <div className="rc-head">
+            <CardTitle
+              title="API 物理身份"
+              label="API 物理身份信号说明"
+              text="基于上游参数校验报错、输出上限、思考签名明文头与推理消耗画像采集物理身份信号，不受中转隐藏系统提示词影响；暂不计分仅作防伪佐证。"
+            />
+            <span className="rc-score">
+              <span className="basis-chip">{tr("暂不计分")}</span>
+            </span>
+          </div>
+          {!idSig ? (
+            <ResultSkeleton label={loading ? tr("API 物理身份探测中…") : tr("暂无结果")} />
+          ) : (
+            (() => {
+              const statusMap: Record<string, { text: string; cls: string }> = {
+                consistent: { text: tr("物理信号一致"), cls: "good" },
+                named_other: { text: tr("上游暴露异构型号"), cls: "bad" },
+                contradiction: { text: tr("物理特征矛盾"), cls: "bad" },
+                sanitized: { text: tr("参数被中转剥离"), cls: "warn" },
+                swallowed: { text: tr("推理档位被静默吞掉"), cls: "warn" },
+                no_info: { text: tr("暂无有效物理信号"), cls: "muted" },
+                skipped: { text: tr("暂无有效物理信号"), cls: "muted" },
+              };
+              const st = statusMap[idSig.status] ?? { text: tr("暂无有效物理信号"), cls: "muted" };
+              const checks = idSig.checks ?? [];
+              return (
+                <>
+                  <div className="metric-line">
+                    <strong className={st.cls}>{st.text}</strong>
+                    {idSig.family ? <span>{idSig.family.toUpperCase()}</span> : null}
+                  </div>
+                  {(idSig.named_model || idSig.output_cap || idSig.short_tokens != null || (idSig.sig_models?.length ?? 0) > 0) && (
+                    <div className="meta-row">
+                      {idSig.named_model ? (
+                        <span>
+                          {tr("上游暴露型号")} <code>{idSig.named_model}</code>
+                        </span>
+                      ) : null}
+                      {idSig.output_cap ? (
+                        <span>
+                          {tr("输出上限")} <code>{fmtInt(idSig.output_cap)}</code>
+                        </span>
+                      ) : null}
+                      {idSig.short_tokens != null ? (
+                        <span>
+                          {tr("短句输入")} <code>{idSig.short_tokens} tok</code>
+                        </span>
+                      ) : null}
+                      {(idSig.sig_models?.length ?? 0) > 0 ? (
+                        <span>
+                          {tr("签名明文头")} <code>{(idSig.sig_models ?? []).join(", ")}</code>
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
+                  {checks.length > 0 && (
+                    <div className="checks-grid">
+                      {checks.map((c) => {
+                        const stateCls = c.skipped
+                          ? "skip"
+                          : c.pass
+                            ? "ok"
+                            : c.soft
+                              ? "skip"
+                              : "no";
+                        const stateLabel = c.skipped
+                          ? tr("跳过")
+                          : c.pass
+                            ? tr("通过")
+                            : c.soft
+                              ? tr("参考")
+                              : tr("未通过");
+                        return (
+                          <span key={c.name} className="check-item" title={c.detail ? translateError(c.detail, tr) : ""}>
+                            <i>{tr(c.title || c.name)}</i>
+                            <b className={stateCls}>{stateLabel}</b>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {idSig.reason ? <p className="muted">{translateError(idSig.reason, tr)}</p> : null}
+                  {checks.some((c) => Boolean(c.detail)) && (
+                    <Details
+                      label={tr("查看物理身份信号明细")}
+                      value={checks
+                        .filter((c) => Boolean(c.detail))
+                        .map((c) => {
+                          const tag = c.skipped ? tr("跳过") : c.pass ? tr("通过") : c.soft ? tr("参考") : tr("未通过");
+                          return `${tr(c.title || c.name)} [${tag}]: ${translateError(c.detail || "", tr)}`;
+                        })
+                        .join("\n")}
+                    />
+                  )}
                 </>
               );
             })()

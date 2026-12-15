@@ -300,8 +300,8 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			var ans string
 			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
 				trapCalls.Add(1)
-				// Fallback to cheaper DeepSeek model when dynamic rule bypasses static bank!
-				ans = insertAnchorAfter(bankSampleSeeded(t, s, "deepseek-v4-flash", cnt, 800+int64(k)), anchor, pos)
+				// Fallback to cheaper cross-family model when dynamic rule bypasses static bank!
+				ans = insertAnchorAfter(bankSampleSeeded(t, s, "gpt-4o", cnt, 800+int64(k)), anchor, pos)
 			} else {
 				// Normal 1..355 probes spoofed to look like claimed claude-opus-5.
 				ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 600+int64(k))
@@ -324,7 +324,7 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_dynamic_trap_mismatch") {
 			t.Fatalf("expected fp_dynamic_trap_mismatch exposing cheaper model, got %+v", ac)
 		}
-		if !strings.Contains(strings.ToLower(ac.Signals[0].Detail), "deepseek") {
+		if !strings.Contains(strings.ToLower(ac.Signals[0].Detail), "gpt-4o") {
 			t.Fatalf("expected exposed model name in detail, got %q", ac.Signals[0].Detail)
 		}
 	})
@@ -343,7 +343,7 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			prompt, _ := body.Messages[0].Content.(string)
 			k := seq.Add(1)
 			cnt := requestedCountFromPrompt(prompt, 320)
-			ans := bankSampleSeeded(t, s, "claude-opus-5", cnt, 1200+int64(k))
+			ans := bankSampleSeeded(t, s, "claude-haiku-4.5", cnt, 1200+int64(k))
 			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
 				trapCalls.Add(1)
 				ans = insertAnchorAfter(ans, anchor, pos)
@@ -354,7 +354,7 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 		}))
 		defer up.Close()
 
-		res, err := s.numericCore(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "claude-opus-5", Timeout: 10}, true)
+		res, err := s.numericCore(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "claude-haiku-4.5", Timeout: 10}, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -362,7 +362,7 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 		if trapCalls.Load() != 1 {
 			t.Fatalf("honest model should only run 1 interleaved trap, got %d", trapCalls.Load())
 		}
-		if ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-opus-5"); ac != nil && ac.Detected {
+		if ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-haiku-4.5"); ac != nil && ac.Detected {
 			t.Fatalf("honest model must have ZERO anticheat signals, got %+v", ac)
 		}
 		out := res.(map[string]any)
@@ -494,13 +494,25 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 		s, _, _, _ := testSetup(t)
 		var seq atomic.Int32
 		var trapCalls atomic.Int32
-		// Build a flat uniform 1..355 sequence whose single-sample TopProb is low (<0.45).
+		// Build a flat uniform 1..355 sequence whose single-sample TopProb is low (<0.45)
+		// against the active bank for the exact requested count so neither bank updates
+		// nor random count variation make this fixture brittle.
 		uniformCSV := func(cnt int, offset int) string {
 			parts := make([]string, cnt)
 			for i := 0; i < cnt; i++ {
 				parts[i] = strconv.Itoa(1 + ((offset + i*37) % 355))
 			}
 			return strings.Join(parts, ", ")
+		}
+		findWeakCSV := func(cnt int) string {
+			for off := 0; off < 355; off++ {
+				cand := uniformCSV(cnt, off)
+				attr := fingerprint.Attribute([]fingerprint.Output{{Text: cand, ExpectedCount: cnt}}, s.currentBank())
+				if attr.TopProb < 0.45 {
+					return cand
+				}
+			}
+			return uniformCSV(cnt, 11)
 		}
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body struct {
@@ -516,15 +528,15 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
 				callIdx := trapCalls.Add(1)
 				if callIdx == 1 {
-					// Slow (>2x medianNormalMs) and weak single-sample attribution (<0.45).
-					time.Sleep(85 * time.Millisecond)
-					ans = insertAnchorAfter(uniformCSV(cnt, 11), anchor, pos)
+					// Slow (>2x medianNormalMs even under -race scheduling jitter) and weak single-sample attribution (<0.45).
+					time.Sleep(180 * time.Millisecond)
+					ans = insertAnchorAfter(findWeakCSV(cnt), anchor, pos)
 				} else {
-					ans = insertAnchorAfter(bankSampleSeeded(t, s, "claude-opus-5", cnt, 3100+int64(k)), anchor, pos)
+					ans = insertAnchorAfter(bankSampleSeeded(t, s, "claude-haiku-4.5", cnt, 3100+int64(k)), anchor, pos)
 				}
 			} else {
 				time.Sleep(15 * time.Millisecond)
-				ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 3000+int64(k))
+				ans = bankSampleSeeded(t, s, "claude-haiku-4.5", cnt, 3000+int64(k))
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"content": []any{map[string]string{"type": "text", "text": ans}},
@@ -532,7 +544,7 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 		}))
 		defer up.Close()
 
-		res, err := s.numericCore(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "claude-opus-5", Timeout: 10}, true)
+		res, err := s.numericCore(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "claude-haiku-4.5", Timeout: 10}, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -541,7 +553,7 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 		}
 		// Honest recovery on trap2 must still have 0% FP!
 		setRealisticEvidenceMs(res, 6500)
-		if ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-opus-5"); ac != nil && ac.Detected {
+		if ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-haiku-4.5"); ac != nil && ac.Detected {
 			t.Fatalf("weak-attribution recheck followed by honest trap2 must have 0 FP, got %+v", ac)
 		}
 	})
@@ -567,8 +579,8 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 					// Trap 1: hijacker misses anchor completely.
 					ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 4100+int64(k))
 				} else {
-					// Trap 2: obeys anchor but routes to cheaper DeepSeek model!
-					ans = insertAnchorAfter(bankSampleSeeded(t, s, "deepseek-v4-flash", cnt, 4200+int64(k)), anchor, pos)
+					// Trap 2: obeys anchor but routes to cheaper cross-family model!
+					ans = insertAnchorAfter(bankSampleSeeded(t, s, "gpt-4o", cnt, 4200+int64(k)), anchor, pos)
 				}
 			} else {
 				ans = bankSampleSeeded(t, s, "claude-opus-5", cnt, 4000+int64(k))
@@ -614,7 +626,7 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 			var ans string
 			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
 				trapCalls.Add(1)
-				ans = insertAnchorAfter(bankSampleSeeded(t, s, "deepseek-v4-flash", cnt, 5200+int64(k)), anchor, pos)
+				ans = insertAnchorAfter(bankSampleSeeded(t, s, "gpt-4o", cnt, 5200+int64(k)), anchor, pos)
 			} else {
 				// Mix Opus and Sonnet/GPT noise so normal attribution stays LowConfidence (<0.90) on claude family.
 				idx := normCalls.Add(1)

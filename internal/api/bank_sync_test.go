@@ -45,10 +45,10 @@ func TestCheckSyncRedirect(t *testing.T) {
 		}
 		return &http.Request{URL: u}
 	}
-	if err := checkSyncRedirect(makeReq("https://raw.githubusercontent.com/Ikaleio/lm-detector/abc/data/unified_bank.json"), make([]*http.Request, 1)); err != nil {
+	if err := checkSyncRedirect(makeReq("https://raw.githubusercontent.com/Ikaleio/dubias/abc/data/unified_bank.json"), make([]*http.Request, 1)); err != nil {
 		t.Fatalf("expected HTTPS GitHub redirect allowed, got %v", err)
 	}
-	if err := checkSyncRedirect(makeReq("http://raw.githubusercontent.com/Ikaleio/lm-detector/abc/data/unified_bank.json"), make([]*http.Request, 1)); err == nil {
+	if err := checkSyncRedirect(makeReq("http://raw.githubusercontent.com/Ikaleio/dubias/abc/data/unified_bank.json"), make([]*http.Request, 1)); err == nil {
 		t.Fatal("expected HTTP downgrade redirect to be blocked")
 	}
 	if err := checkSyncRedirect(makeReq("https://evil.example.com/bank.json"), make([]*http.Request, 1)); err == nil {

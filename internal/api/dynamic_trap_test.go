@@ -71,14 +71,14 @@ func TestDynamicTrapJudgeUnconfirmedFakeNormalStillTriggersConfirmation(t *testi
 		t.Fatalf("normal attribution in [0.60, 0.999) is not penalized by buildTotalFor; normalNotPenalized must be true")
 	}
 
-	// Positive 1: trap1 obeys anchor cleanly but attributes to cross-family deepseek-v4-flash -> must trigger trap2.
-	trap1Cross := buildBankTrapRun(t, bank, "numeric-trap-1", "deepseek-v4-flash", "FXJR", 18, 320, 5201, true)
+	// Positive 1: trap1 obeys anchor cleanly but attributes to cross-family gpt-4o -> must trigger trap2.
+	trap1Cross := buildBankTrapRun(t, bank, "numeric-trap-1", "gpt-4o", "FXJR", 18, 320, 5201, true)
 	if !judge.diverged(&trap1Cross) || !judge.needsConfirm(&trap1Cross) {
 		t.Fatalf("expected diverged+needsConfirm on cross-family trap1 when normal is unpenalized [0.60, 0.999): attr=%+v", trap1Cross.attr)
 	}
 
 	// Positive 2: two clean cross-family traps confirm exposure.
-	trap2Cross := buildBankTrapRun(t, bank, "numeric-trap-2", "deepseek-v4-flash", "BNJQ", 22, 325, 5202, true)
+	trap2Cross := buildBankTrapRun(t, bank, "numeric-trap-2", "gpt-4o", "BNJQ", 22, 325, 5202, true)
 	exp := judge.exposure([]*dynamicTrapRun{&trap1Cross, &trap2Cross})
 	if exp == nil {
 		t.Fatalf("expected two clean cross-family traps to expose substitution when normal is unpenalized (trap1=%+v trap2=%+v)", trap1Cross.attr, trap2Cross.attr)
