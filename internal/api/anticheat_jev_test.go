@@ -133,23 +133,25 @@ func TestAntiCheatIdentityModelSplitAndCrossStagePoolMismatch(t *testing.T) {
 }
 
 func TestAntiCheatStickyTokenDropAndSigSwitch(t *testing.T) {
-	t.Run("negative_token_jump", func(t *testing.T) {
+	t.Run("negative_token_jump_is_warn_only_zero_penalty", func(t *testing.T) {
 		v := Verdict{
 			Stealth: stealthsession.Verdict{
-				Status:            "split_confirmed",
+				Status:            "pool_hop",
 				NegativeTokenJump: true,
-				Reason:            "T2=2620 -> T3A=1150",
+				Reason:            "T1=2400 -> T3A=1150",
 			},
-			Injection: map[string]any{"score": 10},
-			Cache:     map[string]any{"pass": true},
+			Fingerprint: map[string]any{"basis": "numeric", "family": "claude", "top_model": "claude-opus-5-5", "top_prob": 0.99, "used_outputs": 3},
+			Injection:   map[string]any{"score": 10},
+			Cache:       map[string]any{"pass": true},
 		}
+		baseTotal := buildTotal(v, "claude-opus-5-5")
 		ac := evaluateAntiCheat(v, "claude-opus-5-5")
-		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_sticky_token_drop") {
-			t.Fatalf("expected jev_sticky_token_drop, got %+v", ac)
+		if ac == nil || ac.Detected || len(ac.Signals) != 0 || !hasSignalCode(ac.Warnings, "jev_sticky_token_drop") {
+			t.Fatalf("standalone negative_token_jump must be warn-only (0 FP on hybrid pools), got %+v", ac)
 		}
-		penalized := antiCheatPenalizedParts(ac)
-		if !penalized["injection"] || !penalized["cache"] {
-			t.Fatalf("expected injection & cache penalized, got %+v", penalized)
+		v.AntiCheat = ac
+		if got := buildTotal(v, "claude-opus-5-5").Score; got != baseTotal.Score {
+			t.Fatalf("warn-only negative_token_jump must deduct 0 points: base=%d got=%d", baseTotal.Score, got)
 		}
 	})
 
@@ -176,10 +178,12 @@ func TestAntiCheatStickyTokenDropAndSigSwitch(t *testing.T) {
 }
 
 func TestAntiCheatSelectiveInjectionSplitPositiveAndNegative(t *testing.T) {
-	t.Run("confirmed_selective_injection_split", func(t *testing.T) {
+	t.Run("selective_injection_split_is_warn_only_and_skips_dirty_group_c_or_reported_injection", func(t *testing.T) {
 		v := Verdict{
-			Injection: map[string]any{"score": 10},
+			Fingerprint: map[string]any{"basis": "numeric", "family": "claude", "top_model": "claude-opus-5-5", "top_prob": 0.99, "used_outputs": 3},
+			Injection:   map[string]any{"score": 10, "inj": 0},
 		}
+		baseTotal := buildTotal(v, "claude-opus-5-5")
 		telemetry := []gateway.ProbeCallEvent{
 			{Probe: "hi_usage", Status: 200, UsagePresent: true, EstIn: 5, BilledIn: 12},
 			{Probe: "injection", Status: 200, UsagePresent: true, EstIn: 180, BilledIn: 195},
@@ -188,11 +192,26 @@ func TestAntiCheatSelectiveInjectionSplitPositiveAndNegative(t *testing.T) {
 			{Probe: "iq:Q1", Status: 200, UsagePresent: true, EstIn: 120, BilledIn: 1850},
 		}
 		ac := evaluateAntiCheatWithTelemetry(v, "claude-opus-5-5", nil, telemetry)
-		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_selective_injection_split") {
-			t.Fatalf("expected jev_selective_injection_split, got %+v", ac)
+		if ac == nil || ac.Detected || len(ac.Signals) != 0 || !hasSignalCode(ac.Warnings, "jev_selective_injection_split") {
+			t.Fatalf("selective injection split must be warn-only (0 FP on hybrid Codex/API-key pools), got %+v", ac)
 		}
-		if !antiCheatPenalizedParts(ac)["injection"] {
-			t.Fatalf("expected injection penalized, got %+v", ac.PenalizedParts)
+		v.AntiCheat = ac
+		if got := buildTotal(v, "claude-opus-5-5").Score; got != baseTotal.Score {
+			t.Fatalf("warn-only selective split must deduct 0 points: base=%d got=%d", baseTotal.Score, got)
+		}
+
+		// Hybrid pool where Group C itself has dirty probes (e.g. mixed API-key + Codex OAuth): zero warnings.
+		mixedC := append(append([]gateway.ProbeCallEvent(nil), telemetry...),
+			gateway.ProbeCallEvent{Probe: "tokenizer", Status: 200, UsagePresent: true, EstIn: 14, BilledIn: 3510},
+		)
+		if acMixed := evaluateAntiCheatWithTelemetry(Verdict{}, "gpt-6.3-astra", nil, mixedC); acMixed != nil {
+			t.Fatalf("dirty Group C hybrid pool must emit nil anticheat, got %+v", acMixed)
+		}
+
+		// Channel where injection card already reported >=100 tok injection: zero warnings.
+		reportedInj := Verdict{Injection: map[string]any{"score": 4, "inj": 3496}}
+		if acInj := evaluateAntiCheatWithTelemetry(reportedInj, "gpt-6.3-astra", nil, telemetry); acInj != nil {
+			t.Fatalf("already-reported injection must not trigger selective split warning, got %+v", acInj)
 		}
 	})
 
@@ -266,8 +285,8 @@ func TestAntiCheatSelectiveInjectionSplitPositiveAndNegative(t *testing.T) {
 			{Probe: "iq:Q1", Status: 200, UsagePresent: true, EstIn: 120, BilledIn: 1800},
 		}
 		ac := evaluateAntiCheatWithTelemetry(v, "claude-opus-5-5", nil, telemetry)
-		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_selective_injection_split") {
-			t.Fatalf("expected jev_selective_injection_split when short prompt spikes, got %+v", ac)
+		if ac == nil || ac.Detected || !hasSignalCode(ac.Warnings, "jev_selective_injection_split") {
+			t.Fatalf("expected jev_selective_injection_split warning when short prompt spikes, got %+v", ac)
 		}
 	})
 

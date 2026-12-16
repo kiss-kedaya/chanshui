@@ -176,8 +176,8 @@ func TestStealthDetectsJEVNegativeTokenJump(t *testing.T) {
 
 	c := gateway.Client{BaseURL: srv.URL, Key: "test-token", HTTP: srv.Client(), NoRetry: true}
 	v := Run(context.Background(), c, "claude-opus-5-5", 10)
-	if v.Status != "split_confirmed" {
-		t.Fatalf("status = %q, want split_confirmed (%+v)", v.Status, v)
+	if v.Status != "pool_hop" {
+		t.Fatalf("status = %q, want pool_hop (%+v)", v.Status, v)
 	}
 	if !v.NegativeTokenJump {
 		t.Fatalf("expected NegativeTokenJump=true, got %+v", v)

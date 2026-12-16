@@ -1032,6 +1032,16 @@ export function translateError(text: string, tr: Translator): string {
       t2: stealthBoth[4],
     });
   }
+  const stealthPoolHop = trimmed.match(/^同会话计费输入出现跨档回落（(T[12])=(\d+) → (T(?:2|3A))=(\d+)，差值 (\d+) > 150），常见于 API Key 与 OAuth 混合号池切号或选择性注入剥离，仅作观察提示不单独判假。$/);
+  if (stealthPoolHop) {
+    return tr("同会话计费输入出现跨档回落（{from}={t1} → {to}={t2}，差值 {diff} > 150），常见于 API Key 与 OAuth 混合号池切号或选择性注入剥离，仅作观察提示不单独判假。", {
+      from: stealthPoolHop[1],
+      t1: stealthPoolHop[2],
+      to: stealthPoolHop[3],
+      t2: stealthPoolHop[4],
+      diff: stealthPoolHop[5],
+    });
+  }
   const stealthDrop = trimmed.match(/^同粘性会话历史严格变长但计费输入 Token 骤降（(T[12])=(\d+) → (T(?:2|3A))=(\d+)，差值 (\d+) > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。$/);
   if (stealthDrop) {
     return tr("同粘性会话历史严格变长但计费输入 Token 骤降（{from}={t1} → {to}={t2}，差值 {diff} > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。", {
@@ -1107,6 +1117,14 @@ export function translateError(text: string, tr: Translator): string {
     return tr("Stage 0 粘性会话底层池型号（{pool}）与物理身份探针型号（{id}）互斥，确认为同单跨模分流。", {
       pool: acPoolSplit[1],
       id: acPoolSplit[2],
+    });
+  }
+  const acSelSplitWarn = trimmed.match(/^基准探针（组 C (\d+) 项低开销）与自然文本探针（组 U (\d+) 项高开销：([\s\S]+)）输入计费差异显著，常见于 API Key 与 OAuth 混合号池分流或选择性注入，不单独判假不扣分。$/);
+  if (acSelSplitWarn) {
+    return tr("基准探针（组 C {c} 项低开销）与自然文本探针（组 U {u} 项高开销：{detail}）输入计费差异显著，常见于 API Key 与 OAuth 混合号池分流或选择性注入，不单独判假不扣分。", {
+      c: acSelSplitWarn[1],
+      u: acSelSplitWarn[2],
+      detail: acSelSplitWarn[3],
     });
   }
   const acSelSplit = trimmed.match(/^基准探针（组 C (\d+) 项干净）与自然文本探针（组 U (\d+) 项高溢价：([\s\S]+)）输入计费严重分裂，确认为针对探针的选择性脱敏\/隐形注入。$/);

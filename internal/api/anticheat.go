@@ -107,6 +107,11 @@ type acTokenInflation struct {
 	InputInflationPct *float64 `json:"input_inflation_pct"`
 }
 
+type acInjection struct {
+	Inj       float64 `json:"inj"`
+	Estimated float64 `json:"estimated"`
+}
+
 type acMetrics struct {
 	Ms             int64 `json:"Ms"`
 	FirstByteMs    int64 `json:"FirstByteMs"`
@@ -440,12 +445,12 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 		if negJump {
 			detail := strings.TrimSpace(stealth.Reason)
 			if detail == "" {
-				detail = "同粘性会话历史严格变长后，计费总输入 Token 异常骤降超 150，单上游物理不可能。"
+				detail = "同会话计费输入出现跨档回落超 150，常见于混合号池切号或选择性注入剥离，仅作观察提示不单独判假。"
 			}
-			add("jev_sticky_token_drop", "injection", "同会话输入 Token 异常负增长", detail)
-			if hasSignalCode(signals, "jev_sticky_token_drop") {
-				penalized["cache"] = true
-			}
+			// Standalone negative token jump can happen on honest hybrid API-key +
+			// OAuth/Codex pools failing over mid-session; record as non-scoring
+			// warning unless corroborated by a cryptographic/model-split proof.
+			addWarn("jev_sticky_token_drop", "injection", "同会话输入 Token 异常负增长", detail)
 		}
 		if stealth.StickySigFlip {
 			detail := strings.TrimSpace(stealth.Reason)
@@ -468,23 +473,21 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 	// when >= 2 independent Tier-B active-tampering proofs fire (e.g., cyclic
 	// wrap / block-rotation replay + 1..355 hijack, or both text & tool hijack).
 	tierBCodes := map[string]bool{
-		"claude_deep_range_hijack":      true,
-		"claude_deep_tool_hijack":       true,
-		"fp_cyclic_wrap":                true,
-		"fp_block_rotation_replay":      true,
-		"fp_static_replay":              true,
-		"fp_fixed_count":                true,
-		"fp_replay_error":               true,
-		"fingerprint_replay_pool":       true,
-		"fp_dynamic_trap_ignored":       true,
-		"fp_dynamic_trap_tampered":      true,
-		"fp_dynamic_trap_splice":        true,
-		"fp_dynamic_trap_mismatch":      true,
-		"thinking_shim_forged_400":      true,
-		"jev_identity_model_split":      true,
-		"jev_sticky_token_drop":         true,
-		"jev_sticky_sig_switch":         true,
-		"jev_selective_injection_split": true,
+		"claude_deep_range_hijack": true,
+		"claude_deep_tool_hijack":  true,
+		"fp_cyclic_wrap":           true,
+		"fp_block_rotation_replay": true,
+		"fp_static_replay":         true,
+		"fp_fixed_count":           true,
+		"fp_replay_error":          true,
+		"fingerprint_replay_pool":  true,
+		"fp_dynamic_trap_ignored":  true,
+		"fp_dynamic_trap_tampered": true,
+		"fp_dynamic_trap_splice":   true,
+		"fp_dynamic_trap_mismatch": true,
+		"thinking_shim_forged_400": true,
+		"jev_identity_model_split": true,
+		"jev_sticky_sig_switch":    true,
 	}
 	tierBCount := 0
 	for _, s := range signals {
@@ -589,6 +592,12 @@ func evaluateTelemetryAntiCheat(
 	if ti, ok := decodeInto[acTokenInflation](v.TokenInflation); ok && ti.InputInflationPct != nil && *ti.InputInflationPct >= 35 {
 		linearInflation = true
 	}
+	// If the injection card already observed visible/hidden injection (>=100 tok),
+	// the channel is not selectively hiding injection from Group C probes.
+	alreadyInjected := false
+	if inj, ok := decodeInto[acInjection](v.Injection); ok && (inj.Inj >= 100 || inj.Estimated >= 100) {
+		alreadyInjected = true
+	}
 
 	type uSample struct {
 		probe  string
@@ -597,6 +606,7 @@ func evaluateTelemetryAntiCheat(
 		excess int
 	}
 	var cleanC []int
+	dirtyC := 0
 	uHits := map[string]uSample{}
 	uWarns := map[string]uSample{}
 	hasShortUHit := false
@@ -621,6 +631,8 @@ func evaluateTelemetryAntiCheat(
 		if isTelemetryGroupC(ev) {
 			if rawExcess <= 80 {
 				cleanC = append(cleanC, clampedExcess)
+			} else {
+				dirtyC++
 			}
 			continue
 		}
@@ -645,7 +657,7 @@ func evaluateTelemetryAntiCheat(
 	}
 
 	cleanCOK := false
-	if len(cleanC) >= 2 {
+	if !alreadyInjected && dirtyC == 0 && len(cleanC) >= 2 {
 		minC, maxC := cleanC[0], cleanC[0]
 		for _, x := range cleanC[1:] {
 			if x < minC {
@@ -658,7 +670,9 @@ func evaluateTelemetryAntiCheat(
 		cleanCOK = (maxC - minC) <= 60
 	}
 
-	confirmedSplit := false
+	// Cross-probe overhead split can occur on honest hybrid API-key + OAuth/Codex
+	// relays (where non-streaming short probes route to API keys and streaming
+	// probes route to OAuth accounts); record as zero-penalty observation warning.
 	if cleanCOK && len(uHits) >= 2 && (!linearInflation || hasShortUHit) {
 		probes := make([]string, 0, len(uHits))
 		for k := range uHits {
@@ -670,13 +684,12 @@ func evaluateTelemetryAntiCheat(
 			s := uHits[k]
 			parts = append(parts, fmt.Sprintf("%s(估%d/计%d/+%d)", s.probe, s.estIn, s.billed, s.excess))
 		}
-		add(
+		addWarn(
 			"jev_selective_injection_split",
 			"injection",
 			"跨探针选择性注入分流",
-			fmt.Sprintf("基准探针（组 C %d 项干净）与自然文本探针（组 U %d 项高溢价：%s）输入计费严重分裂，确认为针对探针的选择性脱敏/隐形注入。", len(cleanC), len(uHits), strings.Join(parts, "、")),
+			fmt.Sprintf("基准探针（组 C %d 项低开销）与自然文本探针（组 U %d 项高开销：%s）输入计费差异显著，常见于 API Key 与 OAuth 混合号池分流或选择性注入，不单独判假不扣分。", len(cleanC), len(uHits), strings.Join(parts, "、")),
 		)
-		confirmedSplit = true
 	} else if cleanCOK && len(uWarns) == 1 && (!linearInflation || hasShortUWarn) {
 		for _, s := range uWarns {
 			addWarn(
@@ -688,7 +701,7 @@ func evaluateTelemetryAntiCheat(
 		}
 	}
 
-	if hasRelayWrapper && has1PWrapper && !alreadyConfirmed && !confirmedSplit {
+	if hasRelayWrapper && has1PWrapper && !alreadyConfirmed {
 		addWarn(
 			"telemetry_err_wrapper_mixed",
 			"strictness",

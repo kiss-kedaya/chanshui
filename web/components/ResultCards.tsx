@@ -522,10 +522,12 @@ function resolveAntiCheatTitle(sig: AntiCheatSignal, tr: Translator, lang: strin
 function trStealthStatus(
   status: string,
   tr: Translator,
-): { text: string; badge: string; cls: "good" | "bad" | "muted" } {
+): { text: string; badge: string; cls: "good" | "warn" | "bad" | "muted" } {
   switch (status) {
     case "normal":
       return { text: tr("会话粘性正常"), badge: tr("正常"), cls: "good" };
+    case "pool_hop":
+      return { text: tr("检出跨池切号"), badge: tr("切号观察"), cls: "warn" };
     case "split_confirmed":
       return { text: tr("检出中途分流"), badge: tr("检出分流"), cls: "bad" };
     case "skipped":
@@ -2044,7 +2046,11 @@ export default function ResultCards({
           id="card-stealth_session"
           className={
             "result-card stealth-card" +
-            (stealth.status === "split_confirmed" ? " is-split" : "")
+            (stealth.status === "split_confirmed"
+              ? " is-split"
+              : stealth.status === "pool_hop"
+                ? " is-warn"
+                : "")
           }
           data-stealth-status={stealth.status}
         >
@@ -2085,7 +2091,15 @@ export default function ResultCards({
                     {stealth.negative_token_jump !== undefined && (
                       <span className="check-item">
                         <i>{tr("负增长检测")}</i>
-                        <b className={stealth.negative_token_jump ? "no" : "ok"}>
+                        <b
+                          className={
+                            stealth.negative_token_jump
+                              ? stealth.status === "split_confirmed"
+                                ? "no"
+                                : "warn"
+                              : "ok"
+                          }
+                        >
                           {stealth.negative_token_jump ? tr("检出负增长") : tr("无异常")}
                         </b>
                       </span>

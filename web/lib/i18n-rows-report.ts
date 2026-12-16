@@ -9976,6 +9976,22 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "Разводка",
   ],
   [
+    "检出跨池切号",
+    "Cross-pool hop observed",
+    "檢出跨池切號",
+    "プール横断切替を観測",
+    "풀 간 전환 관측",
+    "Наблюдается смена пула",
+  ],
+  [
+    "切号观察",
+    "Pool Hop",
+    "切號觀察",
+    "切替観察",
+    "전환 관찰",
+    "Смена пула",
+  ],
+  [
     "粘性建立",
     "Stickiness",
     "黏性建立",
@@ -10200,6 +10216,14 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "В одной липкой сессии зафиксированы и падение входных токенов ({from}={t1} → {to}={t2}), и обрыв подписи — подтверждена разводка между пулами.",
   ],
   [
+    "同会话计费输入出现跨档回落（{from}={t1} → {to}={t2}，差值 {diff} > 150），常见于 API Key 与 OAuth 混合号池切号或选择性注入剥离，仅作观察提示不单独判假。",
+    "Billed input dropped across tiers in the same session ({from}={t1} -> {to}={t2}, drop {diff} > 150), commonly seen during hybrid API-key/OAuth pool failover or selective injection stripping; informational only, not flagged as tampering.",
+    "同會話計費輸入出現跨檔回落（{from}={t1} → {to}={t2}，差值 {diff} > 150），常見於 API Key 與 OAuth 混合號池切號或選擇性注入剝離，僅作觀察提示不單獨判假。",
+    "同一セッション内で課金入力トークンが段差低下しました（{from}={t1} → {to}={t2}、差 {diff} > 150）。API Key と OAuth 混在プールの切替や選択的注入剥離で見られる現象で、参考観察のみ（単独で偽装判定しません）。",
+    "동일 세션 내 과금 입력 토큰이 단계적으로 감소했습니다({from}={t1} → {to}={t2}, 차이 {diff} > 150). API Key·OAuth 혼합 풀 전환 또는 선택적 주입 제거에서 흔히 나타나며, 참고 관찰용으로 단독 위조 판정하지 않습니다.",
+    "В одной сессии учтённые входные токены резко снизились ({from}={t1} → {to}={t2}, спад {diff} > 150) — типично для переключения в гибридном пуле API Key + OAuth или снятия инъекции; только наблюдение, без обвинения в подделке.",
+  ],
+  [
     "同粘性会话历史严格变长但计费输入 Token 骤降（{from}={t1} → {to}={t2}，差值 {diff} > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。",
     "History strictly grew in the same sticky session yet billed input tokens dropped sharply ({from}={t1} -> {to}={t2}, drop {diff} > 150), physically impossible on a single upstream — confirming mid-session pool switching or selective injection stripping.",
     "同黏性會話歷史嚴格變長但計費輸入 Token 驟降（{from}={t1} → {to}={t2}，差值 {diff} > 150），單上游物理不可能，確認為中途切池或選擇性注入剝離。",
@@ -10344,6 +10368,14 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "Модель пула Stage 0 ({pool}) противоречит модели физического зонда ({id}) — подтверждена кросс-модельная разводка.",
   ],
   [
+    "同会话计费输入出现跨档回落超 150，常见于混合号池切号或选择性注入剥离，仅作观察提示不单独判假。",
+    "Billed input dropped by over 150 within the same session, commonly seen during hybrid pool failover or selective injection stripping; informational only, not flagged as tampering.",
+    "同會話計費輸入出現跨檔回落超 150，常見於混合號池切號或選擇性注入剝離，僅作觀察提示不單獨判假。",
+    "同一セッション内で課金入力が 150 超低下しました。混在プールの切替や選択的注入剥離で見られる現象で、参考観察のみ（単独で偽装判定しません）。",
+    "동일 세션 내 과금 입력이 150 넘게 감소했습니다. 혼합 풀 전환 또는 선택적 주입 제거에서 흔히 나타나며, 참고 관찰용으로 단독 위조 판정하지 않습니다.",
+    "Учтённые входные токены в одной сессии снизились более чем на 150 — типично для смены пула или снятия инъекции; только наблюдение, без обвинения в подделке.",
+  ],
+  [
     "同粘性会话历史严格变长后，计费总输入 Token 异常骤降超 150，单上游物理不可能。",
     "After history strictly grew in the same sticky session, total billed input tokens dropped by over 150, physically impossible on a single upstream.",
     "同黏性會話歷史嚴格變長後，計費總輸入 Token 異常驟降超 150，單上游物理不可能。",
@@ -10358,6 +10390,14 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "T1→T2 でキャッシュ命中と署名継続が成立していたのに、T3A で未改ざん T2 署名が 400 拒否され、途中のプール切替が確認されました。",
     "T1→T2에서 캐시 적중과 서명 연속성이 통과했으나 T3A에서 미변조 T2 서명이 400으로 거부되어 중간 풀 전환이 확인되었습니다.",
     "На T1→T2 установились кэш и проверка подписи, но на T3A неизменённая подпись T2 получила 400 — подтверждена смена пула.",
+  ],
+  [
+    "基准探针（组 C {c} 项低开销）与自然文本探针（组 U {u} 项高开销：{detail}）输入计费差异显著，常见于 API Key 与 OAuth 混合号池分流或选择性注入，不单独判假不扣分。",
+    "Baseline probes (Group C: {c} low-overhead) differed markedly in billed input from natural-text probes (Group U: {u} high-overhead — {detail}), commonly seen on hybrid API-key/OAuth load balancers or selective injection; informational only, unscored.",
+    "基準探針（組 C {c} 項低開銷）與自然文本探針（組 U {u} 項高開銷：{detail}）輸入計費差異顯著，常見於 API Key 與 OAuth 混合號池分流或選擇性注入，不單獨判假不扣分。",
+    "基準プローブ（C 群 {c} 件は低負荷）と自然文プローブ（U 群 {u} 件は高負荷：{detail}）の入力課金に大きな差があります。API Key と OAuth 混在プールの振り分けや選択的注入で生じうるため、単独で偽装判定・減点しません。",
+    "기준 프로브(C군 {c}건 저오버헤드)와 자연어 프로브(U군 {u}건 고오버헤드: {detail}) 간 입력 과금 차이가 큽니다. API Key·OAuth 혼합 풀 분산이나 선택적 주입에서 발생할 수 있어 단독 위조 판정·감점하지 않습니다.",
+    "Базовые зонды (группа C: {c} с низкими расходами) заметно разошлись с текстовыми (группа U: {u} с высокими — {detail}), что часто бывает у гибридных пулов API Key + OAuth или при избирательной вставке; только наблюдение, без штрафа.",
   ],
   [
     "基准探针（组 C {c} 项干净）与自然文本探针（组 U {u} 项高溢价：{detail}）输入计费严重分裂，确认为针对探针的选择性脱敏/隐形注入。",

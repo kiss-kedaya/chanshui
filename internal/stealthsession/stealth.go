@@ -38,7 +38,7 @@ type TurnRecord struct {
 
 // Verdict summarizes the Stage 0 sticky-session audit outcome.
 type Verdict struct {
-	Status            string       `json:"status"` // "normal" | "split_confirmed" | "skipped"
+	Status            string       `json:"status"` // "normal" | "pool_hop" | "split_confirmed" | "skipped"
 	Reason            string       `json:"reason"`
 	Protocol          string       `json:"protocol,omitempty"`
 	StickyEstablished bool         `json:"sticky_established,omitempty"`
@@ -342,8 +342,8 @@ func Run(ctx context.Context, c gateway.Client, model string, timeout int) Verdi
 		v.Status = "split_confirmed"
 		v.Reason = fmt.Sprintf("同粘性会话同时触发输入 Token 负增长（%s=%d → %s=%d）与中途切池断签，确认为同会话跨池分流。", jumpInfo.FromLabel, jumpInfo.FromBilled, jumpInfo.ToLabel, jumpInfo.ToBilled)
 	case v.NegativeTokenJump:
-		v.Status = "split_confirmed"
-		v.Reason = fmt.Sprintf("同粘性会话历史严格变长但计费输入 Token 骤降（%s=%d → %s=%d，差值 %d > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。", jumpInfo.FromLabel, jumpInfo.FromBilled, jumpInfo.ToLabel, jumpInfo.ToBilled, jumpInfo.FromBilled-jumpInfo.ToBilled)
+		v.Status = "pool_hop"
+		v.Reason = fmt.Sprintf("同会话计费输入出现跨档回落（%s=%d → %s=%d，差值 %d > 150），常见于 API Key 与 OAuth 混合号池切号或选择性注入剥离，仅作观察提示不单独判假。", jumpInfo.FromLabel, jumpInfo.FromBilled, jumpInfo.ToLabel, jumpInfo.ToBilled, jumpInfo.FromBilled-jumpInfo.ToBilled)
 	case v.StickySigFlip:
 		v.Status = "split_confirmed"
 		v.Reason = fmt.Sprintf("粘性会话 T1→T2 已建立缓存命中（cache_read=%d）且验签续轮通过，T3A 回放未篡改的 T2 签名突遭 HTTP 400 拒签，确认为中途切池。", t2Rec.CacheRead)

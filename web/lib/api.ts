@@ -525,7 +525,7 @@ export interface StealthTurnRecord {
   err?: string;
 }
 export interface StealthSessionVerdict {
-  status: "normal" | "split_confirmed" | "skipped" | string;
+  status: "normal" | "pool_hop" | "split_confirmed" | "skipped" | string;
   reason: string;
   protocol?: string;
   sticky_established?: boolean;

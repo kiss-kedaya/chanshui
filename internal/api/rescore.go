@@ -964,9 +964,11 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 	return upd, changes
 }
 
-// reconcileStealthVerdict clears legacy v0.1.137 negative_token_jump false
-// positives on Anthropic 1P PriorSignature turns where T2 billed T1's decrypted
-// thinking chain and T3A dropped T1's thinking block.
+// reconcileStealthVerdict reconciles legacy v0.1.137 stealth_session verdicts:
+//   - Clears Anthropic 1P PriorSignature false-positive negative_token_jump rows
+//     back to "normal".
+//   - Downgrades standalone negative_token_jump (without StickySigFlip) from
+//     red "split_confirmed" to observational "pool_hop".
 func reconcileStealthVerdict(v *Verdict) bool {
 	if v == nil || v.Stealth == nil {
 		return false
@@ -975,8 +977,15 @@ func reconcileStealthVerdict(v *Verdict) bool {
 	if !ok || !st.NegativeTokenJump || len(st.Turns) < 2 {
 		return false
 	}
-	if _, stillJump := stealthsession.HasPhysicalNegativeTokenJump(st.Turns); stillJump {
-		return false
+	jumpInfo, stillJump := stealthsession.HasPhysicalNegativeTokenJump(st.Turns)
+	if stillJump {
+		if st.StickySigFlip || st.Status != "split_confirmed" {
+			return false
+		}
+		st.Status = "pool_hop"
+		st.Reason = fmt.Sprintf("同会话计费输入出现跨档回落（%s=%d → %s=%d，差值 %d > 150），常见于 API Key 与 OAuth 混合号池切号或选择性注入剥离，仅作观察提示不单独判假。", jumpInfo.FromLabel, jumpInfo.FromBilled, jumpInfo.ToLabel, jumpInfo.ToBilled, jumpInfo.FromBilled-jumpInfo.ToBilled)
+		v.Stealth = st
+		return true
 	}
 	st.NegativeTokenJump = false
 	if !st.StickySigFlip && st.Status == "split_confirmed" {

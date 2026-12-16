@@ -3580,6 +3580,11 @@ html[data-mode="dark"] .pk-modal-backdrop {
   border-left: 3px solid var(--bad);
   background: color-mix(in srgb, var(--bad) 4%, var(--card));
 }
+.result-card.stealth-card.is-warn {
+  border-color: var(--warn-border);
+  border-left: 3px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 4%, var(--card));
+}
 .stealth-metric-line {
   display: flex;
   align-items: center;
@@ -3606,6 +3611,11 @@ html[data-mode="dark"] .pk-modal-backdrop {
   color: var(--bad);
   background: var(--bad-bg);
   border-color: var(--bad-border);
+}
+.stealth-status-pill.is-warn {
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
 }
 .stealth-status-pill.is-muted {
   color: var(--muted);
