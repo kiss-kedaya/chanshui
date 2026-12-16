@@ -132,21 +132,22 @@ type Metrics struct {
 	// Effort is the reasoning effort actually sent on the final attempt; an
 	// empty value means the request went out without one. EffortFallback marks
 	// a retry that dropped the site default because the upstream rejected it.
-	Effort             string
-	EffortFallback     bool
-	CacheReadReported  bool
-	CacheWriteReported bool
-	Status             int
-	Ms                 int64
-	Err                string
-	Answer             string
-	Blocks             []string
-	StopReason         string
-	RefusalCategory    string
-	InputTokens        int
-	RawInputTokens     int
-	OutputTokens       int
-	OutputReported     bool
+	Effort                  string
+	EffortFallback          bool
+	CacheReadReported       bool
+	CacheWriteReported      bool
+	PromptCacheMissReported bool
+	Status                  int
+	Ms                      int64
+	Err                     string
+	Answer                  string
+	Blocks                  []string
+	StopReason              string
+	RefusalCategory         string
+	InputTokens             int
+	RawInputTokens          int
+	OutputTokens            int
+	OutputReported          bool
 	// ThinkingTokens comes from usage.output_tokens_details.thinking_tokens.
 	ThinkingTokens         int
 	ThinkingTokensReported bool

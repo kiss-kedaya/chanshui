@@ -215,6 +215,7 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 	}
 	nestedWrite := false
 	m.promptCacheMissTokens = 0
+	m.PromptCacheMissReported = false
 	switch {
 	case len(inputDetails["cache_write_tokens"]) > 0:
 		m.CacheCreation5m, m.CacheWriteReported = nonNegRaw(inputDetails["cache_write_tokens"])
@@ -274,6 +275,7 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 			m.CacheCreation5m, m.CacheWriteReported = nonNegRaw(u["prompt_cache_miss_tokens"])
 			if m.CacheWriteReported {
 				m.promptCacheMissTokens = m.CacheCreation5m
+				m.PromptCacheMissReported = true
 			}
 		}
 	}
@@ -296,6 +298,7 @@ func compatibleUsage(u map[string]json.RawMessage, m *Metrics) {
 			if t30+t12 > m.CacheCreation5m+m.CacheCreation1h {
 				m.CacheCreation5m, m.CacheCreation1h = t30, t12
 				m.promptCacheMissTokens = 0
+				m.PromptCacheMissReported = false
 			}
 			m.CacheWriteReported = true
 			break

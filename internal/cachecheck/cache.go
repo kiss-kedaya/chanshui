@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	cacheSlack             = 64
-	cacheTurns             = 6
-	longReadOnlyMinTurns   = 10
-	longReadOnlyMinHitRate = 0.85
+	cacheSlack                = 64
+	promptCacheMissBlockSlack = 256 + cacheSlack
+	cacheTurns                = 6
+	longReadOnlyMinTurns      = 10
+	longReadOnlyMinHitRate    = 0.85
 )
 
 type Sample struct {
@@ -149,6 +150,22 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 			break
 		}
 	}
+	promptCacheMissChain := false
+	sawPromptCacheMiss := false
+	sawExplicitWrite := false
+	for _, m := range metrics {
+		if m.Err != "" {
+			continue
+		}
+		if m.PromptCacheMissReported {
+			sawPromptCacheMiss = true
+		} else if m.CacheWriteReported {
+			sawExplicitWrite = true
+		}
+	}
+	if sawPromptCacheMiss && !sawExplicitWrite {
+		promptCacheMissChain = true
+	}
 	var link *Transition
 	for i := 0; i+1 < len(r.Samples); i++ {
 		a, b := r.Samples[i], r.Samples[i+1]
@@ -162,6 +179,19 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 			// progression, while drops below -64 or fabricated reads above prior
 			// total still fail.
 			if !pass && implicitZeroWrite && tr.Delta > 0 && a.Total > 0 && b.Read <= a.Total+cacheSlack && (b.Total == 0 || b.Read <= b.Total+cacheSlack) {
+				pass = true
+			}
+			// DeepSeek-style implicit block-paged KV caches report uncached tail
+			// tokens via prompt_cache_miss_tokens (not explicit cache_write
+			// breakpoints) and advance prompt_cache_hit_tokens in 64/128/256-token
+			// KV pages. A monotonic hit chain whose uncached tail stays within one
+			// KV page (+64 slack) without over-reading or dropping is valid.
+			if !pass && promptCacheMissChain &&
+				b.Read > 0 &&
+				b.Read >= a.Read-cacheSlack &&
+				tr.Delta >= -promptCacheMissBlockSlack &&
+				tr.Delta <= cacheSlack &&
+				(b.Total == 0 || b.Read <= b.Total+cacheSlack) {
 				pass = true
 			}
 			tr.Pass = &pass
@@ -190,7 +220,7 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 	grew := false
 	initial := r.Samples[0].Read
 	grewEnd := len(r.Samples) - 1
-	if implicitZeroWrite {
+	if implicitZeroWrite || promptCacheMissChain {
 		grewEnd = len(r.Samples)
 	}
 	for _, s := range r.Samples[1:grewEnd] {
@@ -224,6 +254,20 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 		r.Reason = "缓存链在中间轮次整段丢失：该轮读取为 0，缓存被当成新前缀重新写入。末轮命中不能掩盖中途换路或换号。"
 		return r
 	}
+	if promptCacheMissChain {
+		for i := 0; i < len(r.Transitions)-1; i++ {
+			if r.Transitions[i].Pass != nil && !*r.Transitions[i].Pass {
+				fail := false
+				r.Pass = &fail
+				r.Status = "mismatch"
+				r.Reason = "缓存链在中间轮次出现读取回退或未接续，疑似中途换路或换号。"
+				if r.RetriesObserved {
+					r.Reason += " 本组发生重试，首次成功样本可能不是冷缓存；重试用量未计入样本命中率。"
+				}
+				return r
+			}
+		}
+	}
 	r.Pass = link.Pass
 	r.Status = "mismatch"
 	r.Reason = "上一轮读加写与末轮读相差超过 64 token。末轮缓存率是末轮读取除以上一轮读加写。"
@@ -231,6 +275,8 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 		r.Status = "pass"
 		if implicitZeroWrite && link.Delta > cacheSlack {
 			r.Reason = "上游未报缓存写入（隐式缓存）；末轮缓存读取向前增长且未超前轮总输入，验证通过。"
+		} else if promptCacheMissChain && link.Delta < -cacheSlack {
+			r.Reason = "上游按块对齐隐式缓存（prompt_cache_miss_tokens）；末轮缓存读取单调衔接且未命中尾块在单块粒度内，验证通过。"
 		} else {
 			r.Reason = "上一轮读加写与末轮读相差不超过 64 token。末轮缓存率是末轮读取除以上一轮读加写，相等为 100%。"
 		}

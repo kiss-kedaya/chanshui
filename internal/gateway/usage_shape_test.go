@@ -4,10 +4,10 @@ import "testing"
 
 func TestCompatibleCacheUsageShapes(t *testing.T) {
 	cases := []struct {
-		name                        string
-		usage                       string
-		input, read, write          int
-		readReported, writeReported bool
+		name                                      string
+		usage                                     string
+		input, read, write                        int
+		readReported, writeReported, missReported bool
 	}{
 		{
 			name:  "responses inclusive cached",
@@ -42,7 +42,7 @@ func TestCompatibleCacheUsageShapes(t *testing.T) {
 		{
 			name:  "deepseek hit and miss",
 			usage: `{"prompt_tokens":300,"prompt_cache_hit_tokens":120,"prompt_cache_miss_tokens":40}`,
-			input: 140, read: 120, write: 40, readReported: true, writeReported: true,
+			input: 140, read: 120, write: 40, readReported: true, writeReported: true, missReported: true,
 		},
 	}
 	for _, tc := range cases {
@@ -52,8 +52,8 @@ func TestCompatibleCacheUsageShapes(t *testing.T) {
 			if err := parseCompatibleJSON(raw, "chat", &m); err != nil {
 				t.Fatal(err)
 			}
-			if m.InputTokens != tc.input || m.CacheRead != tc.read || m.CacheCreation5m+m.CacheCreation1h != tc.write || m.CacheReadReported != tc.readReported || m.CacheWriteReported != tc.writeReported {
-				t.Fatalf("got input=%d read=%d write=%d readSet=%v writeSet=%v", m.InputTokens, m.CacheRead, m.CacheCreation5m+m.CacheCreation1h, m.CacheReadReported, m.CacheWriteReported)
+			if m.InputTokens != tc.input || m.CacheRead != tc.read || m.CacheCreation5m+m.CacheCreation1h != tc.write || m.CacheReadReported != tc.readReported || m.CacheWriteReported != tc.writeReported || m.PromptCacheMissReported != tc.missReported {
+				t.Fatalf("got input=%d read=%d write=%d readSet=%v writeSet=%v missSet=%v", m.InputTokens, m.CacheRead, m.CacheCreation5m+m.CacheCreation1h, m.CacheReadReported, m.CacheWriteReported, m.PromptCacheMissReported)
 			}
 		})
 	}

@@ -9679,4 +9679,20 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "업스트림이 캐시 쓰기를 보고하지 않음(암묵적 캐시); 마지막 캐시 읽기가 이전 총 입력 내에서 정상 증가하여 통과.",
     "Апстрим не отдаёт запись кеша (неявное кеширование); чтение последнего хода выросло в пределах входа пред. хода, пройдено.",
   ],
+  [
+    "上游按块对齐隐式缓存（prompt_cache_miss_tokens）；末轮缓存读取单调衔接且未命中尾块在单块粒度内，验证通过。",
+    "Upstream uses block-aligned implicit caching (prompt_cache_miss_tokens); cache reads advanced monotonically with the uncached tail within one KV page, verified.",
+    "上游按塊對齊隱式緩存（prompt_cache_miss_tokens）；末輪緩存讀取單調銜接且未命中尾塊在單塊粒度內，驗證通過。",
+    "上流はブロック単位の暗黙キャッシュ（prompt_cache_miss_tokens）を使用。読取が単調に継続し未命中末尾も1ブロック内で検証通過。",
+    "업스트림이 블록 정렬 암묵적 캐시(prompt_cache_miss_tokens)를 사용하며 읽기가 단조롭게 이어지고 미스 꼬리가 단일 블록 범위 내라 통과.",
+    "Апстрим использует блочное неявное кеширование (prompt_cache_miss_tokens); чтение росло монотонно, а хвост промаха в пределах одного блока, пройдено.",
+  ],
+  [
+    "缓存链在中间轮次出现读取回退或未接续，疑似中途换路或换号。",
+    "Cache read regressed or broke continuity on an intermediate turn, suggesting a mid-chain route or account switch.",
+    "緩存鏈在中間輪次出現讀取回退或未接續，疑似中途換路或換號。",
+    "中間ターンでキャッシュ読取の後退または途切れが発生しました。途中での経路またはアカウント切替の疑いがあります。",
+    "중간 턴에서 캐시 읽기가 후퇴하거나 끊어졌습니다. 도중 라우팅 또는 계정 전환이 의심됩니다.",
+    "На промежуточном ходе чтение кеша снизилось или прервалось; возможна смена маршрута или аккаунта.",
+  ],
 ];
