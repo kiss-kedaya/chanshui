@@ -14,6 +14,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
 	"github.com/kiss-kedaya/chanshui/internal/history"
 	"github.com/kiss-kedaya/chanshui/internal/pelican"
+	"github.com/kiss-kedaya/chanshui/internal/stealthsession"
 )
 
 const (
@@ -439,6 +440,11 @@ func (r *rescorer) rescoreRow(ctx context.Context, row history.RescoreRow) (hist
 	pelUpd, pelChanges := r.rebuildPelican(ctx, row.ReportID, &v)
 	diff.PelicanChange = pelChanges
 
+	// Stealth session: reconcile legacy v0.1.137 negative_token_jump false
+	// positives on Anthropic 1P PriorSignature turns where T2 billed T1's
+	// decrypted thinking tokens and T3A dropped T1's thinking block.
+	stealthChanged := reconcileStealthVerdict(&v)
+
 	// L1: cross-report replay pool, earlier reports only.
 	var replayHit *history.FingerprintReplayHit
 	if samples := extractFingerprintSamplesFromVerdict(v.Fingerprint); len(samples) > 0 {
@@ -542,7 +548,7 @@ func (r *rescorer) rescoreRow(ctx context.Context, row history.RescoreRow) (hist
 		diff.PelicanChange = append(diff.PelicanChange, "artwork_sync")
 	}
 
-	if !writeScore && !fpChanged && len(pelChanges) == 0 && !pelSyncNeeded {
+	if !writeScore && !fpChanged && !stealthChanged && len(pelChanges) == 0 && !pelSyncNeeded {
 		diff.Decision = "unchanged"
 		diff.NewScore = diff.OldScore
 		return history.RescoreUpdate{}, diff
@@ -559,6 +565,9 @@ func (r *rescorer) rescoreRow(ctx context.Context, row history.RescoreRow) (hist
 	}
 	if fpChanged {
 		setKey("fingerprint", v.Fingerprint)
+	}
+	if stealthChanged {
+		setKey("stealth_session", v.Stealth)
 	}
 	if len(pelChanges) > 0 {
 		setKey("pelican", v.Pelican)
@@ -953,4 +962,44 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 		}
 	}
 	return upd, changes
+}
+
+// reconcileStealthVerdict clears legacy v0.1.137 negative_token_jump false
+// positives on Anthropic 1P PriorSignature turns where T2 billed T1's decrypted
+// thinking chain and T3A dropped T1's thinking block.
+func reconcileStealthVerdict(v *Verdict) bool {
+	if v == nil || v.Stealth == nil {
+		return false
+	}
+	st, ok := decodeInto[stealthsession.Verdict](v.Stealth)
+	if !ok || !st.NegativeTokenJump || len(st.Turns) < 2 {
+		return false
+	}
+	if _, stillJump := stealthsession.HasPhysicalNegativeTokenJump(st.Turns); stillJump {
+		return false
+	}
+	st.NegativeTokenJump = false
+	if !st.StickySigFlip && st.Status == "split_confirmed" {
+		st.Status = "normal"
+		var t1, t2, t3a *stealthsession.TurnRecord
+		for i := range st.Turns {
+			switch st.Turns[i].Role {
+			case "t1_review":
+				t1 = &st.Turns[i]
+			case "t2_followup":
+				t2 = &st.Turns[i]
+			case "t3a_checkmate":
+				t3a = &st.Turns[i]
+			}
+		}
+		if t1 != nil && t2 != nil && t3a != nil {
+			if st.StickyEstablished {
+				st.Reason = fmt.Sprintf("三轮粘性代码审阅会话正常（T2 缓存命中 %d tok，T2→T3A 计费 %d→%d），未发现切池或负增长。", t2.CacheRead, t2.BilledIn, t3a.BilledIn)
+			} else {
+				st.Reason = fmt.Sprintf("三轮代码审阅会话输入计费单调正常（T1=%d → T2=%d → T3A=%d），未建立强缓存粘性或为无粘性负载均衡，按正常放行。", t1.BilledIn, t2.BilledIn, t3a.BilledIn)
+			}
+		}
+	}
+	v.Stealth = st
+	return true
 }

@@ -358,3 +358,66 @@ func TestStealthHonestProxyBillingPriorThinkingZeroFalsePositive(t *testing.T) {
 		t.Fatalf("honest proxy billing prior thinking must not trigger NegativeTokenJump, got %+v", v)
 	}
 }
+
+func TestStealthAnthropic1PDecryptedPriorSignatureZeroFalsePositive(t *testing.T) {
+	// Reproduces real Anthropic 1P claude-opus-5-5 / claude-fable-5-2 behavior:
+	// T1 returns a 6.9KB-10.4KB encrypted signature with short summarized thinking;
+	// T2 replays T1's signature so 1P decrypts and bills ~2,400-2,778 tokens into
+	// cache_write (T2=3762/4022); T3A omits T1's thinking block and replays T2's
+	// signature, so T3A bills 2493/3915 while still hitting T1's exact cache_read.
+	cases := []struct {
+		name                        string
+		t1In, t1CW, t1Sig           int
+		t2In, t2CR, t2CW, t2Sig     int
+		t3aIn, t3aCR, t3aCW, t3aSig int
+	}{
+		{"opus_5_5_1p", 4, 1354, 6932, 4, 1354, 2404, 6084, 4, 1354, 1135, 9404},
+		{"fable_5_2_1p", 4, 1240, 10400, 4, 1240, 2778, 8892, 4, 1240, 2671, 9064},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				switch n {
+				case 1:
+					writeClaudeJSON(w, "msg_01a", "claude-opus-5-5", "short summary 1", strings.Repeat("A", tc.t1Sig), "Answer 1", tc.t1In, 0, tc.t1CW, 818)
+				case 2:
+					writeClaudeJSON(w, "msg_01b", "claude-opus-5-5", "short summary 2", strings.Repeat("B", tc.t2Sig), "Answer 2", tc.t2In, tc.t2CR, tc.t2CW, 892)
+				case 3:
+					writeClaudeJSON(w, "msg_01c", "claude-opus-5-5", "short summary 3", strings.Repeat("C", tc.t3aSig), "Answer 3", tc.t3aIn, tc.t3aCR, tc.t3aCW, 1084)
+				default:
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 14327767 > 128000, which is the maximum allowed number of output tokens for claude-opus-5-5"}}`))
+				}
+			}))
+			defer srv.Close()
+
+			tr := &gateway.TelemetryTracker{}
+			c := gateway.Client{BaseURL: srv.URL, Key: "test-token", HTTP: srv.Client(), NoRetry: true, Telemetry: tr}
+			v := Run(context.Background(), c, "claude-opus-5-5", 10)
+			if v.NegativeTokenJump || v.Status != "normal" {
+				t.Fatalf("honest Anthropic 1P decrypted PriorSignature must be normal (0 FP), got %+v", v)
+			}
+			// Verify telemetry flags HasPriorSig=true on T2 and T3A (not T1).
+			evs := tr.Snapshot()
+			if len(evs) < 3 || evs[0].HasPriorSig || !evs[1].HasPriorSig || !evs[2].HasPriorSig {
+				t.Fatalf("expected HasPriorSig=[false,true,true], got %+v", evs)
+			}
+		})
+	}
+}
+
+func TestStealthPlainHistoryNegativeTokenJumpStillCaught(t *testing.T) {
+	// Non-signature turns (e.g. OpenAI / DeepSeek / plain Claude) still catch T2 -> T3A drops.
+	turns := []TurnRecord{
+		{Turn: 1, Role: "t1_review", Status: 200, BilledIn: 1200, HasSig: false},
+		{Turn: 2, Role: "t2_followup", Status: 200, BilledIn: 2620, HasSig: false},
+		{Turn: 3, Role: "t3a_checkmate", Status: 200, BilledIn: 1300, HasSig: false},
+	}
+	info, ok := HasPhysicalNegativeTokenJump(turns)
+	if !ok || info.FromLabel != "T2" || info.ToLabel != "T3A" {
+		t.Fatalf("expected plain-history T2->T3A jump caught, got ok=%v info=%+v", ok, info)
+	}
+}

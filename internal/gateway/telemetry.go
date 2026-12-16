@@ -32,6 +32,7 @@ type ProbeCallEvent struct {
 	HasTools     bool   `json:"has_tools,omitempty"`
 	HasPDF       bool   `json:"has_pdf,omitempty"`
 	HasSchema    bool   `json:"has_schema,omitempty"`
+	HasPriorSig  bool   `json:"has_prior_sig,omitempty"`
 }
 
 // TelemetryTracker collects bounded wire telemetry safely across concurrent probes.
@@ -168,7 +169,7 @@ func (c *Client) recordTelemetry(ev ProbeCallEvent) {
 	c.Telemetry.Record(ev)
 }
 
-func estimateCallRequestShape(req CallRequest) (estIn int, hasImage, hasTools bool) {
+func estimateCallRequestShape(req CallRequest) (estIn int, hasImage, hasTools, hasPriorSig bool) {
 	var b strings.Builder
 	for _, s := range req.System {
 		b.WriteString(s.Text)
@@ -181,7 +182,8 @@ func estimateCallRequestShape(req CallRequest) (estIn int, hasImage, hasTools bo
 			hasImage = true
 		}
 	}
-	if req.PriorSignature != "" {
+	if strings.TrimSpace(req.PriorSignature) != "" {
+		hasPriorSig = true
 		b.WriteString(req.PriorUser)
 		b.WriteByte('\n')
 		b.WriteString(req.PriorThinking)
@@ -205,12 +207,12 @@ func estimateCallRequestShape(req CallRequest) (estIn int, hasImage, hasTools bo
 	if len(req.Tools) > 0 || req.WebSearch {
 		hasTools = true
 	}
-	return polygen.EstimateTokensUpper(b.String()), hasImage, hasTools
+	return polygen.EstimateTokensUpper(b.String()), hasImage, hasTools, hasPriorSig
 }
 
-func inspectRawMessagesBody(body map[string]any) (estIn int, hasImage, hasTools, hasPDF, hasSchema bool) {
+func inspectRawMessagesBody(body map[string]any) (estIn int, hasImage, hasTools, hasPDF, hasSchema, hasPriorSig bool) {
 	if body == nil {
-		return 0, false, false, false, false
+		return 0, false, false, false, false, false
 	}
 	if tools, ok := body["tools"]; ok && tools != nil {
 		switch v := tools.(type) {
@@ -271,6 +273,9 @@ func inspectRawMessagesBody(body map[string]any) (estIn int, hasImage, hasTools,
 				if t, ok := x["thinking"].(string); ok {
 					appendText(t)
 				}
+				if sig, ok := x["signature"].(string); ok && strings.TrimSpace(sig) != "" {
+					hasPriorSig = true
+				}
 			default:
 				if t, ok := x["text"].(string); ok {
 					appendText(t)
@@ -288,5 +293,5 @@ func inspectRawMessagesBody(body map[string]any) (estIn int, hasImage, hasTools,
 	if msgs, ok := body["messages"]; ok {
 		walkContent(msgs)
 	}
-	return polygen.EstimateTokensUpper(b.String()), hasImage, hasTools, hasPDF, hasSchema
+	return polygen.EstimateTokensUpper(b.String()), hasImage, hasTools, hasPDF, hasSchema, hasPriorSig
 }

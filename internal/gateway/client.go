@@ -367,7 +367,7 @@ func (c *Client) callMessagesOnce(ctx context.Context, req CallRequest) (Metrics
 		cacheWrite := m.CacheCreation5m + m.CacheCreation1h
 		c.recordUsage(m.InputTokens, m.OutputTokens, m.CacheRead, cacheWrite)
 		if c.Telemetry != nil {
-			estIn, hasImg, hasTools := estimateCallRequestShape(req)
+			estIn, hasImg, hasTools, hasPriorSig := estimateCallRequestShape(req)
 			c.recordTelemetry(ProbeCallEvent{
 				Probe:        ProbeTag(ctx),
 				Protocol:     m.Protocol,
@@ -385,6 +385,7 @@ func (c *Client) callMessagesOnce(ctx context.Context, req CallRequest) (Metrics
 				UsagePresent: m.UsagePresent,
 				HasImage:     hasImg,
 				HasTools:     hasTools,
+				HasPriorSig:  hasPriorSig,
 			})
 		}
 	}()

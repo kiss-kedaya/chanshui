@@ -119,7 +119,7 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 	defer func() {
 		c.recordCompatibleMetrics(m)
 		if c.Telemetry != nil {
-			estIn, hasImg, hasTools := estimateCallRequestShape(q)
+			estIn, hasImg, hasTools, hasPriorSig := estimateCallRequestShape(q)
 			cacheWrite := m.CacheCreation5m + m.CacheCreation1h
 			ms := m.Ms
 			if ms == 0 {
@@ -142,6 +142,7 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 				UsagePresent: m.UsagePresent,
 				HasImage:     hasImg,
 				HasTools:     hasTools,
+				HasPriorSig:  hasPriorSig,
 			})
 		}
 	}()

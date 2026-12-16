@@ -78,7 +78,7 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 		cacheWrite := out.CacheCreation5m + out.CacheCreation1h
 		c.recordUsage(out.InputTokens, out.OutputTokens, out.CacheRead, cacheWrite)
 		if c.Telemetry != nil {
-			estIn, hasImg, hasTools, hasPDF, hasSchema := inspectRawMessagesBody(body)
+			estIn, hasImg, hasTools, hasPDF, hasSchema, hasPriorSig := inspectRawMessagesBody(body)
 			c.recordTelemetry(ProbeCallEvent{
 				Probe:        ProbeTag(ctx),
 				Protocol:     "messages",
@@ -98,6 +98,7 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 				HasTools:     hasTools,
 				HasPDF:       hasPDF,
 				HasSchema:    hasSchema,
+				HasPriorSig:  hasPriorSig,
 			})
 		}
 	}()

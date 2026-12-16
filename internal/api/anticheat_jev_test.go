@@ -323,4 +323,46 @@ func TestAntiCheatSelectiveInjectionSplitPositiveAndNegative(t *testing.T) {
 			t.Fatalf("warnings must deduct 0 points: base=%d warn=%d", baseTotal.Score, warnTotal.Score)
 		}
 	})
+
+	t.Run("prior_signature_decrypted_thinking_zero_fp_and_legacy_stealth_exoneration", func(t *testing.T) {
+		// 1) stealth:t2 with HasPriorSig=true (Anthropic 1P decrypted signature billing)
+		//    must never produce jev_selective_injection_suspect or confirmed split.
+		telemetry := []gateway.ProbeCallEvent{
+			{Probe: "hi_usage", Status: 200, UsagePresent: true, EstIn: 5, BilledIn: 10},
+			{Probe: "tokenizer", Status: 200, UsagePresent: true, EstIn: 14, BilledIn: 18},
+			{Probe: "stealth:t1", Status: 200, UsagePresent: true, EstIn: 1085, BilledIn: 1244},
+			{Probe: "stealth:t2", Status: 200, UsagePresent: true, EstIn: 2376, BilledIn: 4022, HasPriorSig: true},
+		}
+		if ac := evaluateAntiCheatWithTelemetry(Verdict{}, "claude-fable-5-2", nil, telemetry); ac != nil {
+			t.Fatalf("HasPriorSig turn must not trigger warning or signal, got %+v", ac)
+		}
+
+		// 2) Legacy v0.1.137 stealth verdict with NegativeTokenJump=true from T2->T3A
+		//    on an Anthropic 1P PriorSignature session (T1=1358 sig, T2=3762, T3A=2493)
+		//    must be exonerated cleanly by evaluateAntiCheat and reconcileStealthVerdict.
+		legacy := Verdict{
+			Stealth: map[string]any{
+				"status":              "split_confirmed",
+				"sticky_established":  true,
+				"negative_token_jump": true,
+				"sticky_sig_flip":     false,
+				"reason":              "同粘性会话历史严格变长但计费输入 Token 骤降（T2=3762 → T3A=2493，差值 1269 > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。",
+				"turns": []map[string]any{
+					{"turn": 1, "role": "t1_review", "status": 200, "billed_in": 1358, "cache_write": 1354, "has_sig": true, "sig_len": 6932},
+					{"turn": 2, "role": "t2_followup", "status": 200, "billed_in": 3762, "cache_read": 1354, "cache_write": 2404, "has_sig": true, "sig_len": 6084},
+					{"turn": 3, "role": "t3a_checkmate", "status": 200, "billed_in": 2493, "cache_read": 1354, "cache_write": 1135, "has_sig": true, "sig_len": 9404},
+				},
+			},
+		}
+		if ac := evaluateAntiCheat(legacy, "claude-opus-5-5"); ac != nil && ac.Detected {
+			t.Fatalf("legacy 1P PriorSignature stealth verdict must not trigger anticheat, got %+v", ac)
+		}
+		if !reconcileStealthVerdict(&legacy) {
+			t.Fatal("expected reconcileStealthVerdict to clean legacy 1P false positive")
+		}
+		stAfter, ok := decodeInto[stealthsession.Verdict](legacy.Stealth)
+		if !ok || stAfter.Status != "normal" || stAfter.NegativeTokenJump {
+			t.Fatalf("expected reconciled stealth normal & NegativeTokenJump=false, got %+v", stAfter)
+		}
+	})
 }

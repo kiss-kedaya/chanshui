@@ -893,7 +893,7 @@ func (c *Client) strictPostPath(ctx context.Context, path string, body map[strin
 	}
 	c.recordUsage(uIn, uOut, uCR, uCW)
 	if c.Telemetry != nil && isCountTokensPath(path) && out.status == 200 && out.inputTokens > 0 {
-		estIn, hasImg, hasTools, hasPDF, hasSchema := inspectRawMessagesBody(body)
+		estIn, hasImg, hasTools, hasPDF, hasSchema, hasPriorSig := inspectRawMessagesBody(body)
 		c.recordTelemetry(ProbeCallEvent{
 			Probe:        "strictness:count_tokens",
 			Protocol:     "messages",
@@ -906,6 +906,7 @@ func (c *Client) strictPostPath(ctx context.Context, path string, body map[strin
 			HasTools:     hasTools,
 			HasPDF:       hasPDF,
 			HasSchema:    hasSchema,
+			HasPriorSig:  hasPriorSig,
 		})
 	}
 	return out, nil

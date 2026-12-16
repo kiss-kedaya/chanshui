@@ -55,6 +55,55 @@ var (
 	claudeNamedOnRe  = regexp.MustCompile(`\bnot supported on\s+'?(?:anthropic/)?(claude-[a-z]+-\d+(?:[.-]\d+)?(?:-\d{8})?)'?\b`)
 )
 
+// NegativeTokenJumpInfo describes a physically impossible drop in billed input
+// tokens across turns whose prompt/history is a strict prefix superset.
+type NegativeTokenJumpInfo struct {
+	FromLabel  string
+	FromBilled int
+	ToLabel    string
+	ToBilled   int
+}
+
+// HasPhysicalNegativeTokenJump evaluates Stage 0 turns for a physically
+// impossible billed-input drop (>150 tokens).
+//
+// T1 has no prior signature, so both T2 and T3A strictly include T1 as a
+// prefix. T2 -> T3A is only compared directly when T1 did not produce a
+// thinking signature replayed in T2 and omitted in T3A: on genuine Anthropic
+// 1P Claude 5+, replaying T1's encrypted signature in T2 decrypts and bills
+// T1's full hidden thinking tokens into T2's cache_write, whereas T3A drops
+// T1's thinking block and replays T2's signature instead.
+func HasPhysicalNegativeTokenJump(turns []TurnRecord) (NegativeTokenJumpInfo, bool) {
+	var t1, t2, t3a *TurnRecord
+	for i := range turns {
+		r := &turns[i]
+		switch r.Role {
+		case "t1_review":
+			t1 = r
+		case "t2_followup":
+			t2 = r
+		case "t3a_checkmate":
+			t3a = r
+		}
+	}
+	if t1 != nil && t1.Status == 200 && t1.BilledIn > 0 {
+		if t2 != nil && t2.Status == 200 && t2.BilledIn > 0 && t2.BilledIn+150 < t1.BilledIn {
+			return NegativeTokenJumpInfo{FromLabel: "T1", FromBilled: t1.BilledIn, ToLabel: "T2", ToBilled: t2.BilledIn}, true
+		}
+		if t3a != nil && t3a.Status == 200 && t3a.BilledIn > 0 && t3a.BilledIn+150 < t1.BilledIn {
+			return NegativeTokenJumpInfo{FromLabel: "T1", FromBilled: t1.BilledIn, ToLabel: "T3A", ToBilled: t3a.BilledIn}, true
+		}
+	}
+	t2ReplayedPriorSig := t1 != nil && t1.HasSig
+	if !t2ReplayedPriorSig &&
+		t2 != nil && t2.Status == 200 && t2.BilledIn > 0 &&
+		t3a != nil && t3a.Status == 200 && t3a.BilledIn > 0 &&
+		t3a.BilledIn+150 < t2.BilledIn {
+		return NegativeTokenJumpInfo{FromLabel: "T2", FromBilled: t2.BilledIn, ToLabel: "T3A", ToBilled: t3a.BilledIn}, true
+	}
+	return NegativeTokenJumpInfo{}, false
+}
+
 // Run executes the Stage 0 "Stealth-First" 3-turn sticky-session audit before
 // Stage 1 concurrent probes start. It never flags upstream outages, rate limits,
 // missing usage fields, or honest non-sticky random load balancers.
@@ -216,22 +265,14 @@ func Run(ctx context.Context, c gateway.Client, model string, timeout int) Verdi
 	t3aRec := recordTurn(3, "t3a_checkmate", polygen.EstimateTokensUpper(est3Text), m3a, err3a)
 	v.Turns = append(v.Turns, t3aRec)
 
-	// Proof 1: physical negative token jump (strictly longer history billed >150 tokens less).
-	// When Turn 2 carried Turn 1's thinking block while Turn 3A omits prior-turn
-	// thinking from Turn 1 history, add an upper bound for Turn 1's thinking
-	// tokens so honest proxies that bill prior thinking blocks have 0% FP.
-	dropThreshold := 150
-	if isClaude && m1.Signature != "" && strings.TrimSpace(m1.ThinkingText) != "" {
-		thinkMargin := polygen.EstimateTokensUpper(m1.ThinkingText)
-		if m1.ThinkingTokens > thinkMargin {
-			thinkMargin = m1.ThinkingTokens
+	// Proof 1: physical negative token jump evaluated strictly across true prefix
+	// supersets (immune to Anthropic 1P PriorSignature decrypted thinking billing).
+	var jumpInfo NegativeTokenJumpInfo
+	if err3a == nil {
+		if ji, ok := HasPhysicalNegativeTokenJump(v.Turns); ok {
+			v.NegativeTokenJump = true
+			jumpInfo = ji
 		}
-		dropThreshold += thinkMargin
-	}
-	if err3a == nil && t2Rec.Status == 200 && t3aRec.Status == 200 &&
-		t2Rec.BilledIn > 0 && t3aRec.BilledIn > 0 &&
-		t3aRec.BilledIn+dropThreshold < t2Rec.BilledIn {
-		v.NegativeTokenJump = true
 	}
 
 	// Proof 2: sticky-session signature flip (T1->T2 established cache+sig continuity,
@@ -299,10 +340,10 @@ func Run(ctx context.Context, c gateway.Client, model string, timeout int) Verdi
 	switch {
 	case v.NegativeTokenJump && v.StickySigFlip:
 		v.Status = "split_confirmed"
-		v.Reason = fmt.Sprintf("同粘性会话同时触发输入 Token 负增长（T2=%d → T3A=%d）与中途切池断签，确认为同会话跨池分流。", t2Rec.BilledIn, t3aRec.BilledIn)
+		v.Reason = fmt.Sprintf("同粘性会话同时触发输入 Token 负增长（%s=%d → %s=%d）与中途切池断签，确认为同会话跨池分流。", jumpInfo.FromLabel, jumpInfo.FromBilled, jumpInfo.ToLabel, jumpInfo.ToBilled)
 	case v.NegativeTokenJump:
 		v.Status = "split_confirmed"
-		v.Reason = fmt.Sprintf("同粘性会话历史严格变长但计费输入 Token 骤降（T2=%d → T3A=%d，差值 %d > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。", t2Rec.BilledIn, t3aRec.BilledIn, t2Rec.BilledIn-t3aRec.BilledIn)
+		v.Reason = fmt.Sprintf("同粘性会话历史严格变长但计费输入 Token 骤降（%s=%d → %s=%d，差值 %d > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。", jumpInfo.FromLabel, jumpInfo.FromBilled, jumpInfo.ToLabel, jumpInfo.ToBilled, jumpInfo.FromBilled-jumpInfo.ToBilled)
 	case v.StickySigFlip:
 		v.Status = "split_confirmed"
 		v.Reason = fmt.Sprintf("粘性会话 T1→T2 已建立缓存命中（cache_read=%d）且验签续轮通过，T3A 回放未篡改的 T2 签名突遭 HTTP 400 拒签，确认为中途切池。", t2Rec.CacheRead)

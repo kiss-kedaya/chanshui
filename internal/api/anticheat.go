@@ -12,6 +12,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/history"
 	"github.com/kiss-kedaya/chanshui/internal/identity"
 	"github.com/kiss-kedaya/chanshui/internal/pelican"
+	"github.com/kiss-kedaya/chanshui/internal/stealthsession"
 	"github.com/kiss-kedaya/chanshui/internal/thinking"
 )
 
@@ -93,12 +94,13 @@ type acIdentitySignals struct {
 }
 
 type acStealthSession struct {
-	Status            string `json:"status"`
-	Reason            string `json:"reason"`
-	StickyEstablished bool   `json:"sticky_established"`
-	NegativeTokenJump bool   `json:"negative_token_jump"`
-	StickySigFlip     bool   `json:"sticky_sig_flip"`
-	PoolNamedModel    string `json:"pool_named_model"`
+	Status            string                      `json:"status"`
+	Reason            string                      `json:"reason"`
+	StickyEstablished bool                        `json:"sticky_established"`
+	NegativeTokenJump bool                        `json:"negative_token_jump"`
+	StickySigFlip     bool                        `json:"sticky_sig_flip"`
+	PoolNamedModel    string                      `json:"pool_named_model"`
+	Turns             []stealthsession.TurnRecord `json:"turns"`
 }
 
 type acTokenInflation struct {
@@ -431,7 +433,11 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 		}
 	}
 	if hasStealth {
-		if stealth.NegativeTokenJump {
+		negJump := stealth.NegativeTokenJump
+		if negJump && len(stealth.Turns) >= 2 {
+			_, negJump = stealthsession.HasPhysicalNegativeTokenJump(stealth.Turns)
+		}
+		if negJump {
 			detail := strings.TrimSpace(stealth.Reason)
 			if detail == "" {
 				detail = "同粘性会话历史严格变长后，计费总输入 Token 异常骤降超 150，单上游物理不可能。"
@@ -604,7 +610,7 @@ func evaluateTelemetryAntiCheat(
 		} else if ev.ErrWrapper == "anthropic_1p" {
 			has1PWrapper = true
 		}
-		if ev.Status != 200 || !ev.UsagePresent || ev.HasImage || ev.HasTools || ev.HasPDF || ev.HasSchema || ev.EstIn <= 0 {
+		if ev.Status != 200 || !ev.UsagePresent || ev.HasImage || ev.HasTools || ev.HasPDF || ev.HasSchema || ev.HasPriorSig || ev.EstIn <= 0 {
 			continue
 		}
 		rawExcess := ev.BilledIn - int(math.Ceil(1.35*float64(ev.EstIn)+80)) - mimicOffset

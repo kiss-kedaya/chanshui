@@ -1023,19 +1023,23 @@ export function translateError(text: string, tr: Translator): string {
       models: idSplitBare[1],
     });
   }
-  const stealthBoth = trimmed.match(/^同粘性会话同时触发输入 Token 负增长（T2=(\d+) → T3A=(\d+)）与中途切池断签，确认为同会话跨池分流。$/);
+  const stealthBoth = trimmed.match(/^同粘性会话同时触发输入 Token 负增长（(T[12])=(\d+) → (T(?:2|3A))=(\d+)）与中途切池断签，确认为同会话跨池分流。$/);
   if (stealthBoth) {
-    return tr("同粘性会话同时触发输入 Token 负增长（T2={t2} → T3A={t3a}）与中途切池断签，确认为同会话跨池分流。", {
-      t2: stealthBoth[1],
-      t3a: stealthBoth[2],
+    return tr("同粘性会话同时触发输入 Token 负增长（{from}={t1} → {to}={t2}）与中途切池断签，确认为同会话跨池分流。", {
+      from: stealthBoth[1],
+      t1: stealthBoth[2],
+      to: stealthBoth[3],
+      t2: stealthBoth[4],
     });
   }
-  const stealthDrop = trimmed.match(/^同粘性会话历史严格变长但计费输入 Token 骤降（T2=(\d+) → T3A=(\d+)，差值 (\d+) > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。$/);
+  const stealthDrop = trimmed.match(/^同粘性会话历史严格变长但计费输入 Token 骤降（(T[12])=(\d+) → (T(?:2|3A))=(\d+)，差值 (\d+) > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。$/);
   if (stealthDrop) {
-    return tr("同粘性会话历史严格变长但计费输入 Token 骤降（T2={t2} → T3A={t3a}，差值 {diff} > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。", {
-      t2: stealthDrop[1],
-      t3a: stealthDrop[2],
-      diff: stealthDrop[3],
+    return tr("同粘性会话历史严格变长但计费输入 Token 骤降（{from}={t1} → {to}={t2}，差值 {diff} > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。", {
+      from: stealthDrop[1],
+      t1: stealthDrop[2],
+      to: stealthDrop[3],
+      t2: stealthDrop[4],
+      diff: stealthDrop[5],
     });
   }
   const stealthSigFlip = trimmed.match(/^粘性会话 T1→T2 已建立缓存命中（cache_read=(\d+)）且验签续轮通过，T3A 回放未篡改的 T2 签名突遭 HTTP 400 拒签，确认为中途切池。$/);
