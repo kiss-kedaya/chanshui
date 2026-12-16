@@ -217,6 +217,9 @@ func TestPelicanMultiTurnKLineReuseAndGalleryAPI(t *testing.T) {
 	if ps.Status != "ok" || !ps.HasSVG || !ps.HasAnimation {
 		t.Fatalf("unexpected pelicanSummary status=%q hasSVG=%v hasAnim=%v", ps.Status, ps.HasSVG, ps.HasAnimation)
 	}
+	if len(ps.PromptElements) != 5 {
+		t.Fatalf("expected 5 persisted PromptElements in pelicanSummary, got %+v", ps.PromptElements)
+	}
 	if ps.KLineBinding.Status != "integrated_model_sum" && ps.KLineBinding.Status != "integrated" {
 		t.Fatalf("expected integrated/integrated_model_sum binding (model replied 1864 in basket), got %#v", ps.KLineBinding)
 	}

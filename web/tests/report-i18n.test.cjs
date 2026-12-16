@@ -620,6 +620,12 @@ test("GPT official error-i18n templates translate cleanly across all non-zh loca
   const samples = [
     "核心协议校验 3/3 全部通过（service_tier=priority），符合 OpenAI Responses 官方协议特征。",
     "检测到非法参数返回 HTTP 200 软着陆/静默忽略，核心协议校验通过 1/3，判定为非官方渠道。",
+    "检测到 reasoning.effort 遭静默降档、锁档或剥离推理（核心校验 3/4），疑似降智通道。",
+    "请求 reasoning.effort=high 却被上游静默降档回显为 low（low=110 / high=110 推理 token），实锤锁低档降智",
+    "reasoning.effort=high 未产生任何推理消耗（reasoning_tokens=0 且无推理块），疑似剥离思考降智",
+    "reasoning_tokens low=120 → high=540（总输出 160→620），effort 档位生效",
+    "双题实测 low→high 推理消耗均未增长（题1 110→115 / 题2 120→118 推理 token），疑似锁低档或忽略 reasoning.effort 降智",
+    "上游将高低档统一按高档 high 执行（low=680 / high=690 推理 token），未发现降档",
     "SSE 协议完整（response.completed，id=resp_123，in=12，out=8）",
     "HTTP 400 严格拒绝越界参数（temperature=99, top_p=5）",
     "返回 reasoning.encrypted_content（256 字符，reasoning_tokens=48）",

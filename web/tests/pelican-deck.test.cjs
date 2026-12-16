@@ -295,3 +295,37 @@ test("PelicanDeck renders blocked status and integrated_model_sum chip cleanly w
     }
   }
 });
+
+test("PelicanDeck renders randomized prompt_elements strip cleanly across all 6 locales with zero CJK leaks in en/ko/ru", () => {
+  const sampleElements = [
+    { category: "头饰", label: "复古飞行员护目镜" },
+    { category: "载物", label: "探出头的橘色小猫" },
+    { category: "场景", label: "霓虹闪烁的赛博雨夜街头" },
+    { category: "车饰", label: "车把垂挂的彩纸风车" },
+    { category: "动态", label: "随风向后飘动的长围巾" },
+  ];
+  for (const lang of ["zh", "en", "zh-Hant", "ja", "ko", "ru"]) {
+    const PelicanDeck = loadPelicanDeck(lang);
+    const html = renderToStaticMarkup(
+      React.createElement(PelicanDeck, {
+        reportId: sampleGallery.report_id,
+        model: "gpt-6.3-astra",
+        pelican: { ...samplePelican, prompt_elements: sampleElements },
+        initialGallery: sampleGallery,
+      }),
+    );
+    assert.match(html, /pelican-elements/);
+    assert.match(html, /pelican-el-chip/);
+    if (lang === "zh") {
+      assert.match(html, /复古飞行员护目镜/);
+      assert.match(html, /探出头的橘色小猫/);
+    }
+    if (lang === "en") {
+      assert.match(html, /Vintage aviator goggles/);
+      assert.match(html, /Peeking ginger kitten/);
+    }
+    if (lang === "en" || lang === "ko" || lang === "ru") {
+      assert.doesNotMatch(html, /[\u4e00-\u9fff]/, `Unexpected CJK leak in ${lang} PelicanDeck prompt_elements`);
+    }
+  }
+});

@@ -1149,3 +1149,91 @@ test("anti-cheat warnings alone never trigger fake verdict, red tone, or penalty
   assert.equal(rvDedup.findings.filter((f) => f.targetCard === "identity_signals").length, 0);
   assert.equal(rvDedup.findings.filter((f) => f.targetCard === "stealth_session").length, 0);
 });
+
+test("GPT effort_clamped, effort_scaling chip, identity_signals swallowed/named_other, and flagship IQ collapse surface degradation findings", () => {
+  const gptChannelChips = (...args) => plain(scope.exports.gptChannelChips(...args));
+
+  // 1. Effort clamped GPT channel -> bad finding + chip "锁档降智" (no)
+  const clampedVerdict = clean({
+    total: {
+      mode: "channel",
+      score: 90,
+      max: 100,
+      parts: [part("fingerprint", 36, 36), part("gpt_official", 0, 10)],
+    },
+    fingerprint: { basis: "numeric", family: "gpt", family_name: "GPT", family_prob: 1, top_model: "gpt-6.3-astra", top_prob: 0.996, results: [], used_outputs: 3, low_confidence: false, note: "", evidence: [] },
+    thinking: null,
+    gpt_official: {
+      status: "suspicious",
+      channel_mode: "official_codex",
+      effort_clamped: true,
+      hard_passed: 3,
+      hard_total: 4,
+      checks: [
+        { name: "responses_wire", title: "Responses 原生协议", pass: true },
+        { name: "input_strictness", title: "输入结构校验", pass: true },
+        { name: "protocol_strictness", title: "协议枚举校验", pass: true },
+        { name: "effort_scaling", title: "推理档位实效", pass: false },
+      ],
+    },
+  });
+  const rvClamped = reportVerdict(clampedVerdict, "match", "gpt-6.3-astra");
+  assert.equal(rvClamped.level, "caution");
+  assert.ok(rvClamped.findings.some((f) => f.tone === "bad" && f.targetCard === "gpt_official" && f.text.includes("静默降档")));
+  const chipsClamped = gptChannelChips(clampedVerdict);
+  const effChip = chipsClamped.find((c) => c.key === "effort_scaling");
+  assert.deepEqual(effChip, { key: "effort_scaling", label: "推理档位", value: "锁档降智", state: "no" });
+
+  // 2. Non-clamped effort_scaling fail -> warn finding + chip "未扩展" (warn)
+  const flatVerdict = {
+    ...clampedVerdict,
+    gpt_official: { ...clampedVerdict.gpt_official, effort_clamped: false },
+  };
+  const rvFlat = reportVerdict(flatVerdict, "match", "gpt-6.3-astra");
+  assert.equal(rvFlat.level, "caution");
+  assert.ok(rvFlat.findings.some((f) => f.tone === "warn" && f.targetCard === "gpt_official" && f.text.includes("未随 effort 提升")));
+  assert.equal(gptChannelChips(flatVerdict).find((c) => c.key === "effort_scaling").value, "未扩展");
+
+  // 3. identity_signals swallowed & named_other -> Hero findings
+  const rvSwallow = reportVerdict(
+    clean({ identity_signals: { family: "gpt", status: "swallowed", swallowed: true } }),
+    "match",
+    "gpt-6.3-astra",
+  );
+  assert.equal(rvSwallow.level, "caution");
+  assert.ok(rvSwallow.findings.some((f) => f.tone === "warn" && f.targetCard === "identity_signals" && f.text.includes("reasoning_effort")));
+
+  const rvNamed = reportVerdict(
+    clean({ identity_signals: { family: "gpt", status: "named_other", named_model: "gpt-4o-mini" } }),
+    "match",
+    "gpt-6.3-astra",
+  );
+  assert.equal(rvNamed.level, "caution");
+  assert.ok(rvNamed.findings.some((f) => f.tone === "bad" && f.targetCard === "identity_signals" && f.vars?.model === "gpt-4o-mini"));
+
+  // 4. Flagship IQ collapse (<60 on gpt-6.3-astra in channel mode even when numeric fingerprint matches) -> warn finding
+  const rvIQCollapse = reportVerdict(
+    clean({
+      total: { mode: "channel", score: 100, max: 100, parts: [part("fingerprint", 50, 50), part("injection", 50, 50)] },
+      fingerprint: { basis: "numeric", family: "gpt", family_name: "GPT", family_prob: 1, top_model: "gpt-6.3-astra", top_prob: 0.996, results: [], used_outputs: 3, low_confidence: false, note: "", evidence: [] },
+      thinking: null,
+      iq: { score: 44, max: 100, paper_max: 100, complete: true, per_question: [], note: "" },
+    }),
+    "match",
+    "gpt-6.3-astra",
+  );
+  assert.equal(rvIQCollapse.level, "caution");
+  assert.ok(rvIQCollapse.findings.some((f) => f.tone === "warn" && f.targetCard === "iq" && f.vars?.n === 44 && f.text.includes("旗舰模型推理实测")));
+
+  // Legacy haiku with IQ=44 and matched numeric fingerprint stays ok (zero FP)
+  const rvHaiku = reportVerdict(
+    clean({
+      total: { mode: "channel", score: 100, max: 100, parts: [part("fingerprint", 50, 50), part("injection", 50, 50)] },
+      fingerprint: { basis: "numeric", family: "claude", family_name: "Claude", family_prob: 1, top_model: "claude-haiku-4-5", top_prob: 0.999, results: [], used_outputs: 3, low_confidence: false, note: "", evidence: [] },
+      iq: { score: 44, max: 100, paper_max: 100, complete: true, per_question: [], note: "" },
+    }),
+    "match",
+    "claude-haiku-4-5",
+  );
+  assert.equal(rvHaiku.level, "ok");
+});

@@ -315,6 +315,7 @@ export default function PelicanDeck({
     ? { text: tr("已拦截"), tone: "bad" as const }
     : bindingBadge(pelican?.kline_binding, tr);
   const jevFlags = pelican?.jev_flags ?? [];
+  const promptElements = pelican?.prompt_elements ?? gallery?.mine?.prompt_elements ?? [];
   const truncatedText = pelican?.truncated ? pelicanTruncatedText(pelican.stop_reason, tr) : "";
   const sameModelCount = gallery?.same_model_total ?? pelican?.same_model_count ?? 0;
   const klineDisplay = (() => {
@@ -334,7 +335,7 @@ export default function PelicanDeck({
           <Hint
             label={tr("鹈鹕画图")}
             text={tr(
-              "复用前序 K 线识图多轮上下文，要求模型生成内联 SVG 鹈鹕骑自行车循环动画并将收盘价总和以车牌/车篮等视觉物件融入画面，防特调/JEV 静态回放；并在隔离沙箱内聚合本次作品与同模型历史作品，仅纯源码 Winnowing 相似度 >90% 时展示代码相似匹配（暂不计入总分）。",
+              "复用前序 K 线识图多轮上下文并随机抽取 5 项视觉指定元素，要求模型生成内联 SVG 鹈鹕骑自行车循环动画并将收盘价总和以车牌/车篮等物件融入画面，防特调/JEV 静态回放；仅纯源码 Winnowing 相似度 >90% 时展示代码相似匹配（暂不计入总分）。",
             )}
           />
         </div>
@@ -668,6 +669,21 @@ export default function PelicanDeck({
                 {tr("暂无其他公开鹈鹕样本可供对比，后续同模型及全站公开报告将自动聚合到此相册中。")}
               </p>
             )
+          )}
+
+          {/* Randomized Scene Prompt Elements */}
+          {promptElements.length > 0 && (
+            <div className="pelican-elements" role="note" aria-label={tr("本次随机指定元素")}>
+              <span className="pelican-elements-title">{tr("随机指定元素")}</span>
+              <div className="pelican-elements-list">
+                {promptElements.map((el, idx) => (
+                  <span key={`${el.category}-${idx}`} className="pelican-el-chip">
+                    <i>{tr(el.category)}</i>
+                    <b>{tr(el.label)}</b>
+                  </span>
+                ))}
+              </div>
+            </div>
           )}
 
           {/* Compact Diagnostics & Anti-JEV Bar */}

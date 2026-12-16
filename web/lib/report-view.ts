@@ -147,6 +147,12 @@ export function requiresVisionAccuracy(model: string): boolean {
   return false;
 }
 
+export function isFlagshipGPTReasoning(model: string): boolean {
+  if (!requiresVisionAccuracy(model) || modelFamily(model) !== "gpt") return false;
+  const m = unqualifiedModel(model || "");
+  return !/-(?:mini|nano|chat|instant|lite|flash)(?:-|$)/.test(m);
+}
+
 // Mirrors detectVisionOCRInjection on the Go side: catches relays that run an
 // external K-line pixel-measurement script and inject text measurements into
 // our image-only vision probe.
@@ -960,13 +966,18 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
   }
   const gpo = v.gpt_official;
   if (gpo && !gpo.error) {
+    const effScaleCheck = (gpo.checks ?? []).find((c) => c.name === "effort_scaling");
     if (gpo.softland_detected) {
       add("bad", "GPT 官方协议检测到非法参数 HTTP 200 软着陆伪装，疑似非官方 GPT 渠道", undefined, "gpt_official");
+    } else if (gpo.effort_clamped) {
+      add("bad", "GPT 推理档位遭静默降档或剥离推理，存在明显降智", undefined, "gpt_official");
     } else if (gpo.status === "unofficial") {
       add("bad", "GPT 官方协议未通过（核心 {a}/{b}），判定为非官方渠道", {
         a: gpo.hard_passed,
         b: gpo.hard_total,
       }, "gpt_official");
+    } else if (effScaleCheck && !effScaleCheck.skipped && !effScaleCheck.pass) {
+      add("warn", "GPT 高低档推理消耗未随 effort 提升，疑似锁低档降智", undefined, "gpt_official");
     } else if (gpo.status === "suspicious") {
       add("warn", "GPT 官方协议存在异常（核心 {a}/{b}），疑似代理改写", {
         a: gpo.hard_passed,
@@ -983,6 +994,16 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
       models ? { models } : undefined,
       "identity_signals",
     );
+  } else if (idSig && idSig.status === "named_other") {
+    const named = (idSig.named_model || "").trim();
+    add(
+      "bad",
+      named ? "API 物理身份直指实际模型 {model}，与声称不符" : "API 物理身份直指其他底层模型，与声称不符",
+      named ? { model: named } : undefined,
+      "identity_signals",
+    );
+  } else if (idSig && idSig.status === "swallowed") {
+    add("warn", "中转静默吞掉 reasoning_effort 参数，存在降智风险", undefined, "identity_signals");
   }
   const stealth = v.stealth_session;
   if (
@@ -1035,12 +1056,17 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
     iq: questions.length > 0 && questions.filter((q) => q.error).length * 2 > questions.length,
   };
   const isChannelMode = total.mode === "channel";
+  const strictVision = Boolean(model && requiresVisionAccuracy(model));
+  const flagshipGPT = Boolean(model && isFlagshipGPTReasoning(model));
   const matchedNumeric = Boolean(
     f && !f.error && f.basis === "numeric" && !f.low_confidence && fp === "match",
   );
   if (iq && typeof iq.score === "number" && !errored.iq) {
     if (isChannelMode) {
-      if (v.capability?.low_alert === true || (iq.score < 40 && !matchedNumeric)) {
+      const flagshipIQCollapse = flagshipGPT && iq.complete !== false && iq.score < 60;
+      if (flagshipIQCollapse) {
+        add("warn", "旗舰模型推理实测仅 {n}/100，明显低于同代基线，疑似降档降智", { n: iq.score }, "iq");
+      } else if (v.capability?.low_alert === true || (iq.score < 40 && !matchedNumeric)) {
         add("warn", "能力实测异常偏低：推理 {n}/100", { n: iq.score }, "iq");
       }
     } else if (iq.score <= 60) {
@@ -1048,7 +1074,6 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
     }
   }
   const vis = v.vision;
-  const strictVision = Boolean(model && requiresVisionAccuracy(model));
   const hasVisionAntiCheat =
     Boolean(visionOCRHit) ||
     Boolean(visionHiddenCheat) ||
@@ -1154,6 +1179,7 @@ const GPT_CHIP_TIPS: Record<string, string> = {
   strictness: "核验非法 input 结构与协议枚举是否严格返回 HTTP 400 拒绝。",
   bounds: "核验越界采样参数边界（Codex/推理网关可能归一化剥离，作参考项）。",
   effort: "核验 reasoning.effort 推理档位参数校验与支持情况。",
+  effort_scaling: "对比 reasoning.effort=low 与 high 在约束求解题上的实际推理消耗与回显档位，识别静默锁低档或剥离推理降智。",
   encrypted: "核验响应是否返回官方加密推理块（reasoning / encrypted_content）。",
 };
 
@@ -1387,6 +1413,13 @@ export function gptChannelChips(v: DetectVerdict): Chip[] {
     if (effort.skipped) push("effort", "推理参数", "不定", "unsure");
     else if (effort.soft) push("effort", "推理参数", effort.pass ? "支持" : "网关适配", effort.pass ? "ok" : "info");
     else push("effort", "推理参数", effort.pass ? "支持" : "异常", effort.pass ? "ok" : "no");
+  }
+
+  const effScale = checks.get("effort_scaling");
+  if (effScale) {
+    if (effScale.skipped) push("effort_scaling", "推理档位", "不定", "unsure");
+    else if (gpo.effort_clamped) push("effort_scaling", "推理档位", "锁档降智", "no");
+    else push("effort_scaling", "推理档位", effScale.pass ? "生效" : "未扩展", effScale.pass ? "ok" : "warn");
   }
 
   const enc = checks.get("encrypted_reasoning");

@@ -196,6 +196,10 @@ export interface PelicanMatchBrief {
   score?: number | null;
   created_at?: string;
 }
+export interface PelicanPromptElement {
+  category: string;
+  label: string;
+}
 export interface PelicanVerdict {
   status: "ok" | "invalid_svg" | "blocked" | "error" | string;
   has_svg: boolean;
@@ -206,6 +210,7 @@ export interface PelicanVerdict {
   ms: number;
   protocol?: string;
   palette?: string[];
+  prompt_elements?: PelicanPromptElement[];
   kline_binding: PelicanKLineBinding;
   jev_flags?: PelicanJEVFlag[];
   confirmed_static_replay?: boolean;
@@ -231,6 +236,7 @@ export interface PelicanSlide {
   html_bytes: number;
   ms?: number;
   palette?: string[];
+  prompt_elements?: PelicanPromptElement[];
   kline_status?: string;
   kline_expected?: string;
   kline_binding?: PelicanKLineBinding | null;
@@ -428,7 +434,9 @@ export interface GPTOfficialVerdict {
   status: "official" | "suspicious" | "unofficial" | "unknown" | string;
   channel_mode?: "official_api" | "official_codex" | "unknown" | string;
   service_tier?: string;
+  echoed_model?: string;
   softland_detected?: boolean;
+  effort_clamped?: boolean;
   hard_passed: number;
   hard_total: number;
   legacy_total_score?: number;

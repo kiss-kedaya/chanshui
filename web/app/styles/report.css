@@ -2941,6 +2941,53 @@ html[data-mode="dark"] .pk-modal-backdrop {
   font-size: 12px;
 }
 
+.pelican-elements {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-ctrl);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+.pelican-elements-title {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.pelican-elements-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.pelican-el-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--r-chip);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-light) 55%, var(--card));
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.pelican-el-chip i {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--accent) 82%, var(--ink));
+  white-space: nowrap;
+}
+.pelican-el-chip b {
+  font-weight: 550;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 .pelican-diag {
   display: flex;
   flex-wrap: wrap;

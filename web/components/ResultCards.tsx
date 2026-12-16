@@ -1719,7 +1719,7 @@ export default function ResultCards({
             <CardTitle
               title="GPT 官方协议"
               label="GPT 官方协议说明"
-              text={tr("通过 OpenAI /v1/responses 原生流式事件周期、非法参数边界（防 200 软着陆）、推理参数校验、service_tier 回显与加密推理块支持，鉴别是否为 OpenAI 官方原厂通道。")}
+              text={tr("通过 OpenAI /v1/responses 原生流式事件周期、非法结构校验（防 200 软着陆）、reasoning.effort 高低档实效对比、service_tier 回显与加密推理块支持，鉴别原厂通道与静默降档降智。")}
             />
             <span className="rc-score">
               <ScoreShare verdict={scored} part="gpt_official" />
@@ -1753,7 +1753,7 @@ export default function ResultCards({
                     {gpo.hard_total > 0 && (
                       <>
                         <span>{tr("核心校验")}</span>
-                        <b className={"score-chip" + (gpo.hard_passed === 0 || gpo.softland_detected ? " is-zero" : "")}>
+                        <b className={"score-chip" + (gpo.hard_passed === 0 || gpo.softland_detected || gpo.effort_clamped ? " is-zero" : "")}>
                           {gpo.hard_passed} / {gpo.hard_total}
                         </b>
                       </>

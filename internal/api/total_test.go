@@ -681,3 +681,92 @@ func TestFinishQuestionDeterministicJudgeOnlyNoSelfGradeOracle(t *testing.T) {
 		t.Fatalf("unexpected deterministic wrong verdict: earned=%d tags=%v", res2.Earned, res2.Tags)
 	}
 }
+
+func TestGPTEffortClampedZeroesOfficialPartAndFlagshipIQCollapseAlerts(t *testing.T) {
+	baseGPT := func(gptOfficial map[string]any, iqScore int) Verdict {
+		return Verdict{
+			Fingerprint: map[string]any{
+				"basis":          "numeric",
+				"top_prob":       0.996,
+				"family":         "gpt",
+				"top_model":      "gpt-6.3-astra",
+				"used_outputs":   3,
+				"low_confidence": false,
+			},
+			IQ: map[string]any{"complete": true, "score": iqScore},
+			Vision: map[string]any{
+				"chart_version": "v2-20bar-sum",
+				"recognized":    true,
+				"score":         100,
+				"answer_score":  50,
+				"question":      map[string]any{"expected": "2192", "answer": "最终答案: 2192", "earned": 20},
+			},
+			Injection:   map[string]any{"score": 10},
+			Tools:       map[string]any{"pass": true},
+			Web:         map[string]any{"status": "pass", "pass": true, "protocol": "responses"},
+			Cache:       map[string]any{"pass": true},
+			GPTOfficial: gptOfficial,
+		}
+	}
+
+	// 1. Effort clamped -> gpt_official zeroes out completely (drops ~10 pts, cannot get 100).
+	clampedV := baseGPT(map[string]any{
+		"status":         "suspicious",
+		"effort_clamped": true,
+		"hard_passed":    3,
+		"hard_total":     4,
+		"checks": []any{
+			map[string]any{"name": "responses_wire", "pass": true},
+			map[string]any{"name": "input_strictness", "pass": true},
+			map[string]any{"name": "protocol_strictness", "pass": true},
+			map[string]any{"name": "effort_scaling", "pass": false},
+		},
+	}, 100)
+	clampedTotal := buildTotal(clampedV, "gpt-6.3-astra")
+	gpoPart, ok := findPart(clampedTotal.Parts, "gpt_official")
+	if !ok || gpoPart.Points != 0 || gpoPart.Contribution != 0 {
+		t.Fatalf("effort_clamped must zero gpt_official part, got %+v", gpoPart)
+	}
+	if clampedTotal.Score > 92 {
+		t.Fatalf("effort_clamped GPT must drop sharply below 100 (<=92), got %d (%+v)", clampedTotal.Score, clampedTotal.Parts)
+	}
+
+	// 2. Non-clamped effort_scaling behavioral fail -> 3/4 partial deduction (cannot get 100).
+	flatV := baseGPT(map[string]any{
+		"status":         "suspicious",
+		"effort_clamped": false,
+		"hard_passed":    3,
+		"hard_total":     4,
+		"checks": []any{
+			map[string]any{"name": "responses_wire", "pass": true},
+			map[string]any{"name": "input_strictness", "pass": true},
+			map[string]any{"name": "protocol_strictness", "pass": true},
+			map[string]any{"name": "effort_scaling", "pass": false},
+		},
+	}, 100)
+	flatTotal := buildTotal(flatV, "gpt-6.3-astra")
+	flatPart, ok := findPart(flatTotal.Parts, "gpt_official")
+	if !ok || flatPart.Points != 3 || flatPart.MaxPoints != 4 || flatTotal.Score >= 100 {
+		t.Fatalf("non-clamped effort_scaling failure should score 3/4 and drop below 100, got part=%+v total=%d", flatPart, flatTotal.Score)
+	}
+
+	// 3. Flagship GPT-6.3-astra with complete IQ=44 -> LowAlert=true EVEN WITH matched numeric fingerprint!
+	collapseV := baseGPT(nil, 44)
+	capFlagship := buildCapability(collapseV, "gpt-6.3-astra", nil)
+	if capFlagship == nil || !capFlagship.LowAlert {
+		t.Fatalf("flagship gpt-6.3-astra with complete IQ=44 must set LowAlert=true even when numeric fingerprint matches: %+v", capFlagship)
+	}
+	// Flagship with IQ=65 -> LowAlert=false.
+	okFlagship := buildCapability(baseGPT(nil, 65), "gpt-6.3-astra", nil)
+	if okFlagship == nil || okFlagship.LowAlert {
+		t.Fatalf("flagship gpt-6.3-astra with IQ=65 must NOT alert: %+v", okFlagship)
+	}
+	// Legacy non-flagship model (claude-haiku-4-5) with IQ=44 + matched numeric fingerprint -> LowAlert=false!
+	legacyV := Verdict{
+		Fingerprint: map[string]any{"basis": "numeric", "family": "claude", "top_model": "claude-haiku-4-5", "used_outputs": 3, "low_confidence": false},
+		IQ:          map[string]any{"complete": true, "score": 44},
+	}
+	if capLegacy := buildCapability(legacyV, "claude-haiku-4-5", nil); capLegacy == nil || capLegacy.LowAlert {
+		t.Fatalf("legacy claude-haiku-4-5 with IQ=44 + matched numeric fingerprint must NOT alert: %+v", capLegacy)
+	}
+}

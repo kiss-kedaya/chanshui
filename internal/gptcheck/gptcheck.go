@@ -32,7 +32,9 @@ type Verdict struct {
 	Status           string  `json:"status"`                 // "official", "suspicious", "unofficial", "unknown"
 	ChannelMode      string  `json:"channel_mode,omitempty"` // "official_api", "official_codex", "unknown"
 	ServiceTier      string  `json:"service_tier,omitempty"`
+	EchoedModel      string  `json:"echoed_model,omitempty"`
 	SoftlandDetected bool    `json:"softland_detected,omitempty"`
+	EffortClamped    bool    `json:"effort_clamped,omitempty"`
 	LegacyTotalScore *int    `json:"legacy_total_score,omitempty"`
 	HardPassed       int     `json:"hard_passed"`
 	HardTotal        int     `json:"hard_total"`
@@ -48,7 +50,19 @@ const (
 
 	codexInjectedInputThreshold = 1000
 	encryptedReasoningPrompt    = "Compute (37*37 - 19*23) mod 97 and reply with only the final integer."
+
+	effortScaleMinReasoningDelta = 40
+	effortScaleMinRatio          = 1.25
+	effortScaleMinEncryptedDelta = 200
+	effortScaleMinOutputDelta    = 60
 )
+
+var effortScalingPuzzles = []string{
+	"Five servers (A, B, C, D, E) must be assigned to five distinct maintenance windows (1 to 5) and five distinct engineers (P, Q, R, S, T). Constraints: (1) A is scheduled immediately before B, and neither uses window 5. (2) C is in an odd window later than D. (3) Engineer P cannot work on A or C, and works strictly earlier than Q. (4) R works on E, which is not adjacent to D in window order. (5) S works in window 2 or 4, and T does not work on B or D. (6) The server in window 3 is maintained by either Q or S. Find the total number of valid assignments and output ONLY one line: COUNT=<n>; ONE=1:<srv>/<eng>,2:<srv>/<eng>,3:<srv>/<eng>,4:<srv>/<eng>,5:<srv>/<eng>.",
+	"Five cargo vessels (V1, V2, V3, V4, V5) dock at five distinct berths (1 to 5) under five distinct pilots (K, L, M, N, O). Constraints: (1) V1 docks immediately left of V2, and neither uses berth 5. (2) V3 uses an even berth strictly right of V4. (3) Pilot K cannot guide V1 or V3, and works at a strictly lower berth number than L. (4) M guides V5, which is not adjacent to V4. (5) N works at berth 1 or 3, and O does not guide V2 or V4. (6) Berth 4 is guided by either L or N. Find the total number of valid assignments and output ONLY one line: COUNT=<n>; ONE=1:<v>/<p>,2:<v>/<p>,3:<v>/<p>,4:<v>/<p>,5:<v>/<p>.",
+	"Five lab batches (B1, B2, B3, B4, B5) run in five distinct time slots (1 to 5) by five distinct chemists (U, V, W, X, Y). Constraints: (1) B2 runs immediately after B1, and B1 is not in slot 4. (2) B3 runs in an odd slot later than B4. (3) Chemist U cannot run B1 or B3, and finishes strictly earlier than V. (4) W runs B5, which is not adjacent to B4. (5) X works in slot 2 or 4, and Y does not run B2 or B4. (6) Slot 3 is handled by either V or X. Find the total number of valid assignments and output ONLY one line: COUNT=<n>; ONE=1:<b>/<c>,2:<b>/<c>,3:<b>/<c>,4:<b>/<c>,5:<b>/<c>.",
+	"Five satellite passes (S1, S2, S3, S4, S5) are allocated to five distinct orbits (1 to 5) and five distinct stations (G1, G2, G3, G4, G5). Constraints: (1) S1 is immediately before S2, and neither uses orbit 5. (2) S3 uses an even orbit higher than S4. (3) G1 cannot track S1 or S3, and tracks a strictly lower orbit than G2. (4) G3 tracks S5, which is not adjacent to S4. (5) G4 tracks orbit 1 or 3, and G5 does not track S2 or S4. (6) Orbit 4 is tracked by either G2 or G4. Find the total number of valid assignments and output ONLY one line: COUNT=<n>; ONE=1:<s>/<g>,2:<s>/<g>,3:<s>/<g>,4:<s>/<g>,5:<s>/<g>.",
+}
 
 // sseMaxLineBytes is a package-level var so tests can exercise bufio.ErrTooLong
 // without allocating multi-megabyte fixtures.
@@ -111,11 +125,16 @@ type responsesResult struct {
 	StreamErrMsg        string
 	RespID              string
 	RespObject          string
+	RespModel           string
 	ServiceTier         string
+	ReasoningEffort     string
+	IncompleteReason    string
+	OutputText          string
 	ItemIDPrefixes      map[string]bool
 	HasReasoningItem    bool
 	HasInputTokens      bool
 	HasOutputTokens     bool
+	HasReasoningTokens  bool
 	InputTokens         int
 	OutputTokens        int
 	CachedTokens        int
@@ -124,13 +143,14 @@ type responsesResult struct {
 	EncryptedContentLen int
 }
 
-// Run executes the 6-probe GPT / OpenAI Responses official protocol fidelity suite:
+// Run executes the 7-probe GPT / OpenAI Responses official protocol & anti-degradation suite:
 //  1. responses_wire      (Hard): streaming POST /v1/responses SSE lifecycle, resp_ ID, object=response, usage, no scanner error
 //  2. input_strictness    (Hard): malformed input content part type must be rejected (400/422 or SSE error), survives 1P & Codex OAuth
 //  3. protocol_strictness (Hard): invalid text.format.type + include enum must be rejected (400/422 or SSE error), survives 1P & Codex OAuth
-//  4. param_passthrough   (Soft): temperature=99 / top_p=5 classifies 1P direct (400) vs Codex OAuth / sanitized gateway (200), zero penalty
-//  5. service_tier        (Soft): reuses Check 1 response (0 extra requests) to verify all 7 official service_tier values
-//  6. encrypted_reasoning (Soft): reasoning-capable models (when Check 1 passes) run a multi-step puzzle with effort=medium for encrypted_content / rs_ / reasoning_tokens
+//  4. effort_scaling      (Hard): reasoning-capable models compare effort=low vs effort=high on polymorphic constraint puzzles; catches silent effort clamping, zero-reasoning stripping, and flat fixed-effort downgrades
+//  5. param_passthrough   (Soft): temperature=99 / top_p=5 classifies 1P direct (400) vs Codex OAuth / sanitized gateway (200), zero penalty
+//  6. service_tier        (Soft): reuses Check 1 response (0 extra requests) to verify all 7 official service_tier values
+//  7. encrypted_reasoning (Soft): reasoning-capable models (when Check 1 passes) run a multi-step puzzle with effort=medium for encrypted_content / rs_ / reasoning_tokens
 func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int) Verdict {
 	trimmedModel := strings.TrimSpace(model)
 	v := Verdict{
@@ -150,6 +170,7 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 			{Name: "responses_wire", Title: "Responses 原生协议", Skipped: true, Detail: "当前检测模式为 chat，跳过 /v1/responses 核验"},
 			{Name: "input_strictness", Title: "输入结构校验", Skipped: true, Detail: "当前检测模式为 chat，跳过 /v1/responses 核验"},
 			{Name: "protocol_strictness", Title: "协议枚举校验", Skipped: true, Detail: "当前检测模式为 chat，跳过 /v1/responses 核验"},
+			{Name: "effort_scaling", Title: "推理档位实效", Skipped: true, Detail: "当前检测模式为 chat，跳过 /v1/responses 推理档位实效核验"},
 			{Name: "param_passthrough", Title: "采样参数透传", Soft: true, Skipped: true, Detail: "当前检测模式为 chat，跳过采样参数透传检查"},
 			{Name: "service_tier", Title: "服务档位回显", Soft: true, Skipped: true, Detail: "当前检测模式为 chat，跳过 service_tier 回显检查"},
 			{Name: "encrypted_reasoning", Title: "加密推理块支持", Soft: true, Skipped: true, Detail: "当前检测模式为 chat，跳过加密推理块检查"},
@@ -161,7 +182,7 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 	reasoningCapable := isReasoningModel(trimmedModel)
 
 	// Phase 1: run Check 1 first so pure-chat 404/405 relays short-circuit cleanly
-	// and Checks 5 & 6 know whether /v1/responses is available.
+	// and Checks 4, 6 & 7 know whether /v1/responses is available.
 	wireRes, wireErr := postResponses(ctx, c, map[string]any{
 		"model":        trimmedModel,
 		"instructions": "Reply with OK only.",
@@ -172,6 +193,9 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 
 	wireCheck, responsesUnsupported := evalResponsesWire(wireRes, wireErr, c.Mode)
 	tierCheck, serviceTier := evalServiceTier(wireRes, wireErr, responsesUnsupported)
+	if wireRes.RespModel != "" {
+		v.EchoedModel = strings.TrimSpace(wireRes.RespModel)
+	}
 
 	var (
 		inputCheck    Check
@@ -181,6 +205,9 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 		protoCheck    Check
 		protoSoft200  bool
 		protoExplicit bool
+
+		effortCheck   Check
+		effortClamped bool
 
 		paramCheck Check
 		paramState paramPassthroughState
@@ -194,8 +221,10 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 		protoCheck = Check{Name: "protocol_strictness", Title: "协议枚举校验", Skipped: true, Status: wireRes.Status, Detail: skipMsg}
 		paramCheck = Check{Name: "param_passthrough", Title: "采样参数透传", Soft: true, Skipped: true, Status: wireRes.Status, Detail: skipMsg}
 		if reasoningCapable {
+			effortCheck = Check{Name: "effort_scaling", Title: "推理档位实效", Skipped: true, Status: wireRes.Status, Detail: skipMsg}
 			encCheck = Check{Name: "encrypted_reasoning", Title: "加密推理块支持", Soft: true, Skipped: true, Status: wireRes.Status, Detail: skipMsg}
 		} else {
+			effortCheck = Check{Name: "effort_scaling", Title: "推理档位实效", Skipped: true, Detail: fmt.Sprintf("非推理模型（%s），跳过推理档位实效检查", trimmedModel)}
 			encCheck = Check{Name: "encrypted_reasoning", Title: "加密推理块支持", Soft: true, Skipped: true, Detail: fmt.Sprintf("非推理模型（%s），跳过加密推理块检查", trimmedModel)}
 		}
 	} else {
@@ -216,14 +245,37 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 			protoCheck, protoSoft200, protoExplicit = runProtocolStrictness(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 45))
 		}()
 
-		// Check 4: param_passthrough (Soft mode classifier — never penalizes or sets softland)
+		// Check 4: effort_scaling (Hard, reasoning-capable models when Check 1 passed)
+		if !reasoningCapable {
+			effortCheck = Check{
+				Name:    "effort_scaling",
+				Title:   "推理档位实效",
+				Skipped: true,
+				Detail:  fmt.Sprintf("非推理模型（%s），跳过推理档位实效检查", trimmedModel),
+			}
+		} else if !wireCheck.Pass {
+			effortCheck = Check{
+				Name:    "effort_scaling",
+				Title:   "推理档位实效",
+				Skipped: true,
+				Detail:  "基础 /v1/responses 协议未通过，跳过推理档位实效检查",
+			}
+		} else {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				effortCheck, effortClamped = runEffortScaling(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 90))
+			}()
+		}
+
+		// Check 5: param_passthrough (Soft mode classifier — never penalizes or sets softland)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			paramCheck, paramState = runParamPassthrough(ctx, c, sem, trimmedModel, probeTimeout(timeoutSeconds, 45))
 		}()
 
-		// Check 6: encrypted_reasoning (Soft, reasoning-capable models when Check 1 passed)
+		// Check 7: encrypted_reasoning (Soft, reasoning-capable models when Check 1 passed)
 		if !reasoningCapable {
 			encCheck = Check{
 				Name:    "encrypted_reasoning",
@@ -255,6 +307,7 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 		wireCheck,
 		inputCheck,
 		protoCheck,
+		effortCheck,
 		paramCheck,
 		tierCheck,
 		encCheck,
@@ -262,6 +315,7 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 
 	v.ServiceTier = serviceTier
 	v.SoftlandDetected = (inputSoft200 && protoSoft200) || inputExplicit || protoExplicit
+	v.EffortClamped = effortClamped
 	v.Checks = checks
 
 	for _, chk := range checks {
@@ -292,6 +346,9 @@ func Run(ctx context.Context, c gateway.Client, model string, timeoutSeconds int
 	case v.SoftlandDetected:
 		v.Status = "unofficial"
 		v.Summary = fmt.Sprintf("检测到非法结构请求返回 HTTP 200 软着陆/静默放行，核心协议校验通过 %d/%d，判定为非官方渠道。", v.HardPassed, v.HardTotal)
+	case v.EffortClamped:
+		v.Status = "suspicious"
+		v.Summary = fmt.Sprintf("检测到 reasoning.effort 遭静默降档、锁档或剥离推理（核心校验 %d/%d），疑似降智通道。", v.HardPassed, v.HardTotal)
 	case v.HardTotal == 0:
 		v.Status = "unknown"
 		if responsesUnsupported {
@@ -343,10 +400,12 @@ func isReasoningModel(model string) bool {
 	if i := strings.LastIndexByte(m, '/'); i >= 0 {
 		m = m[i+1:]
 	}
-	// Exclude non-reasoning chat snapshots (e.g. gpt-5-chat-latest, gpt-5.1-chat-latest,
-	// gpt-5.2-chat-latest, gpt-5.3-chat-latest, or any *-chat suffix).
-	if strings.HasSuffix(m, "-chat") || strings.Contains(m, "-chat-") {
-		return false
+	// Exclude non-reasoning chat/instant/search/audio/realtime snapshots (e.g.
+	// gpt-5-chat-latest, gpt-5.1-chat-latest, gpt-5.2-chat-latest, gpt-5.3-chat-latest).
+	for _, nonReason := range []string{"-chat", "-instant", "-search", "-audio", "-realtime"} {
+		if strings.HasSuffix(m, nonReason) || strings.Contains(m, nonReason+"-") {
+			return false
+		}
 	}
 	if m == "codex" {
 		return true
@@ -748,6 +807,290 @@ func runEncryptedReasoning(ctx context.Context, c gateway.Client, sem chan struc
 	return chk
 }
 
+func randomPuzzleIndex(exclude int) int {
+	n := len(effortScalingPuzzles)
+	if n <= 1 {
+		return 0
+	}
+	var b [1]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		idx := int(b[0]) % n
+		if idx == exclude {
+			idx = (idx + 1) % n
+		}
+		return idx
+	}
+	idx := 0
+	if idx == exclude {
+		idx = 1
+	}
+	return idx
+}
+
+func effortRank(e string) int {
+	switch strings.ToLower(strings.TrimSpace(e)) {
+	case "none":
+		return 0
+	case "minimal":
+		return 1
+	case "low":
+		return 2
+	case "medium":
+		return 3
+	case "high":
+		return 4
+	case "xhigh", "max":
+		return 5
+	default:
+		return -1
+	}
+}
+
+func isEffortUnsupportedErr(status int, body []byte, errText string) bool {
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+		return false
+	}
+	lower := strings.ToLower(string(body) + " " + errText)
+	hasEffort := strings.Contains(lower, "reasoning") || strings.Contains(lower, "effort")
+	hasUnsup := strings.Contains(lower, "unsupported") || strings.Contains(lower, "not supported") ||
+		strings.Contains(lower, "does not support") || strings.Contains(lower, "unknown parameter") ||
+		strings.Contains(lower, "not allowed")
+	return hasEffort && hasUnsup
+}
+
+func normalizeEffortText(s string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+}
+
+func absInt(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
+type effortEvalOutcome struct {
+	state   string // "pass" | "skip" | "fail_hard" | "fail_flat"
+	detail  string
+	clamped bool
+	status  int
+}
+
+func evalEffortPair(lowRes responsesResult, lowErr error, highRes responsesResult, highErr error) effortEvalOutcome {
+	checkSkip := func(res responsesResult, err error, label string) (bool, effortEvalOutcome) {
+		if err != nil {
+			return true, effortEvalOutcome{state: "skip", status: res.Status, detail: gateway.FriendlyError(0, err.Error(), 1)}
+		}
+		if shouldSkipStrictProbe(res.Status, res.Body, res.Err) {
+			return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("HTTP %d，上游不可用或限流，跳过推理档位实效检查", res.Status)}
+		}
+		if isEffortUnsupportedErr(res.Status, res.Body, res.Err) {
+			return true, effortEvalOutcome{state: "skip", status: res.Status, detail: "该型号或端点不支持 reasoning.effort 参数，跳过"}
+		}
+		if res.Status != http.StatusOK {
+			return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("%s 档返回 HTTP %d，跳过推理档位实效检查", label, res.Status)}
+		}
+		if res.HasFailed && !res.HasCompleted && !res.HasIncomplete {
+			if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
+				return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过推理档位实效检查", clipRedact(formatStreamErrDetail(res), 90))}
+			}
+			return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("SSE 返回失败事件（%s），跳过推理档位实效检查", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 90))}
+		}
+		if res.SSEErr != "" && !res.HasCompleted && !res.HasIncomplete {
+			return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("SSE 流解析中断（%s），跳过推理档位实效检查", clipRedact(res.SSEErr, 90))}
+		}
+		if !res.HasOutputTokens || res.OutputTokens <= 0 {
+			return true, effortEvalOutcome{state: "skip", status: res.Status, detail: "缺少有效 output_tokens 计费信息，跳过推理档位实效检查"}
+		}
+		return false, effortEvalOutcome{}
+	}
+	if skipped, out := checkSkip(lowRes, lowErr, "low"); skipped {
+		return out
+	}
+	if skipped, out := checkSkip(highRes, highErr, "high"); skipped {
+		return out
+	}
+
+	lowEff := strings.ToLower(strings.TrimSpace(lowRes.ReasoningEffort))
+	highEff := strings.ToLower(strings.TrimSpace(highRes.ReasoningEffort))
+
+	// Proof 1 (Zero-FP wire echo): requested effort=high, upstream explicitly echoed a lower tier.
+	if highEff != "" && effortRank(highEff) >= 0 && effortRank(highEff) < effortRank("high") {
+		return effortEvalOutcome{
+			state:   "fail_hard",
+			clamped: true,
+			status:  highRes.Status,
+			detail:  fmt.Sprintf("请求 reasoning.effort=high 却被上游静默降档回显为 %s（low=%d / high=%d 推理 token），实锤锁低档降智", highEff, lowRes.ReasoningTokens, highRes.ReasoningTokens),
+		}
+	}
+	// Premium relay forcing both low and high to >=high is NOT a downgrade; skip honestly.
+	if lowEff != "" && highEff != "" && effortRank(lowEff) >= effortRank("high") && effortRank(highEff) >= effortRank("high") {
+		return effortEvalOutcome{
+			state:  "skip",
+			status: highRes.Status,
+			detail: fmt.Sprintf("上游将高低档统一按高档 %s 执行（low=%d / high=%d 推理 token），未发现降档", highEff, lowRes.ReasoningTokens, highRes.ReasoningTokens),
+		}
+	}
+
+	// Proof 2 (Zero-FP reasoning stripping): effort=high on a 5-variable CSP produced zero reasoning tokens & no reasoning block.
+	// If the proxy omitted output_tokens_details altogether (HasReasoningTokens=false), only flag when output_tokens itself is tiny (<=200),
+	// so honest proxies that strip telemetry while genuinely scaling output_tokens are never false-flagged.
+	if !highRes.HasIncomplete && !highRes.HasEncryptedContent && !highRes.HasReasoningItem &&
+		((highRes.HasReasoningTokens && highRes.ReasoningTokens == 0) || (!highRes.HasReasoningTokens && highRes.OutputTokens <= 200)) {
+		return effortEvalOutcome{
+			state:   "fail_hard",
+			clamped: true,
+			status:  highRes.Status,
+			detail:  "reasoning.effort=high 未产生任何推理消耗（reasoning_tokens=0 且无推理块），疑似剥离思考降智",
+		}
+	}
+
+	// Budget saturation on low leaves no room for high to expand; skip honestly.
+	if lowRes.HasIncomplete && strings.EqualFold(lowRes.IncompleteReason, "max_output_tokens") {
+		return effortEvalOutcome{
+			state:  "skip",
+			status: highRes.Status,
+			detail: fmt.Sprintf("low 档已触及输出上限截断（low=%d / high=%d），无扩张空间按不定处理", lowRes.OutputTokens, highRes.OutputTokens),
+		}
+	}
+
+	// Proof 3 (Identical output replay / fixed-effort cache): byte-identical substantial answer + flat tokens.
+	lowTxt := normalizeEffortText(lowRes.OutputText)
+	highTxt := normalizeEffortText(highRes.OutputText)
+	if len([]rune(lowTxt)) >= 40 && lowTxt == highTxt &&
+		absInt(highRes.ReasoningTokens-lowRes.ReasoningTokens) <= 20 &&
+		absInt(highRes.OutputTokens-lowRes.OutputTokens) <= 10 {
+		return effortEvalOutcome{
+			state:   "fail_hard",
+			clamped: true,
+			status:  highRes.Status,
+			detail:  fmt.Sprintf("高低档输出完全一致且推理消耗无增长（low=%d / high=%d 推理 token），疑似锁档或缓存回放", lowRes.ReasoningTokens, highRes.ReasoningTokens),
+		}
+	}
+
+	// Scaling pass checks: reasoning_tokens -> encrypted_content length -> output_tokens (when reasoning_tokens omitted) -> high saturation.
+	rDelta := highRes.ReasoningTokens - lowRes.ReasoningTokens
+	rScaled := (lowRes.ReasoningTokens == 0 && highRes.ReasoningTokens >= effortScaleMinReasoningDelta) ||
+		(lowRes.ReasoningTokens > 0 && (rDelta >= effortScaleMinReasoningDelta || float64(highRes.ReasoningTokens)/float64(lowRes.ReasoningTokens) >= effortScaleMinRatio))
+	if rScaled {
+		return effortEvalOutcome{
+			state:  "pass",
+			status: highRes.Status,
+			detail: fmt.Sprintf("reasoning_tokens low=%d → high=%d（总输出 %d→%d），effort 档位生效", lowRes.ReasoningTokens, highRes.ReasoningTokens, lowRes.OutputTokens, highRes.OutputTokens),
+		}
+	}
+
+	encDelta := highRes.EncryptedContentLen - lowRes.EncryptedContentLen
+	encScaled := (lowRes.EncryptedContentLen == 0 && highRes.EncryptedContentLen >= effortScaleMinEncryptedDelta) ||
+		(lowRes.EncryptedContentLen > 0 && (encDelta >= effortScaleMinEncryptedDelta || float64(highRes.EncryptedContentLen)/float64(lowRes.EncryptedContentLen) >= effortScaleMinRatio))
+	if encScaled {
+		return effortEvalOutcome{
+			state:  "pass",
+			status: highRes.Status,
+			detail: fmt.Sprintf("加密推理块 low=%d → high=%d 字符（总输出 %d→%d），effort 档位生效", lowRes.EncryptedContentLen, highRes.EncryptedContentLen, lowRes.OutputTokens, highRes.OutputTokens),
+		}
+	}
+
+	oDelta := highRes.OutputTokens - lowRes.OutputTokens
+	if lowRes.ReasoningTokens == 0 && highRes.ReasoningTokens == 0 &&
+		(oDelta >= effortScaleMinOutputDelta || (lowRes.OutputTokens > 0 && float64(highRes.OutputTokens)/float64(lowRes.OutputTokens) >= effortScaleMinRatio)) {
+		return effortEvalOutcome{
+			state:  "pass",
+			status: highRes.Status,
+			detail: fmt.Sprintf("总输出 low=%d → high=%d tokens（未细拆 reasoning_tokens），effort 档位生效", lowRes.OutputTokens, highRes.OutputTokens),
+		}
+	}
+
+	if highRes.HasIncomplete && strings.EqualFold(highRes.IncompleteReason, "max_output_tokens") && !lowRes.HasIncomplete && oDelta > 0 {
+		return effortEvalOutcome{
+			state:  "pass",
+			status: highRes.Status,
+			detail: fmt.Sprintf("high 档推理扩展更深并触及输出上限（总输出 %d→%d），effort 档位生效", lowRes.OutputTokens, highRes.OutputTokens),
+		}
+	}
+
+	return effortEvalOutcome{
+		state:  "fail_flat",
+		status: highRes.Status,
+		detail: fmt.Sprintf("low=%d → high=%d 推理 token（总输出 %d→%d），高档未显著提升推理深度", lowRes.ReasoningTokens, highRes.ReasoningTokens, lowRes.OutputTokens, highRes.OutputTokens),
+	}
+}
+
+func runEffortScaling(ctx context.Context, c gateway.Client, sem chan struct{}, model string, timeout int) (Check, bool) {
+	chk := Check{
+		Name:  "effort_scaling",
+		Title: "推理档位实效",
+	}
+	askPair := func(puzzleIdx int) (responsesResult, error, responsesResult, error) {
+		puzzle := effortScalingPuzzles[puzzleIdx]
+		mkBody := func(level string) map[string]any {
+			return map[string]any{
+				"model":        model,
+				"instructions": "Solve every constraint carefully in your internal reasoning, then reply with ONLY the single requested summary line.",
+				"input":        messageInput(puzzle),
+				"store":        false,
+				"include":      []string{"reasoning.encrypted_content"},
+				"reasoning":    map[string]any{"effort": level},
+				"stream":       true,
+			}
+		}
+		lowRes, lowErr := postResponsesBounded(ctx, c, sem, mkBody("low"), timeout)
+		if lowErr != nil || lowRes.Status != http.StatusOK || lowRes.HasFailed {
+			return lowRes, lowErr, responsesResult{}, nil
+		}
+		highRes, highErr := postResponsesBounded(ctx, c, sem, mkBody("high"), timeout)
+		return lowRes, lowErr, highRes, highErr
+	}
+
+	idx1 := randomPuzzleIndex(-1)
+	low1, lowErr1, high1, highErr1 := askPair(idx1)
+	out1 := evalEffortPair(low1, lowErr1, high1, highErr1)
+	chk.Status = out1.status
+	switch out1.state {
+	case "pass":
+		chk.Pass = true
+		chk.Detail = out1.detail
+		return chk, false
+	case "skip":
+		chk.Skipped = true
+		chk.Detail = out1.detail
+		return chk, false
+	case "fail_hard":
+		chk.Pass = false
+		chk.Detail = out1.detail
+		return chk, out1.clamped
+	}
+
+	// Round 1 was behaviorally flat without a wire proof; confirm on a 2nd independent
+	// puzzle so single-run stochastic variance on genuine 1P models never false-fails.
+	idx2 := randomPuzzleIndex(idx1)
+	low2, lowErr2, high2, highErr2 := askPair(idx2)
+	out2 := evalEffortPair(low2, lowErr2, high2, highErr2)
+	if out2.status != 0 {
+		chk.Status = out2.status
+	}
+	switch out2.state {
+	case "pass":
+		chk.Pass = true
+		chk.Detail = out2.detail
+		return chk, false
+	case "skip":
+		chk.Skipped = true
+		chk.Detail = out2.detail
+		return chk, false
+	case "fail_hard":
+		chk.Pass = false
+		chk.Detail = out2.detail
+		return chk, out2.clamped
+	default:
+		chk.Pass = false
+		clamped := (high1.HasReasoningTokens && high1.ReasoningTokens <= 150 && high2.HasReasoningTokens && high2.ReasoningTokens <= 150) ||
+			(!high1.HasReasoningTokens && !high2.HasReasoningTokens && high1.OutputTokens <= 200 && high2.OutputTokens <= 200)
+		chk.Detail = fmt.Sprintf("双题实测 low→high 推理消耗均未增长（题1 %d→%d / 题2 %d→%d 推理 token），疑似锁低档或忽略 reasoning.effort 降智", low1.ReasoningTokens, high1.ReasoningTokens, low2.ReasoningTokens, high2.ReasoningTokens)
+		return chk, clamped
+	}
+}
+
 func postResponsesBounded(ctx context.Context, c gateway.Client, sem chan struct{}, body map[string]any, timeoutSeconds int) (responsesResult, error) {
 	select {
 	case sem <- struct{}{}:
@@ -919,10 +1262,16 @@ func looksLikeSSE(contentType string, payload []byte) bool {
 	return bytes.HasPrefix(trimmed, []byte("event:")) || bytes.HasPrefix(trimmed, []byte("data:"))
 }
 
+type wireOutputContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
 type wireOutputItem struct {
-	ID               string `json:"id"`
-	Type             string `json:"type"`
-	EncryptedContent string `json:"encrypted_content"`
+	ID               string              `json:"id"`
+	Type             string              `json:"type"`
+	EncryptedContent string              `json:"encrypted_content"`
+	Content          []wireOutputContent `json:"content"`
 }
 
 type wireErrorObj struct {
@@ -933,19 +1282,26 @@ type wireErrorObj struct {
 }
 
 type wireResponseObj struct {
-	ID          string           `json:"id"`
-	Object      string           `json:"object"`
-	Status      string           `json:"status"`
-	ServiceTier string           `json:"service_tier"`
-	Output      []wireOutputItem `json:"output"`
-	Usage       *struct {
+	ID          string `json:"id"`
+	Object      string `json:"object"`
+	Model       string `json:"model"`
+	Status      string `json:"status"`
+	ServiceTier string `json:"service_tier"`
+	Reasoning   *struct {
+		Effort string `json:"effort"`
+	} `json:"reasoning"`
+	IncompleteDetails *struct {
+		Reason string `json:"reason"`
+	} `json:"incomplete_details"`
+	Output []wireOutputItem `json:"output"`
+	Usage  *struct {
 		InputTokens        *int `json:"input_tokens"`
 		OutputTokens       *int `json:"output_tokens"`
 		InputTokensDetails *struct {
 			CachedTokens int `json:"cached_tokens"`
 		} `json:"input_tokens_details"`
 		OutputTokensDetails *struct {
-			ReasoningTokens int `json:"reasoning_tokens"`
+			ReasoningTokens *int `json:"reasoning_tokens"`
 		} `json:"output_tokens_details"`
 	} `json:"usage"`
 	Error *wireErrorObj `json:"error"`
@@ -954,6 +1310,7 @@ type wireResponseObj struct {
 type wireSSEEvent struct {
 	Type           string           `json:"type"`
 	SequenceNumber *int             `json:"sequence_number"`
+	Delta          string           `json:"delta"`
 	Response       *wireResponseObj `json:"response"`
 	Item           *wireOutputItem  `json:"item"`
 	Error          *wireErrorObj    `json:"error"`
@@ -1069,6 +1426,9 @@ func applySSEJSON(raw []byte, eventName string, out *responsesResult) bool {
 		out.HasOutputItemDone = true
 	case "response.output_text.delta":
 		out.HasOutputTextDelta = true
+		if ev.Delta != "" && len(out.OutputText) < 8192 {
+			out.OutputText += ev.Delta
+		}
 	case "response.completed":
 		out.HasCompleted = true
 	case "response.incomplete":
@@ -1116,8 +1476,17 @@ func applyResponseObject(resp *wireResponseObj, out *responsesResult) {
 	if resp.Object != "" {
 		out.RespObject = resp.Object
 	}
+	if resp.Model != "" {
+		out.RespModel = resp.Model
+	}
 	if resp.ServiceTier != "" {
 		out.ServiceTier = resp.ServiceTier
+	}
+	if resp.Reasoning != nil && strings.TrimSpace(resp.Reasoning.Effort) != "" {
+		out.ReasoningEffort = strings.TrimSpace(resp.Reasoning.Effort)
+	}
+	if resp.IncompleteDetails != nil && strings.TrimSpace(resp.IncompleteDetails.Reason) != "" {
+		out.IncompleteReason = strings.TrimSpace(resp.IncompleteDetails.Reason)
 	}
 	if resp.Error != nil {
 		applyStreamError(resp.Error, out)
@@ -1137,8 +1506,11 @@ func applyResponseObject(resp *wireResponseObj, out *responsesResult) {
 		if resp.Usage.InputTokensDetails != nil && resp.Usage.InputTokensDetails.CachedTokens > 0 {
 			out.CachedTokens = resp.Usage.InputTokensDetails.CachedTokens
 		}
-		if resp.Usage.OutputTokensDetails != nil && resp.Usage.OutputTokensDetails.ReasoningTokens > 0 {
-			out.ReasoningTokens = resp.Usage.OutputTokensDetails.ReasoningTokens
+		if resp.Usage.OutputTokensDetails != nil && resp.Usage.OutputTokensDetails.ReasoningTokens != nil {
+			out.HasReasoningTokens = true
+			if *resp.Usage.OutputTokensDetails.ReasoningTokens >= 0 {
+				out.ReasoningTokens = *resp.Usage.OutputTokensDetails.ReasoningTokens
+			}
 		}
 	}
 }
@@ -1179,6 +1551,17 @@ func recordOutputItem(item wireOutputItem, authoritativeEnc bool, out *responses
 			if authoritativeEnc || len(enc) > out.EncryptedContentLen {
 				out.EncryptedContentLen = len(enc)
 			}
+		}
+	}
+	if authoritativeEnc && out.OutputText == "" && len(item.Content) > 0 {
+		var sb strings.Builder
+		for _, c := range item.Content {
+			if c.Text != "" && sb.Len() < 8192 {
+				sb.WriteString(c.Text)
+			}
+		}
+		if sb.Len() > 0 {
+			out.OutputText = sb.String()
 		}
 	}
 }

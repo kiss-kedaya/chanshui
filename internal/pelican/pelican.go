@@ -40,6 +40,64 @@ const (
 	maxSkelShingles = 64
 )
 
+// SceneElement is one randomly selected concrete visual element requested in
+// the Pelican SVG prompt to diversify compositions and thwart static replays.
+type SceneElement struct {
+	Category string `json:"category"` // "头饰" | "载物" | "场景" | "车饰" | "动态"
+	Label    string `json:"label"`
+}
+
+var (
+	sceneHeadgearPool = []string{
+		"复古飞行员护目镜",
+		"红白条纹针织帽",
+		"蓝色渔夫草帽",
+		"亮黄色安全头盔",
+		"船长海军大檐帽",
+		"霓虹反光运动墨镜",
+		"格纹复古贝雷帽",
+		"带竹蜻蜓的彩条小帽",
+	}
+	sceneCargoPool = []string{
+		"探出头的橘色小猫",
+		"冒着热气的拉面碗",
+		"一束向日葵与郁金香",
+		"三条银闪闪的小鱼",
+		"一叠系着麻绳的复古信件",
+		"半个切开的冰镇西瓜",
+		"几根法棍与牛角包",
+		"一只系着红丝带的纸灯笼",
+	}
+	sceneBackdropPool = []string{
+		"夕阳落日的海滨木栈道",
+		"樱花纷飞的春季河堤",
+		"霓虹闪烁的赛博雨夜街头",
+		"热气球升空的清晨草坡",
+		"灯塔矗立的蔚蓝海岸公路",
+		"枫叶铺地的秋日林荫道",
+		"极光舞动的雪夜北欧小镇",
+		"拱桥流水与白墙的江南巷口",
+	}
+	sceneBikeFeaturePool = []string{
+		"复古圆形铜铃与暖光前灯",
+		"后轮彩色条纹挡泥板",
+		"车把垂挂的彩纸风车",
+		"辐条间的彩虹反光珠",
+		"车尾飘扬的三角小旗帜",
+		"藤编前车篮与皮革坐垫",
+		"双层复古薄荷绿车架",
+		"后货架绑着的迷你工具包",
+	}
+	sceneMotionAccentPool = []string{
+		"随风向后飘动的长围巾",
+		"尾随飞舞的肥皂泡泡",
+		"伴飞的几只海鸥剪影",
+		"从车轮溅起的水花或落叶",
+		"头顶飘过的蓬松云朵与风速线",
+		"喉囊里一晃一晃的小鱼尾",
+	}
+)
+
 // PromptOptions configures whether the pelican probe binds to a prior K-line
 // vision conversation or uses a fresh standalone dynamic ride number.
 type PromptOptions struct {
@@ -47,24 +105,54 @@ type PromptOptions struct {
 	Rand      *rand.Rand
 }
 
-// BuildPrompt constructs the pelican prompt and returns (prompt, dynamicCode).
-// When BindKLine is true, dynamicCode is empty because the target number lives
-// in Turn 1's K-line vision history (exposing stateless JEV keyword routers).
-func BuildPrompt(opts PromptOptions) (string, string) {
-	if opts.BindKLine {
-		return BasePrompt +
-			"同时，请将你在上一轮 K 线识图里算出的收盘价数字总和，以视觉物件的方式自然融入自行车画面中（例如车牌号、车篮铭牌、车身编号或骑行号码牌等，由你自行发挥把元素结合到画面构图里，不能只是画面角落里的文字说明）。" +
-			PromptSuffix, ""
+func pickSceneElements(r *rand.Rand) []SceneElement {
+	return []SceneElement{
+		{Category: "头饰", Label: sceneHeadgearPool[r.Intn(len(sceneHeadgearPool))]},
+		{Category: "载物", Label: sceneCargoPool[r.Intn(len(sceneCargoPool))]},
+		{Category: "场景", Label: sceneBackdropPool[r.Intn(len(sceneBackdropPool))]},
+		{Category: "车饰", Label: sceneBikeFeaturePool[r.Intn(len(sceneBikeFeaturePool))]},
+		{Category: "动态", Label: sceneMotionAccentPool[r.Intn(len(sceneMotionAccentPool))]},
 	}
+}
+
+func formatSceneElementsClause(elems []SceneElement) string {
+	if len(elems) < 5 {
+		return ""
+	}
+	return fmt.Sprintf(
+		"此外，请在画面中具体画出以下 5 个随机指定元素（必须真正以 SVG 图形融入构图与循环动画，不可只用文字敷衍）：1）鹈鹕佩戴「%s」；2）车篮或货架载有「%s」；3）背景为「%s」；4）自行车带有「%s」；5）动态点缀包含「%s」。",
+		elems[0].Label, elems[1].Label, elems[2].Label, elems[3].Label, elems[4].Label,
+	)
+}
+
+// BuildPromptWithSpec constructs the randomized pelican prompt and returns
+// (prompt, dynamicCode, elements). When BindKLine is true, dynamicCode is empty
+// because the target number lives in Turn 1's K-line vision history (exposing
+// stateless JEV keyword routers).
+func BuildPromptWithSpec(opts PromptOptions) (string, string, []SceneElement) {
 	r := opts.Rand
 	if r == nil {
 		r = rand.New(rand.NewSource(1))
 	}
+	elems := pickSceneElements(r)
+	elemClause := formatSceneElementsClause(elems)
+	if opts.BindKLine {
+		return BasePrompt +
+			elemClause +
+			"同时，请将你在上一轮 K 线识图里算出的收盘价数字总和，以视觉物件的方式自然融入自行车画面中（例如车牌号、车篮铭牌、车身编号或骑行号码牌等，由你自行发挥把元素结合到画面构图里，不能只是画面角落里的文字说明）。" +
+			PromptSuffix, "", elems
+	}
 	code := pickDynamicCode(r)
 	return fmt.Sprintf(
-		"%s同时，请将数字 %s 以视觉物件的方式自然融入自行车画面中（例如车牌号、车篮铭牌、车身编号或骑行号码牌等，由你自行发挥把元素结合到画面构图里，不能只是画面角落里的文字说明）。%s",
-		BasePrompt, code, PromptSuffix,
-	), code
+		"%s%s同时，请将数字 %s 以视觉物件的方式自然融入自行车画面中（例如车牌号、车篮铭牌、车身编号或骑行号码牌等，由你自行发挥把元素结合到画面构图里，不能只是画面角落里的文字说明）。%s",
+		BasePrompt, elemClause, code, PromptSuffix,
+	), code, elems
+}
+
+// BuildPrompt constructs the pelican prompt and returns (prompt, dynamicCode).
+func BuildPrompt(opts PromptOptions) (string, string) {
+	p, code, _ := BuildPromptWithSpec(opts)
+	return p, code
 }
 
 func pickDynamicCode(r *rand.Rand) string {

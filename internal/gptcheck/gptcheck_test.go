@@ -101,7 +101,24 @@ func isInvalidProtocolEnumReq(body map[string]any) bool {
 	return false
 }
 
+func requestEffort(body map[string]any) string {
+	rObj, ok := body["reasoning"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	eff, _ := rObj["effort"].(string)
+	return strings.ToLower(strings.TrimSpace(eff))
+}
+
+func isEffortScalingReq(body map[string]any) bool {
+	eff := requestEffort(body)
+	return eff == "low" || eff == "high"
+}
+
 func isEncryptedReasoningReq(body map[string]any) bool {
+	if isEffortScalingReq(body) {
+		return false
+	}
 	inc, ok := body["include"].([]any)
 	if !ok {
 		return false
@@ -203,6 +220,17 @@ func TestRunOfficial1PDirectReasoningPassAndUsage(t *testing.T) {
 			return
 		}
 
+		// Hard 4: effort_scaling (low vs high)
+		if isEffortScalingReq(body) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if requestEffort(body) == "low" {
+				_, _ = w.Write([]byte(sseResponseCompleted("resp_eff_low", "response", "default", 80, 140, 0, 120, "gAAAAABnLowBlob")))
+			} else {
+				_, _ = w.Write([]byte(sseResponseCompleted("resp_eff_high", "response", "default", 80, 560, 0, 520, "gAAAAABnHighBlobMuchLongerEncryptedPayload")))
+			}
+			return
+		}
+
 		// Soft 3: encrypted_reasoning
 		if isEncryptedReasoningReq(body) {
 			rObj, _ := body["reasoning"].(map[string]any)
@@ -235,17 +263,20 @@ func TestRunOfficial1PDirectReasoningPassAndUsage(t *testing.T) {
 	if v.ChannelMode != "official_api" {
 		t.Fatalf("ChannelMode = %q, want official_api", v.ChannelMode)
 	}
-	if v.HardPassed != 3 || v.HardTotal != 3 {
-		t.Fatalf("Hard = %d/%d, want 3/3", v.HardPassed, v.HardTotal)
+	if v.HardPassed != 4 || v.HardTotal != 4 {
+		t.Fatalf("Hard = %d/%d, want 4/4", v.HardPassed, v.HardTotal)
 	}
 	if v.SoftlandDetected {
 		t.Fatalf("SoftlandDetected = true, want false")
 	}
+	if v.EffortClamped {
+		t.Fatalf("EffortClamped = true, want false")
+	}
 	if v.ServiceTier != "default" {
 		t.Fatalf("ServiceTier = %q, want default", v.ServiceTier)
 	}
-	if reqCount.Load() != 5 {
-		t.Fatalf("request count = %d, want 5 (service_tier reuses wire)", reqCount.Load())
+	if reqCount.Load() != 7 {
+		t.Fatalf("request count = %d, want 7 (service_tier reuses wire; effort_scaling adds low+high)", reqCount.Load())
 	}
 	if maxActive.Load() > maxConcurrency {
 		t.Fatalf("max concurrency = %d, want <= %d", maxActive.Load(), maxConcurrency)
@@ -256,7 +287,7 @@ func TestRunOfficial1PDirectReasoningPassAndUsage(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"responses_wire", "input_strictness", "protocol_strictness", "param_passthrough", "service_tier", "encrypted_reasoning"} {
+	for _, name := range []string{"responses_wire", "input_strictness", "protocol_strictness", "effort_scaling", "param_passthrough", "service_tier", "encrypted_reasoning"} {
 		chk := findCheck(t, v.Checks, name)
 		if !chk.Pass || chk.Skipped {
 			t.Errorf("check %q = %+v, want pass=true skipped=false", name, chk)
@@ -272,13 +303,14 @@ func TestRunOfficial1PDirectReasoningPassAndUsage(t *testing.T) {
 		t.Errorf("responses_wire detail missing item/seq telemetry: %q", wire.Detail)
 	}
 
-	// Verify UsageTracker accounted for all 5 HTTP calls without double-counting cached tokens.
+	// Verify UsageTracker accounted for all 7 HTTP calls without double-counting cached tokens.
 	// Check 1: in=20 (cached=5 -> billable 15), out=4
-	// Check 6: in=30 (cached=10 -> billable 20), out=28
-	// Checks 2, 3, 4: HTTP 400 -> 0 tokens, +3 requests
+	// Check 4 (effort_scaling low+high): in=80+80=160, out=140+560=700
+	// Check 7 (encrypted_reasoning): in=30 (cached=10 -> billable 20), out=28
+	// Checks 2, 3, 5: HTTP 400 -> 0 tokens, +3 requests
 	snap := usage.Snapshot()
-	if snap.Requests != 5 || snap.InputTokens != 35 || snap.OutputTokens != 32 || snap.CacheReadTokens != 15 {
-		t.Fatalf("usage snapshot = %+v, want req=5 in=35 out=32 cacheRead=15", snap)
+	if snap.Requests != 7 || snap.InputTokens != 195 || snap.OutputTokens != 732 || snap.CacheReadTokens != 15 {
+		t.Fatalf("usage snapshot = %+v, want req=7 in=195 out=732 cacheRead=15", snap)
 	}
 }
 
@@ -319,6 +351,15 @@ func TestRunOfficialCodexOAuthPass(t *testing.T) {
 					_, _ = w.Write([]byte(sseResponseCompleted("resp_codex_strip", "response", "default", tc.wireInTokens, 12, 0, 0, "")))
 					return
 				}
+				if isEffortScalingReq(body) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					if requestEffort(body) == "low" {
+						_, _ = w.Write([]byte(sseResponseCompleted("resp_codex_low", "response", "default", tc.wireInTokens, 160, 0, 120, "")))
+					} else {
+						_, _ = w.Write([]byte(sseResponseCompleted("resp_codex_high", "response", "default", tc.wireInTokens, 620, 0, 540, "")))
+					}
+					return
+				}
 				if isEncryptedReasoningReq(body) {
 					// Even if encrypted_content absent and reasoning_tokens=0, Soft check must not penalize!
 					w.Header().Set("Content-Type", "text/event-stream")
@@ -339,8 +380,8 @@ func TestRunOfficialCodexOAuthPass(t *testing.T) {
 			if v.ChannelMode != "official_codex" {
 				t.Fatalf("ChannelMode = %q, want official_codex", v.ChannelMode)
 			}
-			if v.HardPassed != 3 || v.HardTotal != 3 {
-				t.Fatalf("Hard = %d/%d, want 3/3", v.HardPassed, v.HardTotal)
+			if v.HardPassed != 4 || v.HardTotal != 4 {
+				t.Fatalf("Hard = %d/%d, want 4/4", v.HardPassed, v.HardTotal)
 			}
 			if v.SoftlandDetected {
 				t.Fatalf("SoftlandDetected = true, want false on Codex OAuth relay")
@@ -515,6 +556,15 @@ func TestRunEncryptedContentInOutputItemDoneAndReasoningItemFallback(t *testing.
 				_, _ = w.Write([]byte(`{"error":{"message":"rejected"}}`))
 				return
 			}
+			if isEffortScalingReq(body) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if requestEffort(body) == "low" {
+					_, _ = w.Write([]byte(sseResponseCompleted("resp_eff_l", "response", "default", 80, 140, 0, 120, "")))
+				} else {
+					_, _ = w.Write([]byte(sseResponseCompleted("resp_eff_h", "response", "default", 80, 560, 0, 520, "")))
+				}
+				return
+			}
 			if isEncryptedReasoningReq(body) {
 				// Emit incomplete blob on added, authoritative blob ONLY on output_item.done,
 				// and omit encrypted_content from response.completed.response.output.
@@ -550,6 +600,15 @@ func TestRunEncryptedContentInOutputItemDoneAndReasoningItemFallback(t *testing.
 			if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) || body["temperature"] != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"error":{"message":"rejected"}}`))
+				return
+			}
+			if isEffortScalingReq(body) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if requestEffort(body) == "low" {
+					_, _ = w.Write([]byte(sseResponseCompleted("resp_eff_l2", "response", "default", 80, 140, 0, 120, "")))
+				} else {
+					_, _ = w.Write([]byte(sseResponseCompleted("resp_eff_h2", "response", "default", 80, 560, 0, 520, "")))
+				}
 				return
 			}
 			if isEncryptedReasoningReq(body) {
@@ -593,8 +652,8 @@ func TestRunSoftlandTwoOfTwoStructural200AndExplicitMarker(t *testing.T) {
 		if v.Status != "unofficial" {
 			t.Fatalf("Status = %q, want unofficial", v.Status)
 		}
-		if v.HardPassed != 1 || v.HardTotal != 3 {
-			t.Fatalf("Hard = %d/%d, want 1/3", v.HardPassed, v.HardTotal)
+		if v.HardPassed != 1 || v.HardTotal != 4 {
+			t.Fatalf("Hard = %d/%d, want 1/4", v.HardPassed, v.HardTotal)
 		}
 		if v.ChannelMode != "unknown" {
 			t.Fatalf("ChannelMode = %q, want unknown on softland", v.ChannelMode)
@@ -643,6 +702,15 @@ func TestRunPartialOneOfTwoStructural200IsSuspicious(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"bad input part"}}`))
 			return
 		}
+		if isEffortScalingReq(body) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if requestEffort(body) == "low" {
+				_, _ = w.Write([]byte(sseResponseCompleted("resp_partial_low", "response", "default", 60, 140, 0, 120, "")))
+			} else {
+				_, _ = w.Write([]byte(sseResponseCompleted("resp_partial_high", "response", "default", 60, 560, 0, 520, "")))
+			}
+			return
+		}
 		// Only protocol_strictness returns plain 200 (no explicit badreq marker)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte(sseResponseCompleted("resp_partial_01", "response", "default", 15, 4, 0, 0, "")))
@@ -656,8 +724,8 @@ func TestRunPartialOneOfTwoStructural200IsSuspicious(t *testing.T) {
 	if v.Status != "suspicious" {
 		t.Fatalf("Status = %q, want suspicious (checks=%+v)", v.Status, v.Checks)
 	}
-	if v.HardPassed != 2 || v.HardTotal != 3 {
-		t.Fatalf("Hard = %d/%d, want 2/3", v.HardPassed, v.HardTotal)
+	if v.HardPassed != 3 || v.HardTotal != 4 {
+		t.Fatalf("Hard = %d/%d, want 3/4", v.HardPassed, v.HardTotal)
 	}
 }
 
@@ -772,8 +840,8 @@ func TestRunChatModeSkipsWithoutNetwork(t *testing.T) {
 	if v.HardTotal != 0 || hits.Load() != 0 {
 		t.Fatalf("HardTotal=%d hits=%d, want 0/0", v.HardTotal, hits.Load())
 	}
-	if len(v.Checks) != 6 {
-		t.Fatalf("len(Checks) = %d, want 6", len(v.Checks))
+	if len(v.Checks) != 7 {
+		t.Fatalf("len(Checks) = %d, want 7", len(v.Checks))
 	}
 	for _, chk := range v.Checks {
 		if !chk.Skipped {
@@ -872,6 +940,15 @@ func TestRunCodexAndGPT6ReasoningAndMimicHeaders(t *testing.T) {
 					_, _ = w.Write([]byte(`{"error":{"message":"temperature not supported"}}`))
 					return
 				}
+				if isEffortScalingReq(body) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					if requestEffort(body) == "low" {
+						_, _ = w.Write([]byte(sseResponseCompleted("resp_codex_eff_l", "response", "priority", 60, 140, 0, 110, "")))
+					} else {
+						_, _ = w.Write([]byte(sseResponseCompleted("resp_codex_eff_h", "response", "priority", 60, 610, 0, 530, "")))
+					}
+					return
+				}
 				if isEncryptedReasoningReq(body) {
 					// Pass via reasoning_tokens > 0 even without encrypted_content
 					w.Header().Set("Content-Type", "text/event-stream")
@@ -894,14 +971,14 @@ func TestRunCodexAndGPT6ReasoningAndMimicHeaders(t *testing.T) {
 			if v.Status != "official" {
 				t.Fatalf("Status = %q, want official (checks=%+v)", v.Status, v.Checks)
 			}
-			if v.HardPassed != 3 || v.HardTotal != 3 {
-				t.Fatalf("Hard = %d/%d, want 3/3", v.HardPassed, v.HardTotal)
+			if v.HardPassed != 4 || v.HardTotal != 4 {
+				t.Fatalf("Hard = %d/%d, want 4/4", v.HardPassed, v.HardTotal)
 			}
 			if v.ServiceTier != "priority" {
 				t.Fatalf("ServiceTier = %q, want priority", v.ServiceTier)
 			}
-			if checkedHeaders.Load() != 5 {
-				t.Fatalf("checkedHeaders = %d, want 5", checkedHeaders.Load())
+			if checkedHeaders.Load() != 7 {
+				t.Fatalf("checkedHeaders = %d, want 7", checkedHeaders.Load())
 			}
 			if enc := findCheck(t, v.Checks, "encrypted_reasoning"); enc.Skipped || !enc.Pass {
 				t.Errorf("encrypted_reasoning = %+v, want pass=true skipped=false", enc)
@@ -997,6 +1074,9 @@ func TestRunEncryptedReasoningSkippedWhenWireFails(t *testing.T) {
 	if enc := findCheck(t, v.Checks, "encrypted_reasoning"); !enc.Skipped || !enc.Soft {
 		t.Fatalf("encrypted_reasoning = %+v, want skipped+soft", enc)
 	}
+	if eff := findCheck(t, v.Checks, "effort_scaling"); !eff.Skipped || eff.Soft {
+		t.Fatalf("effort_scaling = %+v, want skipped+hard", eff)
+	}
 	if v.Status != "suspicious" || v.HardPassed != 2 || v.HardTotal != 3 {
 		t.Fatalf("Status=%q Hard=%d/%d, want suspicious 2/3", v.Status, v.HardPassed, v.HardTotal)
 	}
@@ -1042,6 +1122,8 @@ func TestIsReasoningModel(t *testing.T) {
 		{"gpt-5.2-chat-latest", false},
 		{"gpt-5.3-chat-latest", false},
 		{"openai/gpt-5.2-chat-latest", false},
+		{"gpt-5-instant", false},
+		{"gpt-6-chat", false},
 		{"gpt-4o", false},
 		{"gpt-4o-mini", false},
 		{"gpt-4.1", false},
@@ -1105,4 +1187,221 @@ func TestMaxConcurrencyCapsAndFriendlyTransportError(t *testing.T) {
 	if !strings.Contains(chk.Detail, "上游响应超时") || strings.Contains(chk.Detail, "secret-relay.example.com") {
 		t.Fatalf("expected FriendlyError redacted timeout in detail, got %q", chk.Detail)
 	}
+}
+
+func sseEffortReply(id, tier, model, echoedEffort, text string, inTok, outTok int, reasoningTok *int, enc string) string {
+	var b strings.Builder
+	b.WriteString("event: response.created\n")
+	b.WriteString(fmt.Sprintf(`data: {"type":"response.created","sequence_number":0,"response":{"id":%q,"object":"response","model":%q,"status":"in_progress","service_tier":%q}}`, id, model, tier))
+	b.WriteString("\n\n")
+	seq := 1
+	if enc != "" {
+		b.WriteString("event: response.output_item.done\n")
+		b.WriteString(fmt.Sprintf(`data: {"type":"response.output_item.done","sequence_number":%d,"item":{"id":"rs_01","type":"reasoning","encrypted_content":%q}}`, seq, enc))
+		b.WriteString("\n\n")
+		seq++
+	}
+	b.WriteString("event: response.output_text.delta\n")
+	b.WriteString(fmt.Sprintf(`data: {"type":"response.output_text.delta","sequence_number":%d,"delta":%q}`, seq, text))
+	b.WriteString("\n\n")
+	seq++
+	reasoningField := ""
+	if echoedEffort != "" {
+		reasoningField = fmt.Sprintf(`,"reasoning":{"effort":%q}`, echoedEffort)
+	}
+	usageDetails := ""
+	if reasoningTok != nil {
+		usageDetails = fmt.Sprintf(`,"output_tokens_details":{"reasoning_tokens":%d}`, *reasoningTok)
+	}
+	outputJSON := fmt.Sprintf(`[{"id":"msg_01","type":"message","content":[{"type":"output_text","text":%q}]}]`, text)
+	if enc != "" {
+		outputJSON = fmt.Sprintf(`[{"id":"rs_01","type":"reasoning","encrypted_content":%q},{"id":"msg_01","type":"message","content":[{"type":"output_text","text":%q}]}]`, enc, text)
+	}
+	b.WriteString("event: response.completed\n")
+	b.WriteString(fmt.Sprintf(
+		`data: {"type":"response.completed","sequence_number":%d,"response":{"id":%q,"object":"response","model":%q,"status":"completed","service_tier":%q%s,"output":%s,"usage":{"input_tokens":%d,"output_tokens":%d%s}}}`,
+		seq, id, model, tier, reasoningField, outputJSON, inTok, outTok, usageDetails,
+	))
+	b.WriteString("\n\n")
+	return b.String()
+}
+
+func intPtr(v int) *int { return &v }
+
+func TestEffortScalingAntiDegradation(t *testing.T) {
+	newStrictServer := func(t *testing.T, onEffort func(eff string, call int, w http.ResponseWriter)) *httptest.Server {
+		t.Helper()
+		var effCalls atomic.Int32
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) || body["temperature"] != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"rejected"}}`))
+				return
+			}
+			if isEffortScalingReq(body) {
+				call := int(effCalls.Add(1))
+				onEffort(requestEffort(body), call, w)
+				return
+			}
+			if isEncryptedReasoningReq(body) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(sseResponseCompleted("resp_enc", "response", "default", 30, 40, 0, 24, "gAAAAenc123")))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseEffortReply("resp_wire", "default", "gpt-6.3-astra", "", "OK", 25, 4, nil, "")))
+		}))
+	}
+
+	t.Run("echoed_effort_downgrade_fails_clamped", func(t *testing.T) {
+		srv := newStrictServer(t, func(eff string, _ int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// Relay silently clamps requested high -> low and echoes reasoning.effort="low"
+			_, _ = w.Write([]byte(sseEffortReply("resp_clamp", "default", "gpt-6.3-astra", "low", "COUNT=3", 80, 140, intPtr(110), "gAAAAlow")))
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if !v.EffortClamped || v.Status != "suspicious" || v.HardPassed != 3 || v.HardTotal != 4 {
+			t.Fatalf("expected EffortClamped=true suspicious 3/4, got clamped=%v status=%q hard=%d/%d checks=%+v", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+		if v.EchoedModel != "gpt-6.3-astra" {
+			t.Fatalf("EchoedModel = %q, want gpt-6.3-astra", v.EchoedModel)
+		}
+		eff := findCheck(t, v.Checks, "effort_scaling")
+		if eff.Pass || eff.Skipped || !strings.Contains(eff.Detail, "静默降档回显为 low") {
+			t.Fatalf("unexpected effort_scaling check: %+v", eff)
+		}
+	})
+
+	t.Run("zero_reasoning_stripped_fails_clamped", func(t *testing.T) {
+		srv := newStrictServer(t, func(eff string, _ int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseEffortReply("resp_strip", "default", "gpt-6.3-astra", "", "COUNT=2", 80, 40, intPtr(0), "")))
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if !v.EffortClamped || v.Status != "suspicious" || v.HardPassed != 3 || v.HardTotal != 4 {
+			t.Fatalf("zero reasoning must fail clamped: clamped=%v status=%q hard=%d/%d", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal)
+		}
+	})
+
+	t.Run("omitted_reasoning_tokens_but_output_scales_passes_zero_fp", func(t *testing.T) {
+		srv := newStrictServer(t, func(eff string, _ int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if eff == "low" {
+				_, _ = w.Write([]byte(sseEffortReply("resp_o1", "default", "gpt-6.3-astra", "", "COUNT=2", 80, 220, nil, "")))
+			} else {
+				_, _ = w.Write([]byte(sseEffortReply("resp_o2", "default", "gpt-6.3-astra", "", "COUNT=4", 80, 960, nil, "")))
+			}
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if v.EffortClamped || v.Status != "official" || v.HardPassed != 4 || v.HardTotal != 4 {
+			t.Fatalf("honest proxy omitting reasoning_tokens with real output_tokens scaling must pass: clamped=%v status=%q hard=%d/%d checks=%+v", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+	})
+
+	t.Run("identical_substantial_text_and_flat_tokens_fails_clamped", func(t *testing.T) {
+		sameAns := "COUNT=4; ONE=1:D/P,2:A/S,3:B/Q,4:C/T,5:E/R"
+		srv := newStrictServer(t, func(eff string, _ int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseEffortReply("resp_same", "default", "gpt-6.3-astra", "", sameAns, 80, 260, intPtr(210), "gAAAAsame")))
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if !v.EffortClamped || v.Status != "suspicious" || v.HardPassed != 3 || v.HardTotal != 4 {
+			t.Fatalf("identical substantial text + flat tokens must fail clamped: clamped=%v status=%q hard=%d/%d", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal)
+		}
+	})
+
+	t.Run("forced_high_relay_skips_honestly_zero_fp", func(t *testing.T) {
+		srv := newStrictServer(t, func(eff string, _ int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseEffortReply("resp_hi", "default", "gpt-6.3-astra", "high", "COUNT=4", 80, 720, intPtr(680), "gAAAAhi")))
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if v.EffortClamped || v.Status != "official" || v.HardPassed != 3 || v.HardTotal != 3 {
+			t.Fatalf("forced-high relay must skip cleanly with zero FP: clamped=%v status=%q hard=%d/%d checks=%+v", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+		if eff := findCheck(t, v.Checks, "effort_scaling"); !eff.Skipped {
+			t.Fatalf("effort_scaling should be skipped on forced-high relay: %+v", eff)
+		}
+	})
+
+	t.Run("single_puzzle_flat_rescued_by_second_puzzle_zero_fp", func(t *testing.T) {
+		srv := newStrictServer(t, func(eff string, call int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// Calls 1-2 (Puzzle 1): flat noise (low=320, high=300)
+			if call <= 2 {
+				tok := 320
+				if eff == "high" {
+					tok = 300
+				}
+				_, _ = w.Write([]byte(sseEffortReply("resp_p1", "default", "gpt-6.3-astra", eff, "COUNT=3", 80, tok+40, intPtr(tok), "gAAAAp1")))
+				return
+			}
+			// Calls 3-4 (Puzzle 2): scales cleanly (low=200, high=900)
+			if eff == "low" {
+				_, _ = w.Write([]byte(sseEffortReply("resp_p2l", "default", "gpt-6.3-astra", "low", "COUNT=2", 80, 240, intPtr(200), "gAAAAp2l")))
+			} else {
+				_, _ = w.Write([]byte(sseEffortReply("resp_p2h", "default", "gpt-6.3-astra", "high", "COUNT=4", 80, 960, intPtr(900), "gAAAAp2h")))
+			}
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if v.EffortClamped || v.Status != "official" || v.HardPassed != 4 || v.HardTotal != 4 {
+			t.Fatalf("2nd puzzle confirmation must rescue 1st puzzle variance: clamped=%v status=%q hard=%d/%d checks=%+v", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+	})
+
+	t.Run("two_puzzle_flat_low_tokens_fails_clamped", func(t *testing.T) {
+		srv := newStrictServer(t, func(eff string, call int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// Different short answers so Proof 3 doesn't fire, but both rounds stay <=150 reasoning tokens
+			_, _ = w.Write([]byte(sseEffortReply(fmt.Sprintf("resp_fl_%d", call), "default", "gpt-6.3-astra", "", fmt.Sprintf("COUNT=%d", call), 80, 140, intPtr(110), "gAAAAf")))
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if !v.EffortClamped || v.Status != "suspicious" || v.HardPassed != 3 || v.HardTotal != 4 {
+			t.Fatalf("2-puzzle flat <=150 reasoning tokens must fail clamped: clamped=%v status=%q hard=%d/%d checks=%+v", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+	})
+
+	t.Run("two_puzzle_flat_medium_tokens_fails_unclamped", func(t *testing.T) {
+		srv := newStrictServer(t, func(eff string, call int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseEffortReply(fmt.Sprintf("resp_fm_%d", call), "default", "gpt-6.3-astra", "", fmt.Sprintf("COUNT=%d", call), 80, 380, intPtr(320), "gAAAAm")))
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if v.EffortClamped || v.Status != "suspicious" || v.HardPassed != 3 || v.HardTotal != 4 {
+			t.Fatalf("2-puzzle flat ~320 reasoning tokens must fail without hard clamp: clamped=%v status=%q hard=%d/%d checks=%+v", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+	})
+
+	t.Run("unsupported_effort_400_skips_cleanly_zero_fp", func(t *testing.T) {
+		srv := newStrictServer(t, func(_ string, _ int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"This model does not support the reasoning.effort parameter."}}`))
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if v.EffortClamped || v.Status != "official" || v.HardPassed != 3 || v.HardTotal != 3 {
+			t.Fatalf("unsupported effort 400 must skip cleanly: clamped=%v status=%q hard=%d/%d checks=%+v", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+	})
 }

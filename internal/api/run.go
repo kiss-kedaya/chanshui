@@ -2917,7 +2917,8 @@ func buildCapability(v Verdict, model string, selected map[string]bool) *Capabil
 			}
 		}
 	}
-	lowAlert := iqScore != nil && *iqScore < 40 && !iqErrored && !fpConfirmedMatch
+	flagshipIQCollapse := isFlagshipGPTReasoning(model) && iqScore != nil && iqComplete && !iqErrored && *iqScore < 60
+	lowAlert := flagshipIQCollapse || (iqScore != nil && *iqScore < 40 && !iqErrored && !fpConfirmedMatch)
 	capNote := capabilityNote
 	if integrity.RequiresVisionAccuracy(model) && visionScore != nil {
 		capNote = capabilityNoteStrictVision
@@ -2933,6 +2934,19 @@ func buildCapability(v Verdict, model string, selected map[string]bool) *Capabil
 		LowAlert:      lowAlert,
 		Note:          capNote,
 	}
+}
+
+func isFlagshipGPTReasoning(model string) bool {
+	if !integrity.RequiresVisionAccuracy(model) || integrity.ModelFamily(model) != "gpt" {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(model))
+	for _, light := range []string{"-mini", "-nano", "-chat", "-instant", "-lite", "-flash"} {
+		if strings.HasSuffix(lower, light) || strings.Contains(lower, light+"-") {
+			return false
+		}
+	}
+	return true
 }
 
 func iqQuestionsErrored(raw any) bool {

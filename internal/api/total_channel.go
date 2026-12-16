@@ -109,8 +109,8 @@ func kimiChannelParts(v Verdict, model string, selected map[string]bool) []integ
 }
 
 // gptChannelParts scores the GPT/Codex official protocol audit over answered
-// non-soft checks. Soft-landing HTTP 200 on invalid parameters zeroes the
-// section outright.
+// non-soft checks. Soft-landing HTTP 200 on invalid parameters or confirmed
+// silent reasoning.effort clamping/stripping zeroes the section outright.
 func gptChannelParts(v Verdict, model string, selected map[string]bool) []integrity.Part {
 	if !gateway.IsGPTCacheModel(model) {
 		return nil
@@ -124,6 +124,12 @@ func gptChannelParts(v Verdict, model string, selected map[string]bool) []integr
 	}
 	points, max := countHardChecks(m["checks"])
 	if softland, _ := m["softland_detected"].(bool); softland {
+		if max <= 0 {
+			max = 1
+		}
+		points = 0
+	}
+	if clamped, _ := m["effort_clamped"].(bool); clamped {
 		if max <= 0 {
 			max = 1
 		}

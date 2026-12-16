@@ -1008,6 +1008,120 @@ export function translateError(text: string, tr: Translator): string {
       tokens: gptReasonTokOnly[1],
     });
   }
+  const gptEffortClampSum = trimmed.match(/^检测到 reasoning\.effort 遭静默降档、锁档或剥离推理（核心校验 (\d+)\/(\d+)），疑似降智通道。$/);
+  if (gptEffortClampSum) {
+    return tr("检测到 reasoning.effort 遭静默降档、锁档或剥离推理（核心校验 {a}/{b}），疑似降智通道。", {
+      a: gptEffortClampSum[1],
+      b: gptEffortClampSum[2],
+    });
+  }
+  const gptNonReasonEffScale = trimmed.match(/^非推理模型（([^）]+)），跳过推理档位实效检查$/);
+  if (gptNonReasonEffScale) {
+    return tr("非推理模型（{model}），跳过推理档位实效检查", { model: gptNonReasonEffScale[1] });
+  }
+  const gptEffHttpSkip = trimmed.match(/^HTTP (\d+)，上游不可用或限流，跳过推理档位实效检查$/);
+  if (gptEffHttpSkip) {
+    return tr("HTTP {status}，上游不可用或限流，跳过推理档位实效检查", { status: gptEffHttpSkip[1] });
+  }
+  const gptEffTierHttpSkip = trimmed.match(/^(low|high) 档返回 HTTP (\d+)，跳过推理档位实效检查$/);
+  if (gptEffTierHttpSkip) {
+    return tr("{tier} 档返回 HTTP {status}，跳过推理档位实效检查", {
+      tier: gptEffTierHttpSkip[1],
+      status: gptEffTierHttpSkip[2],
+    });
+  }
+  const gptEffSSEFluct = trimmed.match(/^SSE 流式上游波动\/限流（([\s\S]+)），跳过推理档位实效检查$/);
+  if (gptEffSSEFluct) {
+    return tr("SSE 流式上游波动/限流（{detail}），跳过推理档位实效检查", { detail: gptEffSSEFluct[1] });
+  }
+  const gptEffSSEFail = trimmed.match(/^SSE 返回失败事件（([\s\S]+)），跳过推理档位实效检查$/);
+  if (gptEffSSEFail) {
+    return tr("SSE 返回失败事件（{detail}），跳过推理档位实效检查", { detail: gptEffSSEFail[1] });
+  }
+  const gptEffSSEAbort = trimmed.match(/^SSE 流解析中断（([\s\S]+)），跳过推理档位实效检查$/);
+  if (gptEffSSEAbort) {
+    return tr("SSE 流解析中断（{detail}），跳过推理档位实效检查", { detail: gptEffSSEAbort[1] });
+  }
+  const gptEffEchoClamp = trimmed.match(/^请求 reasoning\.effort=high 却被上游静默降档回显为 ([^（]+)（low=(\d+) \/ high=(\d+) 推理 token），实锤锁低档降智$/);
+  if (gptEffEchoClamp) {
+    return tr("请求 reasoning.effort=high 却被上游静默降档回显为 {echoed}（low={low} / high={high} 推理 token），实锤锁低档降智", {
+      echoed: gptEffEchoClamp[1],
+      low: gptEffEchoClamp[2],
+      high: gptEffEchoClamp[3],
+    });
+  }
+  const gptEffForcedHigh = trimmed.match(/^上游将高低档统一按高档 ([^（]+) 执行（low=(\d+) \/ high=(\d+) 推理 token），未发现降档$/);
+  if (gptEffForcedHigh) {
+    return tr("上游将高低档统一按高档 {echoed} 执行（low={low} / high={high} 推理 token），未发现降档", {
+      echoed: gptEffForcedHigh[1],
+      low: gptEffForcedHigh[2],
+      high: gptEffForcedHigh[3],
+    });
+  }
+  const gptEffLowSat = trimmed.match(/^low 档已触及输出上限截断（low=(\d+) \/ high=(\d+)），无扩张空间按不定处理$/);
+  if (gptEffLowSat) {
+    return tr("low 档已触及输出上限截断（low={low} / high={high}），无扩张空间按不定处理", {
+      low: gptEffLowSat[1],
+      high: gptEffLowSat[2],
+    });
+  }
+  const gptEffSameReplay = trimmed.match(/^高低档输出完全一致且推理消耗无增长（low=(\d+) \/ high=(\d+) 推理 token），疑似锁档或缓存回放$/);
+  if (gptEffSameReplay) {
+    return tr("高低档输出完全一致且推理消耗无增长（low={low} / high={high} 推理 token），疑似锁档或缓存回放", {
+      low: gptEffSameReplay[1],
+      high: gptEffSameReplay[2],
+    });
+  }
+  const gptEffReasonPass = trimmed.match(/^reasoning_tokens low=(\d+) → high=(\d+)（总输出 (\d+)→(\d+)），effort 档位生效$/);
+  if (gptEffReasonPass) {
+    return tr("reasoning_tokens low={low} → high={high}（总输出 {oLow}→{oHigh}），effort 档位生效", {
+      low: gptEffReasonPass[1],
+      high: gptEffReasonPass[2],
+      oLow: gptEffReasonPass[3],
+      oHigh: gptEffReasonPass[4],
+    });
+  }
+  const gptEffEncPass = trimmed.match(/^加密推理块 low=(\d+) → high=(\d+) 字符（总输出 (\d+)→(\d+)），effort 档位生效$/);
+  if (gptEffEncPass) {
+    return tr("加密推理块 low={low} → high={high} 字符（总输出 {oLow}→{oHigh}），effort 档位生效", {
+      low: gptEffEncPass[1],
+      high: gptEffEncPass[2],
+      oLow: gptEffEncPass[3],
+      oHigh: gptEffEncPass[4],
+    });
+  }
+  const gptEffOutPass = trimmed.match(/^总输出 low=(\d+) → high=(\d+) tokens（未细拆 reasoning_tokens），effort 档位生效$/);
+  if (gptEffOutPass) {
+    return tr("总输出 low={low} → high={high} tokens（未细拆 reasoning_tokens），effort 档位生效", {
+      low: gptEffOutPass[1],
+      high: gptEffOutPass[2],
+    });
+  }
+  const gptEffHighSatPass = trimmed.match(/^high 档推理扩展更深并触及输出上限（总输出 (\d+)→(\d+)），effort 档位生效$/);
+  if (gptEffHighSatPass) {
+    return tr("high 档推理扩展更深并触及输出上限（总输出 {oLow}→{oHigh}），effort 档位生效", {
+      oLow: gptEffHighSatPass[1],
+      oHigh: gptEffHighSatPass[2],
+    });
+  }
+  const gptEffFlatSingle = trimmed.match(/^low=(\d+) → high=(\d+) 推理 token（总输出 (\d+)→(\d+)），高档未显著提升推理深度$/);
+  if (gptEffFlatSingle) {
+    return tr("low={low} → high={high} 推理 token（总输出 {oLow}→{oHigh}），高档未显著提升推理深度", {
+      low: gptEffFlatSingle[1],
+      high: gptEffFlatSingle[2],
+      oLow: gptEffFlatSingle[3],
+      oHigh: gptEffFlatSingle[4],
+    });
+  }
+  const gptEffFlatDouble = trimmed.match(/^双题实测 low→high 推理消耗均未增长（题1 (\d+)→(\d+) \/ 题2 (\d+)→(\d+) 推理 token），疑似锁低档或忽略 reasoning\.effort 降智$/);
+  if (gptEffFlatDouble) {
+    return tr("双题实测 low→high 推理消耗均未增长（题1 {l1}→{h1} / 题2 {l2}→{h2} 推理 token），疑似锁低档或忽略 reasoning.effort 降智", {
+      l1: gptEffFlatDouble[1],
+      h1: gptEffFlatDouble[2],
+      l2: gptEffFlatDouble[3],
+      h2: gptEffFlatDouble[4],
+    });
+  }
 
   // Identity split & Stage 0 stealth sticky session templates
   const idSplitClaim = trimmed.match(/^同次检测不同物理信号暴露多个冲突型号（(.+)），与单一声称型号 (.+) 矛盾，疑似后端双模混路由或分流。$/);

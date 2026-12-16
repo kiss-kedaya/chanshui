@@ -39,13 +39,48 @@ const samplePelicanHTML = `<!DOCTYPE html>
 </html>`
 
 func TestPromptModes(t *testing.T) {
-	p1, code1 := BuildPrompt(PromptOptions{BindKLine: true})
+	p1, code1, elems1 := BuildPromptWithSpec(PromptOptions{BindKLine: true, Rand: rand.New(rand.NewSource(11))})
 	if code1 != "" || !strings.Contains(p1, "上一轮 K 线识图") || !strings.Contains(p1, "鹈鹕骑自行车") {
 		t.Fatalf("unexpected bound prompt: code=%q prompt=%s", code1, p1)
 	}
-	p2, code2 := BuildPrompt(PromptOptions{BindKLine: false, Rand: rand.New(rand.NewSource(7))})
+	if len(elems1) != 5 {
+		t.Fatalf("expected 5 randomized scene elements, got %+v", elems1)
+	}
+	for _, el := range elems1 {
+		if el.Category == "" || el.Label == "" || !strings.Contains(p1, el.Label) {
+			t.Fatalf("prompt missing scene element %+v: %s", el, p1)
+		}
+	}
+
+	p2, code2, elems2 := BuildPromptWithSpec(PromptOptions{BindKLine: false, Rand: rand.New(rand.NewSource(7))})
 	if len(code2) != 4 || !strings.Contains(p2, code2) {
 		t.Fatalf("unexpected standalone prompt: code=%q prompt=%s", code2, p2)
+	}
+	if len(elems2) != 5 {
+		t.Fatalf("expected 5 randomized scene elements in standalone prompt, got %+v", elems2)
+	}
+	for _, el := range elems2 {
+		if !strings.Contains(p2, el.Label) {
+			t.Fatalf("standalone prompt missing scene element %+v: %s", el, p2)
+		}
+	}
+
+	// Different seeds must produce distinct element combinations.
+	sameAll := true
+	for i := range elems1 {
+		if elems1[i].Label != elems2[i].Label {
+			sameAll = false
+			break
+		}
+	}
+	if sameAll {
+		t.Fatalf("different seeds produced identical scene elements: %+v vs %+v", elems1, elems2)
+	}
+
+	// Wrapper BuildPrompt stays backward-compatible.
+	pWrap, codeWrap := BuildPrompt(PromptOptions{BindKLine: false, Rand: rand.New(rand.NewSource(7))})
+	if pWrap != p2 || codeWrap != code2 {
+		t.Fatalf("BuildPrompt wrapper mismatch: got (%q, %q), want (%q, %q)", pWrap, codeWrap, p2, code2)
 	}
 }
 
