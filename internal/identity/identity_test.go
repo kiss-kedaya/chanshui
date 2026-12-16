@@ -182,6 +182,62 @@ func TestClaudeIdentityCatchesNamedSwapAndRespectsSanitizedRelay(t *testing.T) {
 	if vh55.Status != "consistent" || vh55.OutputCap != 64000 {
 		t.Fatalf("expected consistent haiku-5.5 with 64000 cap, got %+v", vh55)
 	}
+
+	// 7. Scrubbed/translated opus-5.5 rejecting between_tools, forced_tool, AND temperature
+	// ("`temperature` is deprecated for this model.") must stay consistent (never falsely
+	// accused as uniquely claude-fable-5.2).
+	scrubbedOpus55TempRej := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if _, ok := body["thinking"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "Messages 包含不支持的字段（thinking.type）"},
+			})}, nil
+		}
+		if _, ok := body["tool_choice"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "Messages 包含不支持的字段（tool_choice）"},
+			})}, nil
+		}
+		if _, ok := body["temperature"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "`temperature` is deprecated for this model."},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m7"}`)}, nil
+	}}
+	v7 := Run(context.Background(), scrubbedOpus55TempRej, "claude-opus-5-5", Options{Protocol: "messages", ThinkingSigs: []string{buildSyntheticSig("")}})
+	if v7.Status != "consistent" {
+		t.Fatalf("expected consistent scrubbed opus-5.5 rejecting temperature, got %+v", v7)
+	}
+	for _, ch := range v7.Checks {
+		if !ch.Pass {
+			t.Fatalf("expected all checks passing on scrubbed opus-5.5 rejecting temperature, got %+v", ch)
+		}
+	}
+
+	// 8. Older model claiming fable-5.1 must still fail api_behavior when upstream rejects temperature
+	// (older models accept temperature=0.5, so rejecting it excludes fable-5.1 from candidates).
+	v8 := Run(context.Background(), scrubbedOpus55TempRej, "claude-fable-5-1", Options{Protocol: "messages"})
+	var beh8 *Check
+	for i := range v8.Checks {
+		if v8.Checks[i].Name == "api_behavior" {
+			beh8 = &v8.Checks[i]
+		}
+	}
+	if beh8 == nil || beh8.Pass || beh8.Skipped {
+		t.Fatalf("expected api_behavior failure when claimed fable-5.1 rejects temperature, got %+v (verdict=%+v)", beh8, v8)
+	}
+
+	// 9. Bedrock/compat fable-5.2 scrubbing 400s and stripping temperature (HTTP 200) + 128000 cap
+	// must stay consistent (never falsely accused as uniquely claude-fable-5.1).
+	v9 := Run(context.Background(), scrubbedOpus55, "claude-fable-5-2", Options{Protocol: "messages", ThinkingSigs: []string{buildSyntheticSig("")}})
+	if v9.Status != "consistent" {
+		t.Fatalf("expected consistent scrubbed fable-5.2 with stripped temperature, got %+v", v9)
+	}
+	for _, ch := range v9.Checks {
+		if !ch.Pass {
+			t.Fatalf("expected all checks passing on scrubbed fable-5.2, got %+v", ch)
+		}
+	}
 }
 
 func TestOpenAIIdentityCatchesNamedSwapAndSwallowedEffort(t *testing.T) {

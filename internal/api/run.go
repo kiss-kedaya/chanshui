@@ -1652,6 +1652,8 @@ func (s *Server) preflight(ctx context.Context, g *gateway.Client, q Request) (m
 		return "", "", "整单失败：" + preflightErr
 	case m.Status == 404 && strings.Contains(strings.ToLower(m.Err), "model"):
 		return "", "", "整单失败：" + preflightErr
+	case m.Status == 0 && ctx.Err() == nil && isHardDeadHostError(m.Err):
+		return "", "", "整单失败：" + preflightErr
 	}
 	return "", "", ""
 }
@@ -1695,6 +1697,7 @@ func isHardDeadHostError(errText string) bool {
 	for _, kw := range []string{
 		"no such host",
 		"connection refused",
+		"actively refused",
 		"connection reset by peer",
 		"wsarecv: an existing connection was forcibly closed",
 		"no route to host",

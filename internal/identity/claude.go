@@ -181,7 +181,7 @@ var (
 	claudeBehaviorTable = map[string]behaviorRow{
 		"anthropic/claude-fable-5.1":  {betweenTools: "generic", forcedTool: "generic_v1", temperature: "accepted"},
 		"anthropic/claude-fable-5.2":  {betweenTools: "self", forcedTool: "self", temperature: "self"},
-		"anthropic/claude-opus-5.5":   {betweenTools: "self", forcedTool: "self", temperature: "accepted"},
+		"anthropic/claude-opus-5.5":   {betweenTools: "self", forcedTool: "self", temperature: "self"},
 		"anthropic/claude-sonnet-5.5": {betweenTools: "accepted", forcedTool: "self", temperature: "self"},
 		"anthropic/claude-haiku-5.5":  {betweenTools: "self", forcedTool: "accepted", temperature: "self"},
 		"anthropic/claude-fable-5":    olderClaudeBehavior,
@@ -277,6 +277,12 @@ func claudeBehaviorCompatible(model, probe string, code behaviorCode) bool {
 	}
 	switch code.kind {
 	case "accepted":
+		// Compatibility proxies and Bedrock adapters frequently strip deprecated
+		// temperature on newer models (returning HTTP 200), whereas older
+		// temperature-accepting models never reject temperature=0.5 with HTTP 400.
+		if probe == "temperature" {
+			return true
+		}
 		return exp == "accepted"
 	case "generic", "generic_v1", "masked", "rejected_other":
 		return exp != "accepted"

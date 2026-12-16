@@ -113,6 +113,49 @@ func TestPreflightAbortsOnDeadHostTransportError(t *testing.T) {
 	}
 }
 
+func TestPreflightAbortsOnUnreachablePortEndToEnd(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	// Start and immediately close a local server so dialing its URL deterministically
+	// hits a hard dead-host transport error ("connection refused") returned inside m.Err
+	// with m.Status == 0 (err == nil from gateway.CallMessages).
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := up.URL
+	up.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	task := &Task{
+		Source:  "web",
+		Status:  "running",
+		Verdict: Verdict{},
+		Probes: []Probe{
+			{ID: "fingerprint", Status: "queued"},
+			{ID: "injection", Status: "queued"},
+			{ID: "Q1", Status: "queued"},
+		},
+		cancel:  cancel,
+		answers: map[string]QuestionResult{},
+	}
+	s.run(ctx, task, Request{Model: "claude-opus-5-5", BaseURL: deadURL, Timeout: 5}, nil)
+	if task.Status != "partial" {
+		t.Fatalf("status = %q, want partial", task.Status)
+	}
+	if task.Verdict.Total != nil {
+		t.Fatalf("expected Verdict.Total == nil on preflight dead-host abort, got %+v", task.Verdict.Total)
+	}
+	if !strings.Contains(task.Verdict.AbortError, "整单失败") {
+		t.Fatalf("expected Verdict.AbortError populated with 整单失败, got %q", task.Verdict.AbortError)
+	}
+	if strings.Count(task.Verdict.AbortError, "已尝试") != 1 {
+		t.Fatalf("dead-host AbortError must not double-wrap FriendlyError: %q", task.Verdict.AbortError)
+	}
+	for _, probe := range task.Probes {
+		if probe.Status != "error" || !strings.Contains(probe.Error, "整单失败") {
+			t.Fatalf("expected every queued probe aborted with 整单失败, got %+v", probe)
+		}
+	}
+}
+
 func isValidClaudeCodeMimicReq(r *http.Request, body map[string]any) bool {
 	if r.Header.Get("X-App") != "cli" || r.Header.Get("anthropic-beta") == "" || r.Header.Get("x-stainless-lang") == "" {
 		return false
