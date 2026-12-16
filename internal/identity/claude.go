@@ -179,18 +179,23 @@ type behaviorRow struct {
 }
 
 var (
+	// Claude 4.5 / 4.6 still accept temperature=0.5 on Anthropic 1P.
 	olderClaudeBehavior = behaviorRow{betweenTools: "generic", forcedTool: "accepted", temperature: "accepted"}
-	claudeBehaviorTable = map[string]behaviorRow{
-		"anthropic/claude-fable-5.1":  {betweenTools: "generic", forcedTool: "generic_v1", temperature: "accepted"},
+	// Starting with Claude 4.7 (4.7, 4.8, 5, 5.1, 5.2, 5.5), Anthropic 1P
+	// deprecated custom sampling parameters and returns HTTP 400
+	// ("`temperature` is deprecated for this model.").
+	deprecatedTempClaudeBehavior = behaviorRow{betweenTools: "generic", forcedTool: "accepted", temperature: "self"}
+	claudeBehaviorTable          = map[string]behaviorRow{
+		"anthropic/claude-fable-5.1":  {betweenTools: "generic", forcedTool: "generic_v1", temperature: "self"},
 		"anthropic/claude-fable-5.2":  {betweenTools: "self", forcedTool: "self", temperature: "self"},
 		"anthropic/claude-opus-5.5":   {betweenTools: "self", forcedTool: "self", temperature: "self"},
 		"anthropic/claude-sonnet-5.5": {betweenTools: "accepted", forcedTool: "self", temperature: "self"},
 		"anthropic/claude-haiku-5.5":  {betweenTools: "self", forcedTool: "accepted", temperature: "self"},
-		"anthropic/claude-fable-5":    olderClaudeBehavior,
-		"anthropic/claude-opus-5":     olderClaudeBehavior,
-		"anthropic/claude-sonnet-5":   olderClaudeBehavior,
-		"anthropic/claude-opus-4.8":   olderClaudeBehavior,
-		"anthropic/claude-opus-4.7":   olderClaudeBehavior,
+		"anthropic/claude-fable-5":    deprecatedTempClaudeBehavior,
+		"anthropic/claude-opus-5":     deprecatedTempClaudeBehavior,
+		"anthropic/claude-sonnet-5":   deprecatedTempClaudeBehavior,
+		"anthropic/claude-opus-4.8":   deprecatedTempClaudeBehavior,
+		"anthropic/claude-opus-4.7":   deprecatedTempClaudeBehavior,
 		"anthropic/claude-opus-4.6":   olderClaudeBehavior,
 		"anthropic/claude-sonnet-4.6": olderClaudeBehavior,
 		"anthropic/claude-opus-4.5":   olderClaudeBehavior,

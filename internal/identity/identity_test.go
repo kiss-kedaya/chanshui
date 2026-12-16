@@ -216,17 +216,61 @@ func TestClaudeIdentityCatchesNamedSwapAndRespectsSanitizedRelay(t *testing.T) {
 		}
 	}
 
-	// 8. Older model claiming fable-5.1 must still fail api_behavior when upstream rejects temperature
-	// (older models accept temperature=0.5, so rejecting it excludes fable-5.1 from candidates).
-	v8 := Run(context.Background(), scrubbedOpus55TempRej, "claude-fable-5-1", Options{Protocol: "messages"})
-	var beh8 *Check
-	for i := range v8.Checks {
-		if v8.Checks[i].Name == "api_behavior" {
-			beh8 = &v8.Checks[i]
+	// 8. Claude 4.7..5.1 officially deprecate temperature=0.5 (HTTP 400) on 1P:
+	// - opus-4-7, opus-4-8, opus-5, sonnet-5, fable-5 (generic between_tools + accepted forced_tool + 400 temperature)
+	//   must pass api_behavior and stay consistent (never misclassified as uniquely claude-haiku-5.5).
+	// - fable-5-1 (generic between_tools + generic_v1 forced_tool + 400 temperature) must pass api_behavior
+	//   and include fable-5.1 in candidates (never excluded as fable-5.2/opus-5.5 only).
+	// - Older 4.5 / 4.6 models still accept temperature=0.5, so rejecting temperature must fail api_behavior.
+	depTemp1P := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if mt, _ := body["max_tokens"].(int); mt >= 2000000 {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": fmt.Sprintf("max_tokens: %d > 128000, which is the maximum allowed number of output tokens", mt)},
+			})}, nil
+		}
+		if _, ok := body["thinking"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "thinking.type: Input does not match any of the expected tags"},
+			})}, nil
+		}
+		if _, ok := body["temperature"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "`temperature` is deprecated for this model."},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m8"}`)}, nil
+	}}
+	for _, mdl := range []string{"claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "claude-fable-5"} {
+		vm := Run(context.Background(), depTemp1P, mdl, Options{Protocol: "messages"})
+		if vm.Status != "consistent" {
+			t.Fatalf("expected consistent for 1P deprecated-temp %s, got %+v", mdl, vm)
+		}
+		for _, ch := range vm.Checks {
+			if ch.Name == "api_behavior" && (!ch.Pass || ch.Skipped) {
+				t.Fatalf("expected api_behavior pass for 1P %s, got %+v", mdl, ch)
+			}
 		}
 	}
-	if beh8 == nil || beh8.Pass || beh8.Skipped {
-		t.Fatalf("expected api_behavior failure when claimed fable-5.1 rejects temperature, got %+v (verdict=%+v)", beh8, v8)
+	vFable51 := Run(context.Background(), scrubbedOpus55TempRej, "claude-fable-5-1", Options{Protocol: "messages"})
+	if vFable51.Status != "consistent" {
+		t.Fatalf("expected consistent for 1P deprecated-temp claude-fable-5-1, got %+v", vFable51)
+	}
+	for _, ch := range vFable51.Checks {
+		if ch.Name == "api_behavior" && (!ch.Pass || ch.Skipped) {
+			t.Fatalf("expected api_behavior pass for 1P claude-fable-5-1, got %+v", ch)
+		}
+	}
+	for _, oldMdl := range []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"} {
+		vo := Run(context.Background(), depTemp1P, oldMdl, Options{Protocol: "messages"})
+		var beh *Check
+		for i := range vo.Checks {
+			if vo.Checks[i].Name == "api_behavior" {
+				beh = &vo.Checks[i]
+			}
+		}
+		if beh == nil || beh.Pass || beh.Skipped {
+			t.Fatalf("expected api_behavior failure when older %s rejects temperature, got %+v (verdict=%+v)", oldMdl, beh, vo)
+		}
 	}
 
 	// 9. Bedrock/compat fable-5.2 scrubbing 400s and stripping temperature (HTTP 200) + 128000 cap
