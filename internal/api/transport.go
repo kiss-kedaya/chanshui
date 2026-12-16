@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"os"
 
 	"sort"
 	"strings"
@@ -80,6 +82,63 @@ func publicIP(ip netip.Addr) bool {
 	}
 	return true
 }
+
+type targetSSRFGuardTransport struct {
+	base http.RoundTripper
+}
+
+func (t targetSSRFGuardTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	host := r.URL.Hostname()
+	if host == "" {
+		return nil, fmt.Errorf("不允许访问本地、内网或保留地址")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !publicIP(ip) {
+			return nil, fmt.Errorf("不允许访问本地、内网或保留地址")
+		}
+	} else {
+		ips, err := net.DefaultResolver.LookupNetIP(r.Context(), "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ip := range ips {
+			if !publicIP(ip) {
+				return nil, fmt.Errorf("不允许访问本地、内网或保留地址")
+			}
+		}
+	}
+	return t.base.RoundTrip(r)
+}
+
+func parseProxyPool(raw string) []*url.URL {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';'
+	})
+	out := make([]*url.URL, 0, len(parts))
+	for _, p := range parts {
+		entry := strings.TrimSpace(p)
+		if entry == "" {
+			continue
+		}
+		u, err := url.Parse(entry)
+		if err != nil || u == nil || u.Host == "" {
+			continue
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https", "socks5", "socks5h":
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func blockRedirect(*http.Request, []*http.Request) error {
+	return fmt.Errorf("redirect blocked")
+}
+
 func (s *Server) initTransport() {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
@@ -114,13 +173,50 @@ func (s *Server) initTransport() {
 	}
 	s.transport = tr
 	base := http.RoundTripper(tr)
-	if s.opts.HTTP != nil && s.opts.HTTP.Transport != nil {
+	customHTTP := s.opts.HTTP != nil && s.opts.HTTP.Transport != nil
+	if customHTTP {
 		base = s.opts.HTTP.Transport
 	}
-	s.httpClient = &http.Client{Transport: boundedTransport{base: base, sem: s.globalSem}, CheckRedirect: func(*http.Request, []*http.Request) error { return fmt.Errorf("redirect blocked") }}
+	s.httpClient = &http.Client{Transport: boundedTransport{base: base, sem: s.globalSem}, CheckRedirect: blockRedirect}
+
+	s.proxyTransports = nil
+	s.proxyClients = nil
+	if customHTTP {
+		return
+	}
+	proxyURLs := parseProxyPool(os.Getenv("CHANSHUI_PROXY_POOL"))
+	if len(proxyURLs) == 0 {
+		return
+	}
+	s.proxyTransports = make([]*http.Transport, 0, len(proxyURLs))
+	s.proxyClients = make([]*http.Client, 0, len(proxyURLs))
+	for _, u := range proxyURLs {
+		ptr := http.DefaultTransport.(*http.Transport).Clone()
+		ptr.Proxy = http.ProxyURL(u)
+		ptr.MaxIdleConns = 256
+		ptr.MaxIdleConnsPerHost = 64
+		ptr.MaxConnsPerHost = 64
+		ptr.ResponseHeaderTimeout = 120 * time.Second
+		ptr.TLSHandshakeTimeout = 15 * time.Second
+		ptr.DialContext = (&net.Dialer{Timeout: 12 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		var proxyBase http.RoundTripper = ptr
+		if !s.opts.AllowPrivate {
+			proxyBase = targetSSRFGuardTransport{base: ptr}
+		}
+		s.proxyTransports = append(s.proxyTransports, ptr)
+		s.proxyClients = append(s.proxyClients, &http.Client{
+			Transport:     boundedTransport{base: proxyBase, sem: s.globalSem},
+			CheckRedirect: blockRedirect,
+		})
+	}
 }
 func (s *Server) client(q Request) (gateway.Client, error) {
-	copy := *s.httpClient
+	baseClient := s.httpClient
+	if n := len(s.proxyClients); n > 0 {
+		idx := (s.proxyCursor.Add(1) - 1) % uint64(n)
+		baseClient = s.proxyClients[idx]
+	}
+	copy := *baseClient
 	copy.Timeout = time.Duration(q.Timeout) * time.Second
 	if q.Concurrency > 0 {
 		copy.Transport = boundedTransport{base: copy.Transport, sem: make(chan struct{}, q.Concurrency)}

@@ -832,3 +832,158 @@ test("preflight-aborted report renders clear failure hero instead of stuck skele
   assert.equal(SidebarMod.isLiveHistoryStatus("running"), true);
   assert.equal(SidebarMod.isLiveHistoryStatus("partial"), false);
 });
+
+test("anti-cheat soft warnings stay amber/non-punitive when detected=false; identity split and stealth_session render cleanly", () => {
+  // 1) Warnings-only report: MUST NOT show red fake seal, red score tone, or #card-anticheat
+  const warnOnlyVerdict = verdict({
+    anticheat: {
+      detected: false,
+      confirmed_count: 0,
+      signals: [],
+      warnings: [
+        {
+          code: "obs_selective_injection",
+          section: "cross_probe",
+          severity: "warning",
+          title: "疑似选择性注入分流（单点观察）",
+          detail: "single-point injection delta observed",
+        },
+        {
+          code: "obs_mixed_envelope",
+          section: "upstream",
+          severity: "warning",
+          title: "同单多上游错误信封混用",
+          detail: "two distinct upstream error envelopes observed",
+        },
+      ],
+    },
+  });
+  const warnHtml = render(warnOnlyVerdict, "claude-opus-5-5");
+  assert.match(warnHtml, /data-level="ok"/);
+  assert.match(warnHtml, /tone-ok/);
+  assert.doesNotMatch(warnHtml, /data-level="fake"/);
+  assert.doesNotMatch(warnHtml, /tone-bad/);
+  assert.doesNotMatch(warnHtml, /检测到针对性作假/);
+  assert.doesNotMatch(warnHtml, /id="card-anticheat"/);
+  assert.doesNotMatch(warnHtml, /class="result-card anticheat-card"/);
+  assert.match(warnHtml, /id="card-anticheat-warnings"/);
+  assert.match(warnHtml, /data-warning-only="1"/);
+  assert.match(warnHtml, /待观察 · 软警示/);
+  assert.match(warnHtml, /2 项观察/);
+  assert.match(warnHtml, /疑似选择性注入分流（单点观察）/);
+  assert.match(warnHtml, /同单多上游错误信封混用/);
+  // Historical reports without stealth_session never render an empty stealth card
+  assert.doesNotMatch(warnHtml, /id="card-stealth_session"/);
+
+  // Certificate export also keeps warnings-only report as pass (never fail)
+  const { extractCertificateSections } = require("./app-require.cjs")("@/lib/certificate-export");
+  const certSections = extractCertificateSections({
+    reportId: "b2".repeat(16),
+    model: "claude-opus-5-5",
+    verdict: warnOnlyVerdict,
+    fp: "match",
+  });
+  const acCert = certSections.find((s) => s.key === "anticheat");
+  assert.ok(acCert);
+  assert.equal(acCert.status, "pass");
+  assert.match(acCert.headline, /0 实锤 · 2 项待观察/);
+
+  // 2) Identity split + Stealth session split_confirmed + all 5 new confirmed signals
+  const splitVerdict = verdict({
+    anticheat: {
+      detected: true,
+      confirmed_count: 5,
+      penalized_parts: ["thinking", "fingerprint"],
+      summary:
+        "检测到 5 项针对性作假证据（伪造篡改拒签垫片、同单物理身份模型分裂、同会话输入 Token 异常负增长、粘性会话中途切池断签、跨探针选择性注入分流），对应板块已按 0 分计入。",
+      signals: [
+        { code: "thinking_shim_forged_400", section: "thinking", severity: "confirmed", title: "伪造篡改拒签垫片", detail: "shim 400" },
+        { code: "jev_identity_model_split", section: "identity_signals", severity: "confirmed", title: "同单物理身份模型分裂", detail: "split" },
+        { code: "jev_sticky_token_drop", section: "stealth_session", severity: "confirmed", title: "同会话输入 Token 异常负增长", detail: "drop" },
+        { code: "jev_sticky_sig_switch", section: "stealth_session", severity: "confirmed", title: "粘性会话中途切池断签", detail: "sig switch" },
+        { code: "jev_selective_injection_split", section: "cross_probe", severity: "confirmed", title: "跨探针选择性注入分流", detail: "inj split" },
+      ],
+    },
+    identity_signals: {
+      family: "claude",
+      status: "split",
+      split_models: ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-4.6"],
+      reason:
+        "同次检测不同物理信号暴露多个冲突型号（anthropic/claude-opus-5.5 / anthropic/claude-sonnet-4.6），与单一声称型号 claude-opus-5-5 矛盾，疑似后端双模混路由或分流。",
+      checks: [
+        { name: "api_behavior", title: "参数校验行为指纹", pass: false, detail: "named opus-5.5" },
+        { name: "output_cap", title: "输出上限探针", pass: false, detail: "named sonnet-4.6" },
+      ],
+    },
+    stealth_session: {
+      status: "split_confirmed",
+      protocol: "messages",
+      sticky_established: true,
+      negative_token_jump: true,
+      sticky_sig_flip: true,
+      pool_named_model: "anthropic/claude-sonnet-4.6",
+      reason: "同粘性会话同时触发输入 Token 负增长（T2=1620 → T3A=980）与中途切池断签，确认为同会话跨池分流。",
+      turns: [
+        { turn: 1, role: "t1_review", status: 200, ms: 840, est_in: 1200, billed_in: 1260, input_tokens: 40, cache_read: 0, cache_write: 1220, output_tokens: 180, has_sig: true, sig_len: 512, resp_model: "claude-opus-5-5" },
+        { turn: 2, role: "t2_followup", status: 200, ms: 620, est_in: 1580, billed_in: 1620, input_tokens: 380, cache_read: 1220, cache_write: 20, output_tokens: 110, has_sig: true, sig_len: 520 },
+        { turn: 3, role: "t3a_checkmate", status: 200, ms: 710, est_in: 1920, billed_in: 980, input_tokens: 980, cache_read: 0, cache_write: 0, output_tokens: 90, has_sig: false },
+        { turn: 4, role: "t3b_cap_probe", status: 400, ms: 310, est_in: 2050, billed_in: 0, input_tokens: 0, cache_read: 0, cache_write: 0, output_tokens: 0, err: "max_tokens: 3000000 > 64000 for claude-sonnet-4.6" },
+      ],
+    },
+  });
+  const splitHtml = render(splitVerdict, "claude-opus-5-5");
+  assert.match(splitHtml, /id="card-anticheat"/);
+  assert.match(splitHtml, /data-ac-code="thinking_shim_forged_400"/);
+  assert.match(splitHtml, /data-ac-code="jev_identity_model_split"/);
+  assert.match(splitHtml, /data-ac-code="jev_sticky_token_drop"/);
+  assert.match(splitHtml, /data-ac-code="jev_sticky_sig_switch"/);
+  assert.match(splitHtml, /data-ac-code="jev_selective_injection_split"/);
+  assert.match(splitHtml, /identity-split-card/);
+  assert.match(splitHtml, /同单模型分裂/);
+  assert.match(splitHtml, /anthropic\/claude-opus-5\.5 \/ anthropic\/claude-sonnet-4\.6/);
+  assert.match(splitHtml, /id="card-stealth_session"/);
+  assert.match(splitHtml, /data-stealth-status="split_confirmed"/);
+  assert.match(splitHtml, /检出分流/);
+  assert.match(splitHtml, /已建立/);
+  assert.match(splitHtml, /检出负增长/);
+  assert.match(splitHtml, /检出断签/);
+  assert.match(splitHtml, /底层池暴露型号/);
+  assert.match(splitHtml, /查看各轮会话明细（4 轮）/);
+  assert.match(splitHtml, /首轮审查/);
+  assert.match(splitHtml, /将杀探针/);
+  assert.match(splitHtml, /上限探针/);
+  assert.match(splitHtml, /1,260/);
+  assert.match(splitHtml, /512 B/);
+  assert.match(splitHtml, /HTTP 400/);
+
+  // 3) Stealth session normal and skipped compact variants
+  const normalStealthHtml = render(
+    verdict({
+      stealth_session: {
+        status: "normal",
+        protocol: "messages",
+        sticky_established: true,
+        negative_token_jump: false,
+        sticky_sig_flip: false,
+        reason: "三轮粘性代码审阅会话正常（T2 缓存命中 1200 tok，T2→T3A 计费 1500→1950），未发现切池或负增长。",
+        turns: [],
+      },
+    }),
+    "claude-opus-5-5",
+  );
+  assert.match(normalStealthHtml, /data-stealth-status="normal"/);
+  assert.match(normalStealthHtml, /会话粘性正常/);
+  assert.doesNotMatch(normalStealthHtml, /stealth-turns-fold/);
+
+  const skippedStealthHtml = render(
+    verdict({
+      stealth_session: {
+        status: "skipped",
+        reason: "Stage 0 T1 遇到上游限流或临时错误（HTTP 429），跳过粘性判定（0 误杀）。",
+      },
+    }),
+    "claude-opus-5-5",
+  );
+  assert.match(skippedStealthHtml, /data-stealth-status="skipped"/);
+  assert.match(skippedStealthHtml, /已跳过/);
+});

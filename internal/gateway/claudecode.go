@@ -39,6 +39,28 @@ const (
 	claudeTokenCountingBeta    = "token-counting-2024-11-01"
 )
 
+var defaultSDKUAs = []string{
+	"anthropic-sdk-typescript/0.39.0",
+	"anthropic-sdk-python/0.49.0",
+	"anthropic-sdk-go/1.4.0",
+	"anthropic-sdk-typescript/0.38.0",
+	"anthropic-sdk-python/0.48.0",
+}
+
+type stainlessPlatform struct {
+	os             string
+	arch           string
+	runtimeVersion string
+}
+
+var stainlessPlatforms = []stainlessPlatform{
+	{os: "Linux", arch: "arm64", runtimeVersion: "v24.3.0"},
+	{os: "Linux", arch: "x64", runtimeVersion: "v22.14.0"},
+	{os: "MacOS", arch: "arm64", runtimeVersion: "v22.15.0"},
+	{os: "MacOS", arch: "arm64", runtimeVersion: "v24.1.0"},
+	{os: "Windows", arch: "x64", runtimeVersion: "v22.14.0"},
+}
+
 // ClientGateKind classifies an upstream official-client restriction gate.
 type ClientGateKind string
 
@@ -148,6 +170,21 @@ func (c *Client) sessionUUID() string {
 	return sessionID
 }
 
+func (c *Client) defaultSDKUA() string {
+	if c.sdkUA != "" {
+		return c.sdkUA
+	}
+	deviceID, _ := c.clientDeviceAndSession()
+	sum := sha256.Sum256([]byte("sdk-ua:" + deviceID))
+	return defaultSDKUAs[int(sum[0])%len(defaultSDKUAs)]
+}
+
+func (c *Client) stainlessPlatform() stainlessPlatform {
+	deviceID, _ := c.clientDeviceAndSession()
+	sum := sha256.Sum256([]byte("stainless-plat:" + deviceID))
+	return stainlessPlatforms[int(sum[0])%len(stainlessPlatforms)]
+}
+
 // metadataUserID builds the broadly compatible Claude Code metadata.user_id
 // string: user_<64hex>_account__session_<uuid> (123 chars, <=256 Anthropic cap).
 func (c *Client) metadataUserID() string {
@@ -227,8 +264,8 @@ func mergeBetaTokens(lists ...string) string {
 	return strings.Join(flags, ",")
 }
 
-// applyClaudeHeaders writes safe baseline headers on every Anthropic call and
-// adds full Claude Code CLI headers when c.ClaudeCodeMimic is enabled.
+// applyClaudeHeaders writes standard SDK headers by default and switches to
+// paired Claude Code CLI headers when c.ClaudeCodeMimic is enabled.
 func (c *Client) applyClaudeHeaders(req *http.Request, beta, path string) {
 	if c.Key != "" {
 		req.Header.Set("x-api-key", c.Key)
@@ -236,7 +273,6 @@ func (c *Client) applyClaudeHeaders(req *http.Request, beta, path string) {
 	req.Header.Set("anthropic-version", "2023-06-01")
 	req.Header.Set("content-type", "application/json")
 	req.Header.Set("user-agent", c.ua())
-	req.Header.Set("x-app", "cli")
 
 	if !c.ClaudeCodeMimic {
 		if trimmed := strings.TrimSpace(beta); trimmed != "" {
@@ -245,15 +281,17 @@ func (c *Client) applyClaudeHeaders(req *http.Request, beta, path string) {
 		return
 	}
 
+	plat := c.stainlessPlatform()
+	req.Header.Set("x-app", "cli")
 	req.Header.Set("accept", "application/json")
 	req.Header.Set("anthropic-dangerous-direct-browser-access", "true")
 	req.Header.Set("x-claude-code-session-id", c.sessionUUID())
 	req.Header.Set("x-stainless-lang", "js")
 	req.Header.Set("x-stainless-package-version", "0.94.0")
-	req.Header.Set("x-stainless-os", "Linux")
-	req.Header.Set("x-stainless-arch", "arm64")
+	req.Header.Set("x-stainless-os", plat.os)
+	req.Header.Set("x-stainless-arch", plat.arch)
 	req.Header.Set("x-stainless-runtime", "node")
-	req.Header.Set("x-stainless-runtime-version", "v24.3.0")
+	req.Header.Set("x-stainless-runtime-version", plat.runtimeVersion)
 	req.Header.Set("x-stainless-retry-count", "0")
 
 	if isCountTokensPath(path) {
@@ -377,23 +415,20 @@ func (c *Client) prependMimicWireSystem(existing []wireSystemBlock, firstUserTex
 	return prefix
 }
 
-// applyClaudeRawBody returns a shallow copy of body with safe baseline
-// metadata.user_id and (when ClaudeCodeMimic is enabled) minimal Claude Code
-// system blocks prepended. Never mutates the caller's map, and never injects
-// metadata or system into /messages/count_tokens.
+// applyClaudeRawBody returns a shallow copy of body. When ClaudeCodeMimic is
+// enabled on non-count_tokens paths, it attaches CLI metadata.user_id and
+// prepends the minimal two-block Claude Code system prefix. Never mutates the
+// caller's map, and never injects metadata or system when ClaudeCodeMimic is off.
 func (c *Client) applyClaudeRawBody(body map[string]any, path string) map[string]any {
 	out := make(map[string]any, len(body)+2)
 	for k, v := range body {
 		out[k] = v
 	}
-	if isCountTokensPath(path) {
+	if isCountTokensPath(path) || !c.ClaudeCodeMimic {
 		return out
 	}
 	if _, exists := out["metadata"]; !exists || out["metadata"] == nil {
 		out["metadata"] = map[string]any{"user_id": c.metadataUserID()}
-	}
-	if !c.ClaudeCodeMimic {
-		return out
 	}
 
 	existing := normalizeRawSystemBlocks(out["system"])

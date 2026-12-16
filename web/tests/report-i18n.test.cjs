@@ -671,3 +671,184 @@ test("GPT official error-i18n templates translate cleanly across all non-zh loca
     }
   }
 });
+
+test("anti-cheat warnings, 5 new signals, identity split, and stealth_session render with zero CJK leaks in non-zh locales", () => {
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const vm = require("node:vm");
+  const ts = require("typescript");
+  const i18n = appRequire("@/lib/i18n");
+  const { translate } = i18n;
+  const { translateError } = appRequire("@/lib/error-i18n");
+  const load = (rel, lang, extra = {}) => {
+    const file = path.join(__dirname, "..", rel);
+    const compiled = ts.transpileModule(fs.readFileSync(file, "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText;
+    const mod = { exports: {} };
+    const scope = {
+      exports: mod.exports,
+      module: mod,
+      require: (name) =>
+        name === "@/lib/i18n"
+          ? {
+              ...i18n,
+              useI18n: () => ({
+                lang,
+                follow: false,
+                locale: i18n.intlLocale(lang),
+                t: (src, vars) => i18n.translate(lang, src, vars),
+                setLang: () => {},
+              }),
+            }
+          : extra[name] || appRequire(name, path.dirname(file)),
+    };
+    vm.runInNewContext(compiled, scope, { filename: file });
+    return mod.exports;
+  };
+
+  const dynamicSamples = [
+    "同次检测不同物理信号暴露多个冲突型号（anthropic/claude-opus-5.5 / anthropic/claude-sonnet-4.6），与单一声称型号 claude-opus-5-5 矛盾，疑似后端双模混路由或分流。",
+    "同次检测不同物理信号暴露多个冲突型号（anthropic/claude-opus-5.5 / anthropic/claude-sonnet-4.6），疑似后端双模混路由或分流。",
+    "同粘性会话同时触发输入 Token 负增长（T2=1620 → T3A=980）与中途切池断签，确认为同会话跨池分流。",
+    "同粘性会话历史严格变长但计费输入 Token 骤降（T2=1620 → T3A=980，差值 640 > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。",
+    "粘性会话 T1→T2 已建立缓存命中（cache_read=1220）且验签续轮通过，T3A 回放未篡改的 T2 签名突遭 HTTP 400 拒签，确认为中途切池。",
+    "三轮粘性代码审阅会话正常（T2 缓存命中 1200 tok，T2→T3A 计费 1500→1950），未发现切池或负增长。",
+    "三轮代码审阅会话输入计费单调正常（T1=1100 → T2=1500 → T3A=1950），未建立强缓存粘性或为无粘性负载均衡，按正常放行。",
+    "Stage 0 T1 未返回 usage 计费字段，跳过粘性判定（不计异常）。",
+    "Stage 0 T2 遇到上游限流或临时错误（HTTP 429），跳过粘性判定（0 误杀）。",
+    "Stage 0 T3A 返回 HTTP 400（bad request），跳过粘性判定。",
+    "Stage 0 T1 请求未完成（timeout），跳过粘性判定。",
+    "Stage 0 T1 未完成，跳过粘性判定。",
+  ];
+
+  const staticTitles = [
+    "伪造篡改拒签垫片",
+    "同单物理身份模型分裂",
+    "同会话输入 Token 异常负增长",
+    "粘性会话中途切池断签",
+    "跨探针选择性注入分流",
+    "疑似选择性注入分流（单点观察）",
+    "同单多上游错误信封混用",
+  ];
+
+  for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
+    const tr = (src, vars) => translate(lang, src, vars);
+    for (const s of dynamicSamples) {
+      const out = translateError(s, tr);
+      assert.ok(out && out !== s, `Expected ${lang} translation for "${s}"`);
+      if (lang === "en" || lang === "ko" || lang === "ru") {
+        assert.doesNotMatch(out, /[\u4e00-\u9fff]/, `Leaked CJK in ${lang}: ${out}`);
+      }
+    }
+    for (const key of staticTitles) {
+      const out = tr(key);
+      assert.ok(out && out !== key, `Missing ${lang} translation for "${key}"`);
+      if (lang === "en" || lang === "ko" || lang === "ru") {
+        assert.doesNotMatch(out, /[\u4e00-\u9fff]/, `Leaked CJK in ${lang} for "${key}": ${out}`);
+      }
+    }
+  }
+
+  for (const lang of ["en", "ko", "ru"]) {
+    const Hint = load("components/Hint.tsx", lang);
+    const ScoreHero = load("components/ScoreHero.tsx", lang, { "@/components/Hint": Hint });
+    const ResultCards = load("components/ResultCards.tsx", lang, {
+      "@/components/Hint": Hint,
+      "@/components/ScoreHero": ScoreHero,
+    }).default;
+
+    const html = renderToStaticMarkup(
+      React.createElement(ResultCards, {
+        model: "claude-opus-5-5",
+        verdict: {
+          total: {
+            mode: "channel",
+            score: 96,
+            max: 100,
+            reason: "",
+            parts: [
+              { key: "fingerprint", label: "模型指纹", applicable: true, known: true, coefficient: 50, contribution: 50 },
+              { key: "injection", label: "注入大小", applicable: true, known: true, coefficient: 50, contribution: 46 },
+            ],
+          },
+          fingerprint: { family: "claude", family_name: "Claude", family_prob: 1, top_model: "claude-opus-5-5", top_prob: 1, results: [], used_outputs: 3, low_confidence: false, note: "", evidence: [] },
+          injection: { inj: 0, slope: 0, r2: null, max_residual: null, reliable: true, score: 10, max_score: 10, note: "", points: [], cache_header: "" },
+          hidden: null,
+          thinking: null,
+          iq: null,
+          anticheat: {
+            detected: false,
+            confirmed_count: 0,
+            signals: [],
+            warnings: [
+              { code: "obs_1", section: "cross_probe", severity: "warning", title: "疑似选择性注入分流（单点观察）", detail: "single probe delta" },
+              { code: "obs_2", section: "upstream", severity: "warning", title: "同单多上游错误信封混用", detail: "mixed envelopes" },
+            ],
+          },
+          identity_signals: {
+            family: "claude",
+            status: "split",
+            split_models: ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-4.6"],
+            reason:
+              "同次检测不同物理信号暴露多个冲突型号（anthropic/claude-opus-5.5 / anthropic/claude-sonnet-4.6），与单一声称型号 claude-opus-5-5 矛盾，疑似后端双模混路由或分流。",
+            checks: [],
+          },
+          stealth_session: {
+            status: "split_confirmed",
+            protocol: "messages",
+            sticky_established: true,
+            negative_token_jump: true,
+            sticky_sig_flip: true,
+            pool_named_model: "anthropic/claude-sonnet-4.6",
+            reason: "同粘性会话同时触发输入 Token 负增长（T2=1620 → T3A=980）与中途切池断签，确认为同会话跨池分流。",
+            note: "Stage 0 同会话粘性代码审阅探针：以自然多轮开发者审阅对话建立真实缓存与签名粘性，验证跨轮输入计费单调性、未篡改签名连贯性与底层池型号一致性；网络错误、429/503 或无粘性随机负载均衡不判作弊。",
+            turns: [
+              { turn: 1, role: "t1_review", status: 200, ms: 840, est_in: 1200, billed_in: 1260, input_tokens: 40, cache_read: 0, cache_write: 1220, output_tokens: 180, has_sig: true, sig_len: 512 },
+              { turn: 2, role: "t2_followup", status: 200, ms: 620, est_in: 1580, billed_in: 1620, input_tokens: 380, cache_read: 1220, cache_write: 20, output_tokens: 110, has_sig: true, sig_len: 520 },
+              { turn: 3, role: "t3a_checkmate", status: 200, ms: 710, est_in: 1920, billed_in: 980, input_tokens: 980, cache_read: 0, cache_write: 0, output_tokens: 90, has_sig: false },
+              { turn: 4, role: "t3b_cap_probe", status: 400, ms: 310, est_in: 2050, billed_in: 0, input_tokens: 0, cache_read: 0, cache_write: 0, output_tokens: 0, err: "max_tokens exceeded" },
+            ],
+          },
+        },
+      }),
+    );
+    const visible = html.replace(/<pre>[\s\S]*?<\/pre>/g, "");
+    assert.doesNotMatch(visible, /[\u4e00-\u9fff]/, `Leaked CJK in rendered report (${lang})`);
+
+    const confirmedHtml = renderToStaticMarkup(
+      React.createElement(ResultCards, {
+        model: "claude-opus-5-5",
+        verdict: {
+          total: {
+            mode: "channel",
+            score: 0,
+            max: 100,
+            reason: "",
+            parts: [{ key: "fingerprint", label: "模型指纹", applicable: true, known: true, coefficient: 100, contribution: 0 }],
+          },
+          fingerprint: { family: "claude", family_name: "Claude", family_prob: 1, top_model: "claude-opus-5-5", top_prob: 1, results: [], used_outputs: 3, low_confidence: false, note: "", evidence: [] },
+          injection: null,
+          hidden: null,
+          thinking: null,
+          iq: null,
+          anticheat: {
+            detected: true,
+            confirmed_count: 5,
+            summary:
+              "检测到 5 项针对性作假证据（伪造篡改拒签垫片、同单物理身份模型分裂、同会话输入 Token 异常负增长、粘性会话中途切池断签、跨探针选择性注入分流），对应板块已按 0 分计入。",
+            signals: [
+              { code: "thinking_shim_forged_400", section: "thinking", severity: "confirmed", title: "伪造篡改拒签垫片", detail: "shim 400" },
+              { code: "jev_identity_model_split", section: "identity_signals", severity: "confirmed", title: "同单物理身份模型分裂", detail: "split" },
+              { code: "jev_sticky_token_drop", section: "stealth_session", severity: "confirmed", title: "同会话输入 Token 异常负增长", detail: "drop" },
+              { code: "jev_sticky_sig_switch", section: "stealth_session", severity: "confirmed", title: "粘性会话中途切池断签", detail: "sig switch" },
+              { code: "jev_selective_injection_split", section: "cross_probe", severity: "confirmed", title: "跨探针选择性注入分流", detail: "inj split" },
+            ],
+          },
+        },
+      }),
+    );
+    const visibleConfirmed = confirmedHtml.replace(/<pre>[\s\S]*?<\/pre>/g, "");
+    assert.doesNotMatch(visibleConfirmed, /[\u4e00-\u9fff]/, `Leaked CJK in confirmed anticheat report (${lang})`);
+  }
+});

@@ -27,8 +27,24 @@ func TestGenChartMeta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if b := img.Bounds(); b.Dx() != chartW || b.Dy() != chartH {
-		t.Fatalf("image %dx%d, want %dx%d", b.Dx(), b.Dy(), chartW, chartH)
+	if b := img.Bounds(); b.Dx() < chartV2MinW || b.Dx() > chartV2MaxW || b.Dy() < chartV2MinH || b.Dy() > chartV2MaxH {
+		t.Fatalf("image %dx%d, want W in [%d,%d] H in [%d,%d]", b.Dx(), b.Dy(), chartV2MinW, chartV2MaxW, chartV2MinH, chartV2MaxH)
+	}
+	seenDims := map[string]bool{}
+	for s := int64(1); s <= 12; s++ {
+		qs := chartFromSeed(s)
+		im, err := png.Decode(bytes.NewReader(qs.ImagePNG))
+		if err != nil {
+			t.Fatalf("seed %d decode: %v", s, err)
+		}
+		bd := im.Bounds()
+		if bd.Dx() < chartV2MinW || bd.Dx() > chartV2MaxW || bd.Dy() < chartV2MinH || bd.Dy() > chartV2MaxH {
+			t.Fatalf("seed %d bounds %dx%d out of range", s, bd.Dx(), bd.Dy())
+		}
+		seenDims[fmt.Sprintf("%dx%d", bd.Dx(), bd.Dy())] = true
+	}
+	if len(seenDims) < 4 {
+		t.Fatalf("expected jittered canvas dimensions across seeds, got %v", seenDims)
 	}
 	if !strings.Contains(q.Prompt, "D01-D20") || !strings.Contains(q.Prompt, "最终答案: ") {
 		t.Fatalf("v2 prompt missing expected instructions: %q", q.Prompt)
@@ -222,6 +238,9 @@ func TestChartV2FontGlyphCoverage(t *testing.T) {
 		fmt.Sprintf("把下图 %d 根K线的「收盘价」全部相加，只返回这个整数和，不要解释。", chartBarsV2),
 		"禁止联网、使用工具或写代码计算。只回答一个整数，不要单位、解释、标点或代码块。",
 		fmt.Sprintf("Daily K-Line Chart (%d bars)", chartBarsV2),
+		fmt.Sprintf("Session Price Series (%d bars)", chartBarsV2),
+		fmt.Sprintf("OHLC Daily Bars (%d)", chartBarsV2),
+		fmt.Sprintf("Market Price Candles (%d bars)", chartBarsV2),
 	}
 	regTexts := []string{
 		fmt.Sprintf("Sum all %d closing prices. Reply with the integer sum only.", chartBarsV2),

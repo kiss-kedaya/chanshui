@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
 )
 
 const (
@@ -34,7 +36,10 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 			"additionalProperties": false,
 		},
 	}
-	msgs := []any{map[string]any{"role": "user", "content": "Compute 17 + 25 and respond strictly matching the JSON schema."}}
+	a := polygen.RandomCapMaxTokens(13, 67)
+	b := polygen.RandomCapMaxTokens(14, 73)
+	expectedSum := a + b
+	msgs := []any{map[string]any{"role": "user", "content": fmt.Sprintf("Compute %d + %d and respond strictly matching the JSON schema.", a, b)}}
 	res, err := c.PostMessagesRaw(ctx, map[string]any{
 		"model": model, "max_tokens": 1024,
 		"output_config": map[string]any{"format": schema, "effort": "low"},
@@ -101,7 +106,7 @@ func structuredOutput(ctx context.Context, c Caller, model string, timeoutSecond
 		check.Detail = "返回非严格 JSON：" + clip(raw, 100)
 		return check
 	}
-	if !strings.EqualFold(out.Status, "ok") || out.Sum != 42 {
+	if !strings.EqualFold(out.Status, "ok") || out.Sum != expectedSum {
 		check.Detail = "JSON 内容不符合 schema：" + clip(raw, 100)
 		return check
 	}
@@ -294,6 +299,8 @@ func effortUnsupported(status int, errText string) bool {
 // instead of silently returning 200 with empty applied_edits.
 func contextManagement(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "context_management", Title: "上下文清理"}
+	toolID := polygen.RandomToolID()
+	segID := "seg-" + polygen.RandomHex(2)
 	body := map[string]any{
 		"model":      model,
 		"max_tokens": 32,
@@ -307,14 +314,14 @@ func contextManagement(ctx context.Context, c Caller, model string, timeoutSecon
 			},
 		}},
 		"messages": []any{
-			map[string]any{"role": "user", "content": "Fetch log segment seg-1."},
+			map[string]any{"role": "user", "content": "Fetch log segment " + segID + "."},
 			map[string]any{"role": "assistant", "content": []any{
-				map[string]any{"type": "tool_use", "id": "toolu_01Km4P8qR2sT6vW9xY1zA", "name": "fetch_log", "input": map[string]string{"id": "seg-1"}},
+				map[string]any{"type": "tool_use", "id": toolID, "name": "fetch_log", "input": map[string]string{"id": segID}},
 			}},
 			map[string]any{"role": "user", "content": []any{
-				map[string]any{"type": "tool_result", "tool_use_id": "toolu_01Km4P8qR2sT6vW9xY1zA", "content": compactCorpus(3600)},
+				map[string]any{"type": "tool_result", "tool_use_id": toolID, "content": polygen.TechDoc(5400)},
 			}},
-			map[string]any{"role": "assistant", "content": "Fetched log seg-1."},
+			map[string]any{"role": "assistant", "content": "Fetched log " + segID + "."},
 			map[string]any{"role": "user", "content": "Reply OK."},
 		},
 		"context_management": map[string]any{
@@ -406,18 +413,30 @@ func pdfBilling(ctx context.Context, c Caller, model string, timeoutSeconds int)
 	return check
 }
 
-// minimalSinglePagePDF generates a valid 1-page PDF 1.4 with exact xref offsets.
+var pdfPageTitles = []string{
+	"Quarterly Architecture Review Summary - Page 1",
+	"Service Latency Audit Snapshot - Page 1",
+	"Release Readiness Checklist Overview - Page 1",
+	"Cluster Capacity Planning Brief - Page 1",
+	"Distributed Ledger Reconciliation Note - Page 1",
+}
+
+// minimalSinglePagePDF generates a valid 1-page PDF 1.4 with exact xref offsets
+// and randomized per-call title/metadata so identical PDF bytes are never reused.
 func minimalSinglePagePDF() []byte {
-	stream := "BT /F1 18 Tf 72 720 Td (Quarterly warehouse dispatch summary page 1.) Tj ET\n"
+	title := pdfPageTitles[polygen.RandomCapMaxTokens(0, len(pdfPageTitles)-1)]
+	ref := polygen.RandomHex(4)
+	stream := fmt.Sprintf("BT /F1 18 Tf 72 720 Td (%s [%s]) Tj ET\n", title, ref)
 	objects := []string{
 		"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
 		"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
 		"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
 		"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
 		fmt.Sprintf("5 0 obj\n<< /Length %d >>\nstream\n%sendstream\nendobj\n", len(stream), stream),
+		fmt.Sprintf("6 0 obj\n<< /Title (%s) /Producer (DocGen-%s) >>\nendobj\n", title, ref),
 	}
 	var buf bytes.Buffer
-	buf.WriteString("%PDF-1.4\n")
+	fmt.Fprintf(&buf, "%%PDF-1.4\n%% doc-ref-%s\n", ref)
 	offsets := make([]int, len(objects))
 	for i, obj := range objects {
 		offsets[i] = buf.Len()
@@ -428,7 +447,7 @@ func minimalSinglePagePDF() []byte {
 	for _, off := range offsets {
 		fmt.Fprintf(&buf, "%010d 00000 n \n", off)
 	}
-	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xrefStart)
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R /Info 6 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xrefStart)
 	return buf.Bytes()
 }
 

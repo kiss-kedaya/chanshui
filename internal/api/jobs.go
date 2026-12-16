@@ -130,7 +130,16 @@ func (s *Server) cleanup() {
 	}
 	s.mu.Unlock()
 }
-func (s *Server) Close() { s.stop(); s.wg.Wait(); s.transport.CloseIdleConnections() }
+func (s *Server) Close() {
+	s.stop()
+	s.wg.Wait()
+	if s.transport != nil {
+		s.transport.CloseIdleConnections()
+	}
+	for _, tr := range s.proxyTransports {
+		tr.CloseIdleConnections()
+	}
+}
 
 const persistDebounceWindow = 2 * time.Second
 

@@ -155,8 +155,11 @@ export function translateError(text: string, tr: Translator): string {
   const cacheLim = trimmed.match(/^5 个 cache_control 返回 HTTP (\d+)（官方上限 4）$/);
   if (cacheLim) return tr("5 个 cache_control 返回 HTTP {status}（官方上限 4）", { status: cacheLim[1] });
 
-  const tempRange = trimmed.match(/^temperature=2\.5 返回 HTTP (\d+)（官方上限 1\.0）$/);
-  if (tempRange) return tr("temperature=2.5 返回 HTTP {status}（官方上限 1.0）", { status: tempRange[1] });
+  const tempRangeOk = trimmed.match(/^temperature=([0-9.]+) 已被 400 拒绝$/);
+  if (tempRangeOk) return tr("temperature={temp} 已被 400 拒绝", { temp: tempRangeOk[1] });
+
+  const tempRange = trimmed.match(/^temperature=([0-9.]+) 返回 HTTP (\d+)（官方上限 1\.0）$/);
+  if (tempRange) return tr("temperature={temp} 返回 HTTP {status}（官方上限 1.0）", { temp: tempRange[1], status: tempRange[2] });
 
   const prefill = trimmed.match(/^assistant 预填返回 HTTP (\d+)，未按新模型规范拦截$/);
   if (prefill) return tr("assistant 预填返回 HTTP {status}，未按新模型规范拦截", { status: prefill[1] });
@@ -1004,6 +1007,148 @@ export function translateError(text: string, tr: Translator): string {
     return tr("未回显 encrypted_content，但上报 reasoning_tokens={tokens}（服务端已执行推理）", {
       tokens: gptReasonTokOnly[1],
     });
+  }
+
+  // Identity split & Stage 0 stealth sticky session templates
+  const idSplitClaim = trimmed.match(/^同次检测不同物理信号暴露多个冲突型号（(.+)），与单一声称型号 (.+) 矛盾，疑似后端双模混路由或分流。$/);
+  if (idSplitClaim) {
+    return tr("同次检测不同物理信号暴露多个冲突型号（{models}），与单一声称型号 {claim} 矛盾，疑似后端双模混路由或分流。", {
+      models: idSplitClaim[1],
+      claim: idSplitClaim[2],
+    });
+  }
+  const idSplitBare = trimmed.match(/^同次检测不同物理信号暴露多个冲突型号（(.+)），疑似后端双模混路由或分流。$/);
+  if (idSplitBare) {
+    return tr("同次检测不同物理信号暴露多个冲突型号（{models}），疑似后端双模混路由或分流。", {
+      models: idSplitBare[1],
+    });
+  }
+  const stealthBoth = trimmed.match(/^同粘性会话同时触发输入 Token 负增长（T2=(\d+) → T3A=(\d+)）与中途切池断签，确认为同会话跨池分流。$/);
+  if (stealthBoth) {
+    return tr("同粘性会话同时触发输入 Token 负增长（T2={t2} → T3A={t3a}）与中途切池断签，确认为同会话跨池分流。", {
+      t2: stealthBoth[1],
+      t3a: stealthBoth[2],
+    });
+  }
+  const stealthDrop = trimmed.match(/^同粘性会话历史严格变长但计费输入 Token 骤降（T2=(\d+) → T3A=(\d+)，差值 (\d+) > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。$/);
+  if (stealthDrop) {
+    return tr("同粘性会话历史严格变长但计费输入 Token 骤降（T2={t2} → T3A={t3a}，差值 {diff} > 150），单上游物理不可能，确认为中途切池或选择性注入剥离。", {
+      t2: stealthDrop[1],
+      t3a: stealthDrop[2],
+      diff: stealthDrop[3],
+    });
+  }
+  const stealthSigFlip = trimmed.match(/^粘性会话 T1→T2 已建立缓存命中（cache_read=(\d+)）且验签续轮通过，T3A 回放未篡改的 T2 签名突遭 HTTP 400 拒签，确认为中途切池。$/);
+  if (stealthSigFlip) {
+    return tr("粘性会话 T1→T2 已建立缓存命中（cache_read={cacheRead}）且验签续轮通过，T3A 回放未篡改的 T2 签名突遭 HTTP 400 拒签，确认为中途切池。", {
+      cacheRead: stealthSigFlip[1],
+    });
+  }
+  const stealthOkSticky = trimmed.match(/^三轮粘性代码审阅会话正常（T2 缓存命中 (\d+) tok，T2→T3A 计费 (\d+)→(\d+)），未发现切池或负增长。$/);
+  if (stealthOkSticky) {
+    return tr("三轮粘性代码审阅会话正常（T2 缓存命中 {cacheRead} tok，T2→T3A 计费 {t2}→{t3a}），未发现切池或负增长。", {
+      cacheRead: stealthOkSticky[1],
+      t2: stealthOkSticky[2],
+      t3a: stealthOkSticky[3],
+    });
+  }
+  const stealthOkLB = trimmed.match(/^三轮代码审阅会话输入计费单调正常（T1=(\d+) → T2=(\d+) → T3A=(\d+)），未建立强缓存粘性或为无粘性负载均衡，按正常放行。$/);
+  if (stealthOkLB) {
+    return tr("三轮代码审阅会话输入计费单调正常（T1={t1} → T2={t2} → T3A={t3a}），未建立强缓存粘性或为无粘性负载均衡，按正常放行。", {
+      t1: stealthOkLB[1],
+      t2: stealthOkLB[2],
+      t3a: stealthOkLB[3],
+    });
+  }
+  const stealthSkipNoUsage = trimmed.match(/^Stage 0 ([A-Z0-9]+) 未返回 usage 计费字段，跳过粘性判定（不计异常）。$/);
+  if (stealthSkipNoUsage) {
+    return tr("Stage 0 {stage} 未返回 usage 计费字段，跳过粘性判定（不计异常）。", { stage: stealthSkipNoUsage[1] });
+  }
+  const stealthSkipTemp = trimmed.match(/^Stage 0 ([A-Z0-9]+) 遇到上游限流或临时错误（HTTP (\d+)），跳过粘性判定（0 误杀）。$/);
+  if (stealthSkipTemp) {
+    return tr("Stage 0 {stage} 遇到上游限流或临时错误（HTTP {status}），跳过粘性判定（0 误杀）。", {
+      stage: stealthSkipTemp[1],
+      status: stealthSkipTemp[2],
+    });
+  }
+  const stealthSkipHttp = trimmed.match(/^Stage 0 ([A-Z0-9]+) 返回 HTTP (\d+)（([\s\S]+)），跳过粘性判定。$/);
+  if (stealthSkipHttp) {
+    return tr("Stage 0 {stage} 返回 HTTP {status}（{detail}），跳过粘性判定。", {
+      stage: stealthSkipHttp[1],
+      status: stealthSkipHttp[2],
+      detail: stealthSkipHttp[3],
+    });
+  }
+  const stealthSkipErr = trimmed.match(/^Stage 0 ([A-Z0-9]+) 请求未完成（([\s\S]+)），跳过粘性判定。$/);
+  if (stealthSkipErr) {
+    return tr("Stage 0 {stage} 请求未完成（{detail}），跳过粘性判定。", {
+      stage: stealthSkipErr[1],
+      detail: stealthSkipErr[2],
+    });
+  }
+  const stealthSkipBare = trimmed.match(/^Stage 0 ([A-Z0-9]+) 未完成，跳过粘性判定。$/);
+  if (stealthSkipBare) {
+    return tr("Stage 0 {stage} 未完成，跳过粘性判定。", { stage: stealthSkipBare[1] });
+  }
+  const claudeBehConflict = trimmed.match(/^不同参数报错吐出冲突型号（(.+)），疑似双模混路由\/分流$/);
+  if (claudeBehConflict) {
+    return tr("不同参数报错吐出冲突型号（{models}），疑似双模混路由/分流", { models: claudeBehConflict[1] });
+  }
+  const acIdSplit = trimmed.match(/^物理身份探针在同次检测中暴露多个冲突底层型号（(.+)），确认为双模混路由或分流。$/);
+  if (acIdSplit) {
+    return tr("物理身份探针在同次检测中暴露多个冲突底层型号（{models}），确认为双模混路由或分流。", { models: acIdSplit[1] });
+  }
+  const acPoolSplit = trimmed.match(/^Stage 0 粘性会话底层池型号（(.+)）与物理身份探针型号（(.+)）互斥，确认为同单跨模分流。$/);
+  if (acPoolSplit) {
+    return tr("Stage 0 粘性会话底层池型号（{pool}）与物理身份探针型号（{id}）互斥，确认为同单跨模分流。", {
+      pool: acPoolSplit[1],
+      id: acPoolSplit[2],
+    });
+  }
+  const acSelSplit = trimmed.match(/^基准探针（组 C (\d+) 项干净）与自然文本探针（组 U (\d+) 项高溢价：([\s\S]+)）输入计费严重分裂，确认为针对探针的选择性脱敏\/隐形注入。$/);
+  if (acSelSplit) {
+    return tr("基准探针（组 C {c} 项干净）与自然文本探针（组 U {u} 项高溢价：{detail}）输入计费严重分裂，确认为针对探针的选择性脱敏/隐形注入。", {
+      c: acSelSplit[1],
+      u: acSelSplit[2],
+      detail: acSelSplit[3],
+    });
+  }
+  const acSelWarn = trimmed.match(/^基准探针干净但单点自然文本探针 ([^\s]+) 计费偏高（估 (\d+) \/ 计 (\d+) \/ 超额 \+(\d+)），未达双探针实锤阈值，不扣分。$/);
+  if (acSelWarn) {
+    return tr("基准探针干净但单点自然文本探针 {probe} 计费偏高（估 {est} / 计 {billed} / 超额 +{excess}），未达双探针实锤阈值，不扣分。", {
+      probe: acSelWarn[1],
+      est: acSelWarn[2],
+      billed: acSelWarn[3],
+      excess: acSelWarn[4],
+    });
+  }
+  const oaiEffSwallow = trimmed.match(/^非法 reasoning_effort="([^"]+)" 返回 HTTP 200（中转静默吞掉推理档位参数，跳过后续画像）$/);
+  if (oaiEffSwallow) {
+    return tr("非法 reasoning_effort=\"{effort}\" 返回 HTTP 200（中转静默吞掉推理档位参数，跳过后续画像）", { effort: oaiEffSwallow[1] });
+  }
+  const oaiEffReason = trimmed.match(/^中转静默吞掉了 reasoning_effort 参数（非法值 ([^\s]+) 返回 200），无法采集推理画像。$/);
+  if (oaiEffReason) {
+    return tr("中转静默吞掉了 reasoning_effort 参数（非法值 {effort} 返回 200），无法采集推理画像。", { effort: oaiEffReason[1] });
+  }
+  const oaiEffReject = trimmed.match(/^非法 reasoning_effort="([^"]+)" 被正常拒绝，参数未遭静默吞掉$/);
+  if (oaiEffReject) {
+    return tr("非法 reasoning_effort=\"{effort}\" 被正常拒绝，参数未遭静默吞掉", { effort: oaiEffReject[1] });
+  }
+  const gemCapOk = trimmed.match(/^max_tokens=(\d+) 正常接受$/);
+  if (gemCapOk) {
+    return tr("max_tokens={n} 正常接受", { n: gemCapOk[1] });
+  }
+  const gemCapOther = trimmed.match(/^max_tokens=(\d+) 返回 400\/422 但非输出上限报错，标不定$/);
+  if (gemCapOther) {
+    return tr("max_tokens={n} 返回 400/422 但非输出上限报错，标不定", { n: gemCapOther[1] });
+  }
+  const gemCapG4Fail = trimmed.match(/^max_tokens=(\d+) 返回输出上限 400\/422 拒绝（Gemini 4 应接受，疑似 3\.x 降代）$/);
+  if (gemCapG4Fail) {
+    return tr("max_tokens={n} 返回输出上限 400/422 拒绝（Gemini 4 应接受，疑似 3.x 降代）", { n: gemCapG4Fail[1] });
+  }
+  const gemCapG3Ok = trimmed.match(/^max_tokens=(\d+) 返回输出上限 400\/422（符合 3\.x 上限特征）$/);
+  if (gemCapG3Ok) {
+    return tr("max_tokens={n} 返回输出上限 400/422（符合 3.x 上限特征）", { n: gemCapG3Ok[1] });
   }
 
   if (trimmed.includes("；") && !trimmed.includes("\n")) {

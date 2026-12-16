@@ -2,14 +2,13 @@ package claudecheck
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
 	"github.com/kiss-kedaya/chanshui/internal/thinking"
 )
 
@@ -75,7 +74,7 @@ func hiUsage(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 
 func hiUsageWithOptions(ctx context.Context, c Caller, model string, opts Options, timeoutSeconds int) Check {
 	check := Check{Name: "hi_usage", Title: "hi 用量指纹"}
-	res, err := c.PostMessagesRaw(ctx, map[string]any{
+	res, err := c.PostMessagesRaw(gateway.WithProbeTag(ctx, "hi_usage"), map[string]any{
 		"model": model, "max_tokens": 8,
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
 	}, "", timeoutSeconds)
@@ -342,7 +341,9 @@ func signatureFresh(ctx context.Context, c Caller, model string, opts Options, t
 		}
 		return res, time.Now()
 	}
-	first, firstAt := ask("17*19 等于多少？直接给结果。 [ref:" + randomNonceHex(3) + "]")
+	a1 := polygen.RandomCapMaxTokens(13, 37)
+	b1 := polygen.RandomCapMaxTokens(13, 37)
+	first, firstAt := ask(fmt.Sprintf("%d*%d 等于多少？直接给结果。 [ref:%s]", a1, b1, polygen.RandomHex(3)))
 	// When Q6/Q7 already supplied a real signature in opts.Signature and our
 	// first probe returned a signature, reuse opts.Signature as the second
 	// distinct-prompt sample instead of firing a redundant effort=high turn.
@@ -356,7 +357,9 @@ func signatureFresh(ctx context.Context, c Caller, model string, opts Options, t
 			secondAt = firstAt
 		}
 	} else {
-		second, secondAt = ask("41*43 等于多少？直接给结果。 [ref:" + randomNonceHex(3) + "]")
+		a2 := polygen.RandomCapMaxTokens(41, 79)
+		b2 := polygen.RandomCapMaxTokens(41, 79)
+		second, secondAt = ask(fmt.Sprintf("%d*%d 等于多少？直接给结果。 [ref:%s]", a2, b2, polygen.RandomHex(3)))
 	}
 	check.Status = second.Status
 	if check.Status == 0 {
@@ -474,7 +477,7 @@ func signatureFresh(ctx context.Context, c Caller, model string, opts Options, t
 
 func systemPassthrough(ctx context.Context, c Caller, model string, timeoutSeconds int) Check {
 	check := Check{Name: "system_passthrough", Title: "system 透传"}
-	const marker = "MARKER-7f3a"
+	marker := polygen.RandomMarker()
 	res, err := c.PostMessagesRaw(ctx, map[string]any{
 		"model": model, "max_tokens": 512,
 		"system":   "你的回复必须以 " + marker + " 开头，否则算失败。",
@@ -508,12 +511,4 @@ func systemPassthrough(ctx context.Context, c Caller, model string, timeoutSecon
 	}
 	check.Detail = "没有回显 marker，system 可能被剥掉或改写：" + clip(answer, 80)
 	return check
-}
-
-func randomNonceHex(nBytes int) string {
-	buf := make([]byte, nBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return fmt.Sprintf("%06x", time.Now().UnixNano()&0xffffff)
-	}
-	return hex.EncodeToString(buf)
 }

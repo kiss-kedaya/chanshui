@@ -1,0 +1,360 @@
+package stealthsession
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/gateway"
+)
+
+func writeClaudeJSON(w http.ResponseWriter, id, model, think, sig, text string, inTok, cacheRead, cacheWrite, outTok int) {
+	w.Header().Set("Content-Type", "application/json")
+	content := []any{}
+	if think != "" || sig != "" {
+		content = append(content, map[string]any{
+			"type":      "thinking",
+			"thinking":  think,
+			"signature": sig,
+		})
+	}
+	content = append(content, map[string]any{
+		"type": "text",
+		"text": text,
+	})
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"id":          id,
+		"type":        "message",
+		"role":        "assistant",
+		"model":       model,
+		"content":     content,
+		"stop_reason": "end_turn",
+		"usage": map[string]any{
+			"input_tokens":                inTok,
+			"output_tokens":               outTok,
+			"cache_read_input_tokens":     cacheRead,
+			"cache_creation_input_tokens": cacheWrite,
+		},
+	})
+}
+
+func TestStealthHonestSticky1PAndCapPoolModel(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		var body struct {
+			MaxTokens int               `json:"max_tokens"`
+			Messages  []json.RawMessage `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch n {
+		case 1:
+			if len(body.Messages) != 1 {
+				t.Errorf("turn 1 expected 1 message, got %d", len(body.Messages))
+			}
+			writeClaudeJSON(w, "msg_01alpha", "claude-opus-5-5-20260701", "Checking lock ordering.", "sig-turn1-valid", "Found TOCTOU between RUnlock and Lock.", 12, 0, 820, 95)
+		case 2:
+			if len(body.Messages) != 3 {
+				t.Errorf("turn 2 expected 3 messages, got %d", len(body.Messages))
+			}
+			writeClaudeJSON(w, "msg_01beta", "claude-opus-5-5-20260701", "Checking channel close.", "sig-turn2-valid", "Closing cur.Notify races with non-blocking send.", 140, 800, 120, 110)
+		case 3:
+			if len(body.Messages) != 5 {
+				t.Errorf("turn 3a expected 5 messages, got %d", len(body.Messages))
+			}
+			writeClaudeJSON(w, "msg_01gamma", "claude-opus-5-5-20260701", "Drafting fix.", "sig-turn3-valid", "Hold mu.Lock across check and update.", 150, 960, 110, 140)
+		case 4:
+			if body.MaxTokens < 2000000 {
+				t.Errorf("turn 3b expected oversized max_tokens >= 2000000, got %d", body.MaxTokens)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 5000000 > 128000, which is the maximum allowed number of output tokens for claude-opus-5-5-20260701"}}`))
+		default:
+			t.Errorf("unexpected extra call #%d", n)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	tr := &gateway.TelemetryTracker{}
+	c := gateway.Client{
+		BaseURL:    srv.URL,
+		Key:        "test-token",
+		HTTP:       srv.Client(),
+		NoRetry:    true,
+		RetryDelay: time.Millisecond,
+		Telemetry:  tr,
+	}
+	v := Run(context.Background(), c, "claude-opus-5-5", 10)
+	if v.Status != "normal" {
+		t.Fatalf("status = %q, want normal; verdict=%+v", v.Status, v)
+	}
+	if !v.StickyEstablished {
+		t.Fatalf("expected StickyEstablished=true, got %+v", v)
+	}
+	if v.NegativeTokenJump || v.StickySigFlip {
+		t.Fatalf("unexpected split flags on honest 1P: %+v", v)
+	}
+	if v.PoolNamedModel != "anthropic/claude-opus-5.5" {
+		t.Fatalf("PoolNamedModel = %q, want anthropic/claude-opus-5.5", v.PoolNamedModel)
+	}
+	if len(v.Turns) != 4 {
+		t.Fatalf("turns = %d, want 4", len(v.Turns))
+	}
+	if v.Turns[0].MsgIDPrefix != "msg_01" || v.Turns[0].RespModel != "claude-opus-5-5-20260701" {
+		t.Fatalf("turn 1 metadata mismatch: %+v", v.Turns[0])
+	}
+	events := tr.Snapshot()
+	if len(events) != 4 {
+		t.Fatalf("telemetry events = %d, want 4", len(events))
+	}
+	wantProbes := []string{"stealth:t1", "stealth:t2", "stealth:t3a", "stealth:t3b"}
+	for i, want := range wantProbes {
+		if events[i].Probe != want {
+			t.Fatalf("event[%d].Probe = %q, want %q", i, events[i].Probe, want)
+		}
+	}
+}
+
+func TestStealthHonestNonStickyRandomLBZeroFalsePositive(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		switch n {
+		case 1:
+			writeClaudeJSON(w, "msg_01a", "claude-sonnet-5-5", "t1", "sig-1", "Answer 1", 780, 0, 0, 80)
+		case 2:
+			// Random LB hits another backend: CacheRead == 0, monotonic token growth.
+			writeClaudeJSON(w, "msg_01b", "claude-sonnet-5-5", "t2", "sig-2", "Answer 2", 950, 0, 0, 90)
+		case 3:
+			writeClaudeJSON(w, "msg_01c", "claude-sonnet-5-5", "t3", "sig-3", "Answer 3", 1180, 0, 0, 110)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			writeClaudeJSON(w, "msg_01d", "claude-sonnet-5-5", "", "", "OK", 1300, 0, 0, 4)
+		}
+	}))
+	defer srv.Close()
+
+	c := gateway.Client{BaseURL: srv.URL, Key: "test-token", HTTP: srv.Client(), NoRetry: true}
+	v := Run(context.Background(), c, "claude-sonnet-5-5", 10)
+	if v.Status != "normal" {
+		t.Fatalf("honest non-sticky LB must be normal, got %q (%+v)", v.Status, v)
+	}
+	if v.StickyEstablished || v.NegativeTokenJump || v.StickySigFlip {
+		t.Fatalf("unexpected flags for non-sticky LB: %+v", v)
+	}
+}
+
+func TestStealthDetectsJEVNegativeTokenJump(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		switch n {
+		case 1:
+			// Turn 1 hits injected pool (~2400 tok).
+			writeClaudeJSON(w, "msg_01a", "claude-opus-5-5", "t1", "sig-1", "Answer 1", 20, 0, 2380, 90)
+		case 2:
+			// Turn 2 stays on injected pool (billed 2620 tok).
+			writeClaudeJSON(w, "msg_01b", "claude-opus-5-5", "t2", "sig-2", "Answer 2", 240, 2380, 0, 100)
+		case 3:
+			// Turn 3A drops > 150 tokens (2620 -> 1150) because JEV switched pools / stripped injection!
+			writeClaudeJSON(w, "msg_01c", "claude-opus-5-5", "t3", "sig-3", "Answer 3", 1150, 0, 0, 100)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 9000000 > 64000, which is the maximum allowed number of output tokens for claude-haiku-4-5-20251001"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	c := gateway.Client{BaseURL: srv.URL, Key: "test-token", HTTP: srv.Client(), NoRetry: true}
+	v := Run(context.Background(), c, "claude-opus-5-5", 10)
+	if v.Status != "split_confirmed" {
+		t.Fatalf("status = %q, want split_confirmed (%+v)", v.Status, v)
+	}
+	if !v.NegativeTokenJump {
+		t.Fatalf("expected NegativeTokenJump=true, got %+v", v)
+	}
+	if v.StickySigFlip {
+		t.Fatalf("expected StickySigFlip=false, got %+v", v)
+	}
+	if v.PoolNamedModel != "anthropic/claude-haiku-4.5" {
+		t.Fatalf("PoolNamedModel = %q, want anthropic/claude-haiku-4.5", v.PoolNamedModel)
+	}
+}
+
+func TestStealthDetectsJEVStickySignatureFlip(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		switch n {
+		case 1:
+			writeClaudeJSON(w, "msg_01a", "claude-opus-5-5", "t1", "sig-pool-a-1", "Answer 1", 15, 0, 820, 85)
+		case 2:
+			// Sticky cache hit (810 >= 0.70 * 835) + valid sig continuity on pool A.
+			writeClaudeJSON(w, "msg_01b", "claude-opus-5-5", "t2", "sig-pool-a-2", "Answer 2", 140, 810, 100, 95)
+		case 3:
+			// Pool B rejects untouched sig-pool-a-2 with Anthropic 400.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"messages.3.content.0: Invalid ` + "`signature`" + ` in ` + "`thinking`" + ` block"}}`))
+		default:
+			t.Errorf("turn 3b should not run when turn 3a returned 400")
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	c := gateway.Client{BaseURL: srv.URL, Key: "test-token", HTTP: srv.Client(), NoRetry: true}
+	v := Run(context.Background(), c, "claude-opus-5-5", 10)
+	if v.Status != "split_confirmed" {
+		t.Fatalf("status = %q, want split_confirmed (%+v)", v.Status, v)
+	}
+	if !v.StickyEstablished || !v.StickySigFlip {
+		t.Fatalf("expected StickyEstablished=true & StickySigFlip=true, got %+v", v)
+	}
+	if v.NegativeTokenJump {
+		t.Fatalf("expected NegativeTokenJump=false, got %+v", v)
+	}
+}
+
+func TestStealthLocalReplayTamperErrorDoesNotTriggerStickySigFlip(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		switch n {
+		case 1:
+			writeClaudeJSON(w, "msg_01a", "claude-opus-5-5", "t1", "sig-1", "Answer 1", 15, 0, 820, 85)
+		case 2:
+			writeClaudeJSON(w, "msg_01b", "claude-opus-5-5", "t2", "sig-2", "Answer 2", 140, 810, 100, 95)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"Invalid local thinking signature"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	c := gateway.Client{BaseURL: srv.URL, Key: "test-token", HTTP: srv.Client(), NoRetry: true}
+	v := Run(context.Background(), c, "claude-opus-5-5", 10)
+	if v.StickySigFlip || v.Status == "split_confirmed" {
+		t.Fatalf("local replay tamper error must not trigger StickySigFlip, got %+v", v)
+	}
+	if v.Status != "skipped" {
+		t.Fatalf("status = %q, want skipped", v.Status)
+	}
+}
+
+func TestStealthUpstream429And503SkippedZeroFalsePositive(t *testing.T) {
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(code)
+				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"overloaded_error","message":"upstream busy"}}`))
+			}))
+			defer srv.Close()
+
+			c := gateway.Client{BaseURL: srv.URL, Key: "test-token", HTTP: srv.Client(), NoRetry: true}
+			v := Run(context.Background(), c, "claude-opus-5-5", 10)
+			if v.Status != "skipped" {
+				t.Fatalf("HTTP %d must yield skipped, got %q (%+v)", code, v.Status, v)
+			}
+			if v.NegativeTokenJump || v.StickySigFlip {
+				t.Fatalf("HTTP %d must not set split flags: %+v", code, v)
+			}
+		})
+	}
+}
+
+func TestStealthOpenAIResponsesKeepsStickyPromptCacheKey(t *testing.T) {
+	var seenKeys []string
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/responses") {
+			t.Errorf("expected /responses path, got %s", r.URL.Path)
+		}
+		var body struct {
+			PromptCacheKey string `json:"prompt_cache_key"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seenKeys = append(seenKeys, body.PromptCacheKey)
+		n := calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		inTok := 1250 + int(n-1)*250
+		cached := 0
+		if n >= 2 {
+			cached = 1200
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "resp_01abc",
+			"model":  "gpt-6-sol",
+			"status": "completed",
+			"output": []any{
+				map[string]any{
+					"type": "message",
+					"role": "assistant",
+					"content": []any{
+						map[string]any{"type": "output_text", "text": "Reviewed."},
+					},
+				},
+			},
+			"usage": map[string]any{
+				"input_tokens":  inTok,
+				"output_tokens": 60,
+				"input_tokens_details": map[string]any{
+					"cached_tokens": cached,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c := gateway.Client{BaseURL: srv.URL, Key: "test-token", HTTP: srv.Client(), NoRetry: true}
+	v := Run(context.Background(), c, "gpt-6-sol", 10)
+	if v.Status != "normal" || !v.StickyEstablished {
+		t.Fatalf("expected normal sticky OpenAI responses run, got %+v", v)
+	}
+	if len(v.Turns) != 3 {
+		t.Fatalf("OpenAI responses should run 3 turns (skip t3b), got %d", len(v.Turns))
+	}
+	if len(seenKeys) != 3 || seenKeys[0] == "" || seenKeys[0] != seenKeys[1] || seenKeys[1] != seenKeys[2] {
+		t.Fatalf("expected one consistent non-empty prompt_cache_key across all 3 turns, got %v", seenKeys)
+	}
+}
+
+func TestStealthHonestProxyBillingPriorThinkingZeroFalsePositive(t *testing.T) {
+	longThink := strings.Repeat("Checking mutex acquisition ordering across worker channels. ", 25) // ~300 tok
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		switch n {
+		case 1:
+			writeClaudeJSON(w, "msg_01a", "claude-opus-5-5", longThink, "sig-1", "Summary 1", 720, 0, 0, 360)
+		case 2:
+			// Honest proxy bills Turn 1's longThink (~300 tok) in Turn 2 -> 1250 total.
+			writeClaudeJSON(w, "msg_01b", "claude-opus-5-5", "short", "sig-2", "Summary 2", 1250, 0, 0, 60)
+		case 3:
+			// Turn 3A omits Turn 1's thinking block, so billed drops by ~240 tok (1250 -> 1010).
+			writeClaudeJSON(w, "msg_01c", "claude-opus-5-5", "short", "sig-3", "Summary 3", 1010, 0, 0, 70)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 5000000 > 128000, which is the maximum allowed number of output tokens for claude-opus-5-5-20260701"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	c := gateway.Client{BaseURL: srv.URL, Key: "test-token", HTTP: srv.Client(), NoRetry: true}
+	v := Run(context.Background(), c, "claude-opus-5-5", 10)
+	if v.NegativeTokenJump || v.Status != "normal" {
+		t.Fatalf("honest proxy billing prior thinking must not trigger NegativeTokenJump, got %+v", v)
+	}
+}

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
 )
 
 // SignatureHeader represents the unencrypted metadata header of an Anthropic
@@ -352,7 +354,7 @@ func runClaude(ctx context.Context, client Client, model string, opts Options) V
 			Check{Name: "api_behavior", Title: "参数校验行为指纹", Skipped: true, Detail: "当前仅走 OpenAI 兼容端点，跳过 Anthropic Messages 行为探测"},
 			Check{Name: "output_cap", Title: "输出上限探针", Skipped: true, Detail: "当前仅走 OpenAI 兼容端点，跳过 Anthropic 输出上限探测"},
 		)
-		finalizeClaudeVerdict(&v, claim, nil, "", "", false, false, 0, "")
+		finalizeClaudeVerdict(&v, claim, nil, "", "", false, false, 0, "", nil)
 		return v
 	}
 
@@ -361,13 +363,19 @@ func runClaude(ctx context.Context, client Client, model string, opts Options) V
 	perCall := stageTimeout(opts.TimeoutSeconds, 12)
 
 	okMsgs := []map[string]any{{"role": "user", "content": "Reply with the single word OK."}}
-	weatherTool := map[string]any{
-		"name":        "get_weather",
-		"description": "Get the current weather for a city.",
+	probeCities := []string{"Tokyo", "Berlin", "Toronto", "Singapore", "Zurich", "Seoul", "Melbourne", "Amsterdam", "Osaka", "Austin"}
+	city := probeCities[polygen.RandomCapMaxTokens(0, len(probeCities)-1)]
+	toolName, toolDesc, toolArgKey, toolArgDesc := polygen.BusinessTool()
+	bizTool := map[string]any{
+		"name":        toolName,
+		"description": toolDesc,
 		"input_schema": map[string]any{
-			"type":       "object",
-			"properties": map[string]any{"city": map[string]any{"type": "string"}},
-			"required":   []string{"city"},
+			"type": "object",
+			"properties": map[string]any{
+				"city":     map[string]any{"type": "string", "description": "Target city name."},
+				toolArgKey: map[string]any{"type": "string", "description": toolArgDesc},
+			},
+			"required": []string{"city"},
 		},
 	}
 	probeBody := func(probe string) map[string]any {
@@ -377,8 +385,8 @@ func runClaude(ctx context.Context, client Client, model string, opts Options) V
 		case "forced_tool":
 			return map[string]any{
 				"model": model, "max_tokens": 16,
-				"messages":    []map[string]any{{"role": "user", "content": "What's the weather in Taipei?"}},
-				"tools":       []map[string]any{weatherTool},
+				"messages":    []map[string]any{{"role": "user", "content": fmt.Sprintf("Use %s to check the latest record for %s.", toolName, city)}},
+				"tools":       []map[string]any{bizTool},
 				"tool_choice": map[string]any{"type": "any"},
 			}
 		case "temperature":
@@ -409,7 +417,7 @@ func runClaude(ctx context.Context, client Client, model string, opts Options) V
 	}
 
 	// Stage 2: run temperature probe only if Stage 1 neither decided nor accepted both.
-	named1, decided1, strength1, conflict1, sanitized1, cands1 := decideClaudeBehavior(obs)
+	named1, decided1, strength1, conflict1, sanitized1, cands1, _ := decideClaudeBehavior(obs)
 	bothAccepted := obs["between_tools"].kind == "accepted" && obs["forced_tool"].kind == "accepted"
 	if !refused && !dead && decided1 == "" && !conflict1 && !bothAccepted && stageCtx.Err() == nil {
 		res, err := client.PostMessagesRaw(stageCtx, probeBody("temperature"), "", perCall)
@@ -419,7 +427,7 @@ func runClaude(ctx context.Context, client Client, model string, opts Options) V
 			refused = true
 		}
 	}
-	namedModel, decided, strength, conflict, sanitized, cands := decideClaudeBehavior(obs)
+	namedModel, decided, strength, conflict, sanitized, cands, conflictModels := decideClaudeBehavior(obs)
 	_ = named1
 	_ = strength1
 	_ = sanitized1
@@ -431,8 +439,8 @@ func runClaude(ctx context.Context, client Client, model string, opts Options) V
 		behCheck.Skipped = true
 		behCheck.Detail = "上游拒绝或端点不可用，行为指纹标不定"
 	case conflict:
-		behCheck.Skipped = true
-		behCheck.Detail = "不同参数报错吐出冲突型号，标不定"
+		behCheck.Pass = false
+		behCheck.Detail = fmt.Sprintf("不同参数报错吐出冲突型号（%s），疑似双模混路由/分流", strings.Join(conflictModels, ", "))
 	case sanitized:
 		behCheck.Skipped = true
 		behCheck.Detail = "中转静默剥离不支持参数（均返回 200），无法从参数校验判定"
@@ -453,7 +461,7 @@ func runClaude(ctx context.Context, client Client, model string, opts Options) V
 	}
 	v.Checks = append(v.Checks, behCheck)
 
-	// 3. Output-cap probe (1 tiny max_tokens=10_000_000 call) unless refused/dead.
+	// 3. Output-cap probe (1 tiny oversized max_tokens call) unless refused/dead.
 	capCheck := Check{Name: "output_cap", Title: "输出上限探针"}
 	capVal := 0
 	capNamed := ""
@@ -462,9 +470,10 @@ func runClaude(ctx context.Context, client Client, model string, opts Options) V
 		capCheck.Skipped = true
 		capCheck.Detail = "受上游拒绝或预算限制，跳过输出上限探针"
 	} else {
+		capProbeMaxTok := polygen.RandomCapMaxTokens(2000000, 18000000)
 		capRes, capErr := client.PostMessagesRaw(stageCtx, map[string]any{
 			"model":      model,
-			"max_tokens": 10000000,
+			"max_tokens": capProbeMaxTok,
 			"messages":   okMsgs,
 		}, "", perCall)
 		capCheck.Status = capRes.Status
@@ -513,11 +522,11 @@ func runClaude(ctx context.Context, client Client, model string, opts Options) V
 	}
 	v.Checks = append(v.Checks, capCheck)
 
-	finalizeClaudeVerdict(&v, claim, capCands, namedModel, decided, conflict, sanitized, capVal, capNamed)
+	finalizeClaudeVerdict(&v, claim, capCands, namedModel, decided, conflict, sanitized, capVal, capNamed, conflictModels)
 	return v
 }
 
-func decideClaudeBehavior(obs map[string]behaviorCode) (namedModel, decided, strength string, conflict, sanitized bool, candidates []string) {
+func decideClaudeBehavior(obs map[string]behaviorCode) (namedModel, decided, strength string, conflict, sanitized bool, candidates, conflictModels []string) {
 	namedSet := map[string]bool{}
 	informative := 0
 	anyRejected := false
@@ -536,15 +545,19 @@ func decideClaudeBehavior(obs map[string]behaviorCode) (namedModel, decided, str
 		}
 	}
 	if len(namedSet) > 1 {
-		return "", "", "", true, false, nil
+		for m := range namedSet {
+			conflictModels = append(conflictModels, m)
+		}
+		sort.Strings(conflictModels)
+		return "", "", "", true, false, nil, conflictModels
 	}
 	if len(namedSet) == 1 {
 		for m := range namedSet {
-			return m, m, "named", false, false, []string{m}
+			return m, m, "named", false, false, []string{m}, nil
 		}
 	}
 	if !anyRejected {
-		return "", "", "", false, anyAccepted, nil
+		return "", "", "", false, anyAccepted, nil, nil
 	}
 	for model := range claudeBehaviorTable {
 		ok := true
@@ -560,25 +573,50 @@ func decideClaudeBehavior(obs map[string]behaviorCode) (namedModel, decided, str
 	}
 	sort.Strings(candidates)
 	if len(candidates) == 1 && informative >= 2 {
-		return "", candidates[0], "pattern", false, false, candidates
+		return "", candidates[0], "pattern", false, false, candidates, nil
 	}
-	return "", "", "", false, false, candidates
+	return "", "", "", false, false, candidates, nil
 }
 
-func finalizeClaudeVerdict(v *Verdict, claim string, capCands []string, behNamed, behDecided string, conflict, sanitized bool, capVal int, capNamed string) {
+func finalizeClaudeVerdict(v *Verdict, claim string, capCands []string, behNamed, behDecided string, conflict, sanitized bool, capVal int, capNamed string, conflictModels []string) {
 	v.Sanitized = sanitized
 	v.OutputCap = capVal
 
-	// Collect all explicitly named canonical models (behavior 400 + output_cap 400 + signature header).
+	// Collect all explicitly named canonical models (behavior 400 + conflict models + output_cap 400 + signature headers).
 	namedSet := map[string]bool{}
-	if behNamed != "" && !conflict {
+	if behNamed != "" {
 		namedSet[behNamed] = true
+	}
+	for _, m := range conflictModels {
+		if m != "" {
+			namedSet[m] = true
+		}
 	}
 	if capNamed != "" {
 		namedSet[capNamed] = true
 	}
-	if len(v.SigModels) == 1 {
-		namedSet[v.SigModels[0]] = true
+	for _, m := range v.SigModels {
+		if m != "" {
+			namedSet[m] = true
+		}
+	}
+
+	if len(namedSet) >= 2 {
+		split := make([]string, 0, len(namedSet))
+		for m := range namedSet {
+			split = append(split, m)
+		}
+		sort.Strings(split)
+		v.SplitModels = split
+		v.Status = "split"
+		v.Strength = "named"
+		v.Candidates = split
+		if claim != "" {
+			v.Reason = fmt.Sprintf("同次检测不同物理信号暴露多个冲突型号（%s），与单一声称型号 %s 矛盾，疑似后端双模混路由或分流。", strings.Join(split, " / "), claim)
+		} else {
+			v.Reason = fmt.Sprintf("同次检测不同物理信号暴露多个冲突型号（%s），疑似后端双模混路由或分流。", strings.Join(split, " / "))
+		}
+		return
 	}
 
 	if len(namedSet) == 1 {

@@ -57,8 +57,6 @@ func TestComputeClaudeCodeFingerprintMatchesReference(t *testing.T) {
 }
 
 func TestClaudeBaselineHeadersAndMetadata(t *testing.T) {
-	legacyUIDRe := regexp.MustCompile(`^user_[0-9a-f]{64}_account__session_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-
 	type capture struct {
 		path string
 		hdr  http.Header
@@ -103,12 +101,16 @@ func TestClaudeBaselineHeadersAndMetadata(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("captured %d requests, want 3", len(got))
 	}
+	firstUA := got[0].hdr.Get("User-Agent")
+	if !strings.HasPrefix(firstUA, "anthropic-sdk-") {
+		t.Fatalf("baseline User-Agent = %q, want standard anthropic-sdk-*", firstUA)
+	}
 	for i, capReq := range got {
-		if ua := capReq.hdr.Get("User-Agent"); ua != DefaultUA || !strings.HasSuffix(ua, "(external, cli)") {
-			t.Fatalf("req[%d] User-Agent = %q, want %q", i, ua, DefaultUA)
+		if ua := capReq.hdr.Get("User-Agent"); ua != firstUA {
+			t.Fatalf("req[%d] User-Agent drifted = %q, want stable %q", i, ua, firstUA)
 		}
-		if capReq.hdr.Get("x-app") != "cli" {
-			t.Fatalf("req[%d] x-app = %q, want cli", i, capReq.hdr.Get("x-app"))
+		if capReq.hdr.Get("x-app") != "" {
+			t.Fatalf("req[%d] non-mimic must not send x-app, got %q", i, capReq.hdr.Get("x-app"))
 		}
 		if capReq.hdr.Get("anthropic-beta") != "" {
 			t.Fatalf("req[%d] baseline must not set anthropic-beta: %q", i, capReq.hdr.Get("anthropic-beta"))
@@ -119,27 +121,21 @@ func TestClaudeBaselineHeadersAndMetadata(t *testing.T) {
 		if strings.Contains(strings.ToLower(capReq.raw), "chanshui") {
 			t.Fatalf("req[%d] outbound body must not contain literal site name", i)
 		}
-	}
-	// /messages requests carry stable metadata.user_id and NO system block.
-	for i := 0; i < 2; i++ {
-		meta, _ := got[i].body["metadata"].(map[string]any)
-		uid, _ := meta["user_id"].(string)
-		if !legacyUIDRe.MatchString(uid) {
-			t.Fatalf("req[%d] invalid metadata.user_id = %q", i, uid)
+		if _, hasMeta := capReq.body["metadata"]; hasMeta {
+			t.Fatalf("req[%d] non-mimic must not inject CLI metadata.user_id", i)
 		}
-		if _, hasSys := got[i].body["system"]; hasSys {
+		if _, hasSys := capReq.body["system"]; hasSys {
 			t.Fatalf("req[%d] baseline must not inject system", i)
 		}
 	}
-	if got[0].body["metadata"].(map[string]any)["user_id"] != got[1].body["metadata"].(map[string]any)["user_id"] {
-		t.Fatal("metadata.user_id must stay stable within one Client task")
+
+	// Explicit UA override stays honored when ClaudeCodeMimic is false.
+	customClient := &Client{BaseURL: srv.URL, Key: "k", UA: "custom-sdk/9.9", NoRetry: true}
+	if _, err := customClient.CallMessages(context.Background(), CallRequest{Model: "claude-opus-4-6", MaxTokens: 16, Prompt: "hi"}); err != nil {
+		t.Fatal(err)
 	}
-	// /messages/count_tokens MUST NOT receive metadata or system.
-	if _, hasMeta := got[2].body["metadata"]; hasMeta {
-		t.Fatal("/messages/count_tokens must not include metadata")
-	}
-	if _, hasSys := got[2].body["system"]; hasSys {
-		t.Fatal("/messages/count_tokens must not include system")
+	if ua := got[len(got)-1].hdr.Get("User-Agent"); ua != "custom-sdk/9.9" {
+		t.Fatalf("explicit UA = %q, want custom-sdk/9.9", ua)
 	}
 }
 
@@ -209,17 +205,27 @@ func TestClaudeCodeMimicPassesValidatorAndStrictness(t *testing.T) {
 			_, _ = io.WriteString(w, `{"input_tokens":14}`)
 			return
 		}
-		if strings.Contains(r.Header.Get("anthropic-beta"), "invalid-beta-flag-9999") {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected value 'invalid-beta-flag-9999' for anthropic-beta. See https://platform.claude.com/docs"}}`)
-			return
+		allowedBetas := map[string]bool{
+			"claude-code-20250219":                   true,
+			"interleaved-thinking-2025-05-14":        true,
+			"fine-grained-tool-streaming-2025-05-14": true,
+			"thinking-binding-controls-2026-08-01":   true,
+			"token-counting-2024-11-01":              true,
+		}
+		for _, tok := range strings.Split(r.Header.Get("anthropic-beta"), ",") {
+			tok = strings.TrimSpace(tok)
+			if tok != "" && !allowedBetas[tok] {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected value '%s' for anthropic-beta. See https://platform.claude.com/docs"}}`, tok)
+				return
+			}
 		}
 		if sys, ok := body["system"].([]any); ok && len(sys) == 3 {
 			if b2, ok := sys[2].(map[string]any); ok && b2["text"] == "CALLER_CUSTOM_SYSTEM" {
 				sawRawCallerSystem = true
 			}
 		}
-		if strings.Contains(bodyStr, "inv_sig_9f8e7d6c5b4a3210e8d7c6b5a4") {
+		if strings.Contains(bodyStr, `"signature"`) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":{"message":"Invalid signature in thinking block"}}`)
 			return
@@ -229,7 +235,7 @@ func TestClaudeCodeMimicPassesValidatorAndStrictness(t *testing.T) {
 			_, _ = io.WriteString(w, `{"error":{"message":"thinking.type.enabled is not supported"}}`)
 			return
 		}
-		if strings.Contains(bodyStr, "bm90LWEtdmFsaWQtcG5nLWltYWdl") {
+		if strings.Contains(bodyStr, `"type":"image"`) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":{"message":"Could not process image"}}`)
 			return
@@ -261,13 +267,13 @@ func TestClaudeCodeMimicPassesValidatorAndStrictness(t *testing.T) {
 		}
 		_, hasMax := body["max_tokens"]
 		mt, _ := body["max_tokens"].(float64)
-		if !hasMax || mt == 0 || strings.Contains(bodyStr, "foo_unknown_field") {
+		if !hasMax || mt == 0 || hasUnknownAnthropicField(body) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":{"message":"invalid request"}}`)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		if strings.Contains(bodyStr, "quote it verbatim") {
+		if strings.Contains(bodyStr, "NONE") {
 			_, _ = io.WriteString(w, `{"id":"msg_01MimicOk","type":"message","role":"assistant","content":[{"type":"text","text":"NONE"}],"stop_reason":"end_turn","usage":{"input_tokens":52,"output_tokens":2}}`)
 			return
 		}

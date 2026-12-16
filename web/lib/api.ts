@@ -283,6 +283,7 @@ export interface AntiCheatVerdict {
   confirmed_count: number;
   penalized_parts?: string[];
   signals: AntiCheatSignal[];
+  warnings?: AntiCheatSignal[];
   summary?: string;
 }
 export interface TokenInflationRound {
@@ -491,8 +492,9 @@ export interface IdentitySignalCheck {
 }
 export interface IdentitySignalsVerdict {
   family?: "claude" | "gpt" | "gemini" | string;
-  status: "consistent" | "contradiction" | "named_other" | "sanitized" | "swallowed" | "no_info" | "skipped" | string;
+  status: "consistent" | "contradiction" | "named_other" | "split" | "sanitized" | "swallowed" | "no_info" | "skipped" | string;
   named_model?: string;
+  split_models?: string[];
   strength?: string;
   candidates?: string[];
   sanitized?: boolean;
@@ -503,6 +505,34 @@ export interface IdentitySignalsVerdict {
   short_tokens?: number | null;
   checks?: IdentitySignalCheck[];
   reason?: string;
+  note?: string;
+}
+export interface StealthTurnRecord {
+  turn: number;
+  role: string;
+  status: number;
+  ms: number;
+  est_in: number;
+  billed_in: number;
+  input_tokens: number;
+  cache_read: number;
+  cache_write: number;
+  output_tokens: number;
+  has_sig?: boolean;
+  sig_len?: number;
+  msg_id_prefix?: string;
+  resp_model?: string;
+  err?: string;
+}
+export interface StealthSessionVerdict {
+  status: "normal" | "split_confirmed" | "skipped" | string;
+  reason: string;
+  protocol?: string;
+  sticky_established?: boolean;
+  negative_token_jump?: boolean;
+  sticky_sig_flip?: boolean;
+  pool_named_model?: string;
+  turns?: StealthTurnRecord[];
   note?: string;
 }
 export interface CertMeta {
@@ -562,6 +592,7 @@ export interface DetectVerdict {
   gpt_official?: GPTOfficialVerdict | null;
   tokenizer?: TokenizerVerdict | null;
   identity_signals?: IdentitySignalsVerdict | null;
+  stealth_session?: StealthSessionVerdict | null;
   knowledge?: KnowledgeVerdict | null;
   token_inflation?: TokenInflationVerdict | null;
   vision?: VisionVerdict | null;

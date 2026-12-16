@@ -1242,6 +1242,7 @@ export function extractCertificateSections(input: CertificateInput): Certificate
   if (v.anticheat || v.total) {
     const ac = v.anticheat;
     const signals = ac?.signals ?? [];
+    const warnings = ac?.warnings ?? [];
     const detected = Boolean(
       (ac?.detected && signals.length > 0) || v.thinking?.sig_forged || v.thinking?.replay_confessed,
     );
@@ -1250,15 +1251,24 @@ export function extractCertificateSections(input: CertificateInput): Certificate
         key: "anticheat",
         title: tr("反作弊审计"),
         status: "pass",
-        headline: tr("0 信号 · 清白"),
-        detail: tr("未检出回放、伪造签名、区间劫持或查表作假特征"),
+        headline:
+          warnings.length > 0
+            ? tr("0 实锤 · {n} 项待观察", { n: warnings.length })
+            : tr("0 信号 · 清白"),
+        detail:
+          warnings.length > 0
+            ? clipText(
+                tr("未检出实锤作假，但记录到 {n} 项待观察软警示", { n: warnings.length }),
+                76,
+              )
+            : tr("未检出回放、伪造签名、区间劫持或查表作假特征"),
         scoreLabel: tr("风控核验"),
       });
     } else {
       const count = Math.max(signals.length, ac?.confirmed_count ?? 0, 1);
       const summary =
         signals.length > 0
-          ? signals.map((s) => `[${s.severity || "high"}] ${s.title}`).join("；")
+          ? signals.map((s) => `[${s.severity || "high"}] ${tr(s.title)}`).join("；")
           : ac?.summary || tr("探针原始证据命中针对性作假");
       items.push({
         key: "anticheat",

@@ -523,7 +523,7 @@ func RunWithRand(ctx context.Context, gw gateway.Client, model string, timeoutSe
 		}
 
 		start := time.Now()
-		m, err := gw.CallMessages(ctx, req)
+		m, err := gw.CallMessages(gateway.WithProbeTag(ctx, "token_inflation:"+role), req)
 		elapsed := time.Since(start).Milliseconds()
 
 		round := Round{

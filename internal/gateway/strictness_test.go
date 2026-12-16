@@ -10,6 +10,47 @@ import (
 	"testing"
 )
 
+func hasUnknownAnthropicField(body map[string]any) bool {
+	topAllowed := map[string]bool{
+		"model": true, "max_tokens": true, "messages": true, "system": true,
+		"temperature": true, "thinking": true, "tools": true, "tool_choice": true,
+		"stream": true, "metadata": true, "output_config": true, "output_format": true,
+		"context_management": true,
+	}
+	for k := range body {
+		if !topAllowed[k] {
+			return true
+		}
+	}
+	msgs, _ := body["messages"].([]any)
+	for _, rawMsg := range msgs {
+		m, ok := rawMsg.(map[string]any)
+		if !ok {
+			continue
+		}
+		for k := range m {
+			if k != "role" && k != "content" {
+				return true
+			}
+		}
+		blocks, _ := m["content"].([]any)
+		for _, rawBlk := range blocks {
+			blk, ok := rawBlk.(map[string]any)
+			if !ok {
+				continue
+			}
+			for k := range blk {
+				switch k {
+				case "type", "text", "thinking", "signature", "source", "cache_control", "id", "name", "input", "tool_use_id", "content":
+				default:
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func TestProbeStrictnessStrictUpstream(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw := new(strings.Builder)
@@ -27,11 +68,13 @@ func TestProbeStrictnessStrictUpstream(t *testing.T) {
 			fmt.Fprint(w, `{"input_tokens":14}`)
 			return
 		}
-		if r.Header.Get("anthropic-beta") == "invalid-beta-flag-9999" {
+		if r.Header.Get("anthropic-beta") != "" {
 			w.WriteHeader(400)
 			fmt.Fprint(w, "invalid beta header: consult https://docs.anthropic.com/docs")
 			return
 		}
+		var rawMap map[string]any
+		json.Unmarshal([]byte(body), &rawMap)
 		var parsed struct {
 			MaxTokens   *int     `json:"max_tokens"`
 			Temperature *float64 `json:"temperature"`
@@ -40,17 +83,17 @@ func TestProbeStrictnessStrictUpstream(t *testing.T) {
 			} `json:"messages"`
 		}
 		json.Unmarshal([]byte(body), &parsed)
-		if strings.Contains(body, "inv_sig_9f8e7d6c5b4a3210e8d7c6b5a4") {
+		if strings.Contains(body, `"signature"`) {
 			w.WriteHeader(400)
 			fmt.Fprint(w, "messages.1.content.0: Invalid `signature` in `thinking` block")
 			return
 		}
-		if strings.Contains(body, "\"thinking\"") {
+		if strings.Contains(body, `"thinking"`) {
 			w.WriteHeader(400)
 			fmt.Fprint(w, "thinking.type.enabled is not supported for this model")
 			return
 		}
-		if strings.Contains(body, "bm90LWEtdmFsaWQtcG5nLWltYWdl") {
+		if strings.Contains(body, `"type":"image"`) {
 			w.WriteHeader(400)
 			fmt.Fprint(w, "Could not process image")
 			return
@@ -70,7 +113,7 @@ func TestProbeStrictnessStrictUpstream(t *testing.T) {
 			fmt.Fprint(w, "This model does not support assistant message prefill.")
 			return
 		}
-		malformed := strings.Contains(body, "foo_unknown_field") || parsed.MaxTokens == nil || *parsed.MaxTokens == 0
+		malformed := hasUnknownAnthropicField(rawMap) || parsed.MaxTokens == nil || *parsed.MaxTokens == 0
 		for _, m := range parsed.Messages {
 			if m.Role == "system" {
 				malformed = true
@@ -195,9 +238,9 @@ func TestProbeStrictnessCurrentAnthropicPlatformLinkAndZeroMaxTokens200(t *testi
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if r.Header.Get("anthropic-beta") == "invalid-beta-flag-9999" {
+		if beta := r.Header.Get("anthropic-beta"); beta != "" {
 			w.WriteHeader(400)
-			fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected value(s) 'invalid-beta-flag-9999' for the 'anthropic-beta' header. Please consult our documentation at platform.claude.com/docs or try again without the header."}}`)
+			fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected value(s) '%s' for the 'anthropic-beta' header. Please consult our documentation at platform.claude.com/docs or try again without the header."}}`, beta)
 			return
 		}
 		if mt, ok := body["max_tokens"].(float64); ok && mt == 0 {

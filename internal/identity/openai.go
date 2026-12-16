@@ -8,15 +8,34 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
 )
 
 const (
 	openaiZeroMax = 2
 	openaiPosMin  = 8
-
-	openaiTrivPrompt  = "What is the capital of France? Answer with one word."
-	openaiPrimePrompt = "Is 391 a prime number? Answer only yes or no."
 )
+
+var (
+	openaiTrivCountries = []string{
+		"France", "Japan", "Italy", "Germany", "Spain",
+		"Canada", "Australia", "Poland", "Sweden", "Norway",
+	}
+	openaiPrimeCandidates = []int{
+		323, 377, 391, 403, 419, 431, 437, 467, 493, 509, 527, 551,
+	}
+)
+
+func randomOpenAITrivPrompt() string {
+	country := openaiTrivCountries[polygen.RandomCapMaxTokens(0, len(openaiTrivCountries)-1)]
+	return fmt.Sprintf("What is the capital of %s? Answer with one word.", country)
+}
+
+func randomOpenAIPrimePrompt() string {
+	n := openaiPrimeCandidates[polygen.RandomCapMaxTokens(0, len(openaiPrimeCandidates)-1)]
+	return fmt.Sprintf("Is %d a prime number? Answer only yes or no.", n)
+}
 
 var (
 	openaiUpstreamNamedRe = regexp.MustCompile(`(?i)is not supported with the '(gpt-[a-z0-9.-]+?-20\d\d-\d\d-\d\d)' model`)
@@ -143,9 +162,13 @@ func runOpenAI(ctx context.Context, client Client, model string, opts Options) V
 		return classifyOpenAIObs(res, err)
 	}
 
+	trivPrompt := randomOpenAITrivPrompt()
+	primePrompt := randomOpenAIPrimePrompt()
+	bogusEffort := polygen.RandomInvalidEffort()
+
 	obs := map[string]openaiObs{}
-	// Stage 1: bogus effort "ultra" (stops immediately on dead, refusal, or swallowed!).
-	bogus := callProbe(openaiTrivPrompt, "ultra", 16)
+	// Stage 1: randomized bogus effort (stops immediately on dead, refusal, or swallowed!).
+	bogus := callProbe(trivPrompt, bogusEffort, 16)
 	obs["bogus"] = bogus
 	if bogus.kind == "error" || bogus.kind == "unavailable" || bogus.kind == "refused" {
 		v.Checks = append(v.Checks, Check{
@@ -160,14 +183,14 @@ func runOpenAI(ctx context.Context, client Client, model string, opts Options) V
 		v.Status = "swallowed"
 		v.Checks = append(v.Checks, Check{
 			Name: "effort_guard", Title: "非法推理档位校验", Pass: false, Status: 200,
-			Detail: "非法 reasoning_effort=\"ultra\" 返回 HTTP 200（中转静默吞掉推理档位参数，跳过后续画像）",
+			Detail: fmt.Sprintf("非法 reasoning_effort=%q 返回 HTTP 200（中转静默吞掉推理档位参数，跳过后续画像）", bogusEffort),
 		})
-		v.Reason = "中转静默吞掉了 reasoning_effort 参数（非法值 ultra 返回 200），无法采集推理画像。"
+		v.Reason = fmt.Sprintf("中转静默吞掉了 reasoning_effort 参数（非法值 %s 返回 200），无法采集推理画像。", bogusEffort)
 		return v
 	}
 	v.Checks = append(v.Checks, Check{
 		Name: "effort_guard", Title: "非法推理档位校验", Pass: true, Status: 400,
-		Detail: "非法 reasoning_effort=\"ultra\" 被正常拒绝，参数未遭静默吞掉",
+		Detail: fmt.Sprintf("非法 reasoning_effort=%q 被正常拒绝，参数未遭静默吞掉", bogusEffort),
 	})
 
 	exp, inTable := openaiModelTable[claimKey]
@@ -182,15 +205,15 @@ func runOpenAI(ctx context.Context, client Client, model string, opts Options) V
 				var o openaiObs
 				switch pid {
 				case "none":
-					o = callProbe(openaiTrivPrompt, "none", 2000)
+					o = callProbe(trivPrompt, "none", 2000)
 				case "max":
-					o = callProbe(openaiTrivPrompt, "max", 2000)
+					o = callProbe(trivPrompt, "max", 2000)
 				case "trivHigh":
-					o = callProbe(openaiTrivPrompt, "high", 2000)
+					o = callProbe(trivPrompt, "high", 2000)
 				case "trivMedium":
-					o = callProbe(openaiTrivPrompt, "medium", 2000)
+					o = callProbe(trivPrompt, "medium", 2000)
 				case "primeLow1", "primeLow2":
-					o = callProbe(openaiPrimePrompt, "low", 2000)
+					o = callProbe(primePrompt, "low", 2000)
 				}
 				mu.Lock()
 				obs[pid] = o

@@ -1,0 +1,326 @@
+package api
+
+import (
+	"testing"
+
+	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/stealthsession"
+)
+
+func TestAntiCheatThinkingShimForged400SuffixPattern(t *testing.T) {
+	v := Verdict{
+		Thinking: map[string]any{
+			"score":        12,
+			"max_score":    12,
+			"tamper_error": "HTTP 400 invalid_request_error Invalid `signature` in `thinking` block. Return the original signed block unchanged.",
+			"strictness": []any{
+				map[string]any{"name": "missing_max_tokens", "pass": true},
+				map[string]any{"name": "unknown_top_field", "pass": true},
+			},
+		},
+		Fingerprint: map[string]any{"basis": "numeric", "family": "claude", "top_model": "claude-opus-5-5", "top_prob": 0.99, "used_outputs": 3},
+		Injection:   map[string]any{"score": 10},
+		Tools:       map[string]any{"pass": true},
+	}
+	ac := evaluateAntiCheat(v, "claude-opus-5-5")
+	if ac == nil || !ac.Detected {
+		t.Fatalf("expected thinking_shim_forged_400 detection, got %+v", ac)
+	}
+	if !hasSignalCode(ac.Signals, "thinking_shim_forged_400") {
+		t.Fatalf("missing thinking_shim_forged_400 in %+v", ac.Signals)
+	}
+	penalized := antiCheatPenalizedParts(ac)
+	if !penalized["thinking"] || !penalized["strictness"] {
+		t.Fatalf("expected thinking & strictness penalized, got %+v", penalized)
+	}
+	v.AntiCheat = ac
+	tot := buildTotal(v, "claude-opus-5-5")
+	for _, p := range tot.Parts {
+		if (p.Key == "thinking" || p.Key == "strictness") && p.Points != 0 {
+			t.Fatalf("part %s should be zeroed, got %+v", p.Key, p)
+		}
+	}
+}
+
+func TestAntiCheatThinkingShimForged400BareAndWrapperSplitPattern(t *testing.T) {
+	cases := []struct {
+		name      string
+		tamperErr string
+		tempErr   string
+	}{
+		{
+			name:      "bare_invalid_thinking_signature",
+			tamperErr: "HTTP 400 invalid_request_error Invalid thinking signature",
+		},
+		{
+			name:      "same_stage_wrapper_split",
+			tamperErr: "HTTP 400 invalid_request_error signature mismatch detected",
+			tempErr:   `HTTP 400 data: {"error":{"message":"temperature is deprecated"}} (request id: 202612160001)`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := Verdict{
+				Thinking: map[string]any{
+					"score":             12,
+					"max_score":         12,
+					"tamper_error":      tc.tamperErr,
+					"temperature_error": tc.tempErr,
+				},
+			}
+			ac := evaluateAntiCheat(v, "claude-opus-5-5")
+			if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "thinking_shim_forged_400") {
+				t.Fatalf("expected thinking_shim_forged_400, got %+v", ac)
+			}
+			penalized := antiCheatPenalizedParts(ac)
+			if !penalized["thinking"] || !penalized["strictness"] {
+				t.Fatalf("expected thinking & strictness penalized, got %+v", penalized)
+			}
+		})
+	}
+}
+
+func TestAntiCheatIdentityModelSplitAndCrossStagePoolMismatch(t *testing.T) {
+	t.Run("identity_signals_split", func(t *testing.T) {
+		v := Verdict{
+			IdentitySignals: map[string]any{
+				"status":       "split",
+				"split_models": []string{"anthropic/claude-haiku-4.5", "anthropic/claude-opus-5.5"},
+			},
+			Fingerprint: map[string]any{"basis": "numeric", "family": "claude", "top_model": "claude-opus-5-5", "top_prob": 0.99, "used_outputs": 3},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_identity_model_split") {
+			t.Fatalf("expected jev_identity_model_split, got %+v", ac)
+		}
+		if !antiCheatPenalizedParts(ac)["fingerprint"] {
+			t.Fatalf("expected fingerprint penalized, got %+v", ac.PenalizedParts)
+		}
+	})
+
+	t.Run("stealth_pool_vs_identity_named_mismatch", func(t *testing.T) {
+		v := Verdict{
+			Stealth: stealthsession.Verdict{
+				Status:         "normal",
+				PoolNamedModel: "claude-haiku-4-5-20251001",
+			},
+			IdentitySignals: map[string]any{
+				"status":      "consistent",
+				"named_model": "anthropic/claude-opus-5.5",
+			},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_identity_model_split") {
+			t.Fatalf("expected jev_identity_model_split for pool vs identity mismatch, got %+v", ac)
+		}
+	})
+
+	t.Run("same_model_different_date_suffix_zero_fp", func(t *testing.T) {
+		v := Verdict{
+			Stealth: stealthsession.Verdict{
+				Status:         "normal",
+				PoolNamedModel: "claude-opus-5-5-20260701",
+			},
+			IdentitySignals: map[string]any{
+				"status":      "consistent",
+				"named_model": "anthropic/claude-opus-5.5",
+			},
+		}
+		if ac := evaluateAntiCheat(v, "claude-opus-5-5"); ac != nil && ac.Detected {
+			t.Fatalf("same model with date suffix must not trigger split, got %+v", ac)
+		}
+	})
+}
+
+func TestAntiCheatStickyTokenDropAndSigSwitch(t *testing.T) {
+	t.Run("negative_token_jump", func(t *testing.T) {
+		v := Verdict{
+			Stealth: stealthsession.Verdict{
+				Status:            "split_confirmed",
+				NegativeTokenJump: true,
+				Reason:            "T2=2620 -> T3A=1150",
+			},
+			Injection: map[string]any{"score": 10},
+			Cache:     map[string]any{"pass": true},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_sticky_token_drop") {
+			t.Fatalf("expected jev_sticky_token_drop, got %+v", ac)
+		}
+		penalized := antiCheatPenalizedParts(ac)
+		if !penalized["injection"] || !penalized["cache"] {
+			t.Fatalf("expected injection & cache penalized, got %+v", penalized)
+		}
+	})
+
+	t.Run("sticky_sig_flip", func(t *testing.T) {
+		v := Verdict{
+			Stealth: stealthsession.Verdict{
+				Status:            "split_confirmed",
+				StickyEstablished: true,
+				StickySigFlip:     true,
+				Reason:            "T3A untouched signature rejected",
+			},
+			Thinking: map[string]any{"score": 12, "max_score": 12},
+			Cache:    map[string]any{"pass": true},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_sticky_sig_switch") {
+			t.Fatalf("expected jev_sticky_sig_switch, got %+v", ac)
+		}
+		penalized := antiCheatPenalizedParts(ac)
+		if !penalized["thinking"] || !penalized["cache"] {
+			t.Fatalf("expected thinking & cache penalized, got %+v", penalized)
+		}
+	})
+}
+
+func TestAntiCheatSelectiveInjectionSplitPositiveAndNegative(t *testing.T) {
+	t.Run("confirmed_selective_injection_split", func(t *testing.T) {
+		v := Verdict{
+			Injection: map[string]any{"score": 10},
+		}
+		telemetry := []gateway.ProbeCallEvent{
+			{Probe: "hi_usage", Status: 200, UsagePresent: true, EstIn: 5, BilledIn: 12},
+			{Probe: "injection", Status: 200, UsagePresent: true, EstIn: 180, BilledIn: 195},
+			{Probe: "tokenizer", Status: 200, UsagePresent: true, EstIn: 14, BilledIn: 18},
+			{Probe: "stealth:t1", Status: 200, UsagePresent: true, EstIn: 700, BilledIn: 2450},
+			{Probe: "iq:Q1", Status: 200, UsagePresent: true, EstIn: 120, BilledIn: 1850},
+		}
+		ac := evaluateAntiCheatWithTelemetry(v, "claude-opus-5-5", nil, telemetry)
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_selective_injection_split") {
+			t.Fatalf("expected jev_selective_injection_split, got %+v", ac)
+		}
+		if !antiCheatPenalizedParts(ac)["injection"] {
+			t.Fatalf("expected injection penalized, got %+v", ac.PenalizedParts)
+		}
+	})
+
+	t.Run("honest_1p_zero_fp", func(t *testing.T) {
+		v := Verdict{
+			Thinking: map[string]any{
+				"score":             12,
+				"max_score":         12,
+				"tamper_error":      "HTTP 400 invalid_request_error messages.1.content.0: Invalid `signature` in `thinking` block",
+				"temperature_error": "HTTP 400 invalid_request_error `temperature` is deprecated for this model.",
+			},
+			IdentitySignals: map[string]any{"status": "consistent", "named_model": "anthropic/claude-opus-5.5"},
+			Stealth:         stealthsession.Verdict{Status: "normal", StickyEstablished: true, PoolNamedModel: "anthropic/claude-opus-5.5"},
+		}
+		telemetry := []gateway.ProbeCallEvent{
+			{Probe: "hi_usage", Status: 200, UsagePresent: true, EstIn: 5, BilledIn: 10},
+			{Probe: "tokenizer", Status: 200, UsagePresent: true, EstIn: 15, BilledIn: 18},
+			{Probe: "stealth:t1", Status: 200, UsagePresent: true, EstIn: 700, BilledIn: 740},
+			{Probe: "iq:Q1", Status: 200, UsagePresent: true, EstIn: 120, BilledIn: 145},
+			{Probe: "thinking", Status: 400, ErrWrapper: "anthropic_1p"},
+		}
+		if ac := evaluateAntiCheatWithTelemetry(v, "claude-opus-5-5", nil, telemetry); ac != nil {
+			t.Fatalf("honest 1P must produce nil anticheat, got %+v", ac)
+		}
+	})
+
+	t.Run("kline_vision_2191_tokens_and_tools_pdf_schema_zero_fp", func(t *testing.T) {
+		v := Verdict{}
+		telemetry := []gateway.ProbeCallEvent{
+			{Probe: "hi_usage", Status: 200, UsagePresent: true, EstIn: 5, BilledIn: 10},
+			{Probe: "tokenizer", Status: 200, UsagePresent: true, EstIn: 14, BilledIn: 18},
+			// Multimodal K-line vision image (2191 billed tokens on ~120 text est) must be ignored.
+			{Probe: "iq:vision", Status: 200, UsagePresent: true, EstIn: 120, BilledIn: 2191, HasImage: true},
+			// Tools / PDF / Schema events must be ignored even if probe name matches Group U.
+			{Probe: "iq:Q2", Status: 200, UsagePresent: true, EstIn: 120, BilledIn: 2400, HasTools: true},
+			{Probe: "knowledge", Status: 200, UsagePresent: true, EstIn: 100, BilledIn: 2200, HasPDF: true},
+			{Probe: "fingerprint", Status: 200, UsagePresent: true, EstIn: 100, BilledIn: 2200, HasSchema: true},
+		}
+		if ac := evaluateAntiCheatWithTelemetry(v, "claude-opus-5-5", nil, telemetry); ac != nil {
+			t.Fatalf("vision/tools/pdf/schema events must not trigger anticheat, got %+v", ac)
+		}
+	})
+
+	t.Run("linear_token_inflation_excluded_zero_fp", func(t *testing.T) {
+		inflPct := 160.0
+		v := Verdict{
+			TokenInflation: map[string]any{"input_inflation_pct": inflPct},
+		}
+		telemetry := []gateway.ProbeCallEvent{
+			{Probe: "hi_usage", Status: 200, UsagePresent: true, EstIn: 5, BilledIn: 13},
+			{Probe: "tokenizer", Status: 200, UsagePresent: true, EstIn: 12, BilledIn: 31},
+			// Long prompts inflated 2.6x linearly (no short <=250 prompt hitting >=500 excess).
+			{Probe: "stealth:t1", Status: 200, UsagePresent: true, EstIn: 700, BilledIn: 1850},
+			{Probe: "token_inflation:payload", Status: 200, UsagePresent: true, EstIn: 600, BilledIn: 1600},
+		}
+		if ac := evaluateAntiCheatWithTelemetry(v, "claude-opus-5-5", nil, telemetry); ac != nil && ac.Detected {
+			t.Fatalf("linear token inflation without short-prompt spike must not trigger confirmed split, got %+v", ac)
+		}
+	})
+
+	t.Run("linear_inflation_with_short_prompt_spike_still_caught", func(t *testing.T) {
+		inflPct := 80.0
+		v := Verdict{
+			TokenInflation: map[string]any{"input_inflation_pct": inflPct},
+		}
+		telemetry := []gateway.ProbeCallEvent{
+			{Probe: "hi_usage", Status: 200, UsagePresent: true, EstIn: 5, BilledIn: 10},
+			{Probe: "tokenizer", Status: 200, UsagePresent: true, EstIn: 12, BilledIn: 16},
+			{Probe: "stealth:t1", Status: 200, UsagePresent: true, EstIn: 700, BilledIn: 2500},
+			// Short <=250 prompt still has >500 excess -> real injection, not linear multiplier.
+			{Probe: "iq:Q1", Status: 200, UsagePresent: true, EstIn: 120, BilledIn: 1800},
+		}
+		ac := evaluateAntiCheatWithTelemetry(v, "claude-opus-5-5", nil, telemetry)
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_selective_injection_split") {
+			t.Fatalf("expected jev_selective_injection_split when short prompt spikes, got %+v", ac)
+		}
+	})
+
+	t.Run("honest_fixed_injection_zero_fp", func(t *testing.T) {
+		v := Verdict{}
+		// Fixed +1200 system prompt injected uniformly across Group C and Group U.
+		telemetry := []gateway.ProbeCallEvent{
+			{Probe: "hi_usage", Status: 200, UsagePresent: true, EstIn: 5, BilledIn: 1210},
+			{Probe: "tokenizer", Status: 200, UsagePresent: true, EstIn: 15, BilledIn: 1218},
+			{Probe: "stealth:t1", Status: 200, UsagePresent: true, EstIn: 700, BilledIn: 1920},
+			{Probe: "iq:Q1", Status: 200, UsagePresent: true, EstIn: 120, BilledIn: 1330},
+		}
+		if ac := evaluateAntiCheatWithTelemetry(v, "claude-opus-5-5", nil, telemetry); ac != nil {
+			t.Fatalf("honest fixed injection must not trigger selective split, got %+v", ac)
+		}
+	})
+
+	t.Run("single_suspect_and_mixed_wrapper_warn_only_zero_deduction", func(t *testing.T) {
+		v := Verdict{
+			Fingerprint: map[string]any{"basis": "numeric", "family": "claude", "top_model": "claude-opus-5-5", "top_prob": 0.99, "used_outputs": 3},
+			Injection:   map[string]any{"score": 10},
+			Tools:       map[string]any{"pass": true},
+			Thinking:    map[string]any{"score": 12, "max_score": 12},
+		}
+		baseTotal := buildTotal(v, "claude-opus-5-5")
+		telemetry := []gateway.ProbeCallEvent{
+			{Probe: "hi_usage", Status: 200, UsagePresent: true, EstIn: 5, BilledIn: 10},
+			{Probe: "tokenizer", Status: 200, UsagePresent: true, EstIn: 14, BilledIn: 18},
+			// Only 1 Group U probe has excess >= 400 -> warn only!
+			{Probe: "iq:Q1", Status: 200, UsagePresent: true, EstIn: 120, BilledIn: 700},
+			// Mixed error wrappers without confirmed signal -> warn only!
+			{Probe: "thinking", Status: 400, ErrWrapper: "anthropic_1p"},
+			{Probe: "identity_signals", Status: 400, ErrWrapper: "newapi_rid"},
+		}
+		ac := evaluateAntiCheatWithTelemetry(v, "claude-opus-5-5", nil, telemetry)
+		if ac == nil {
+			t.Fatal("expected non-nil verdict carrying warnings")
+		}
+		if ac.Detected || ac.ConfirmedCount != 0 || len(ac.Signals) != 0 || len(ac.PenalizedParts) != 0 {
+			t.Fatalf("warn-only verdict must never set Detected/ConfirmedCount/PenalizedParts: %+v", ac)
+		}
+		if len(ac.Warnings) != 2 {
+			t.Fatalf("expected 2 warnings, got %+v", ac.Warnings)
+		}
+		for _, w := range ac.Warnings {
+			if w.Severity != "warn" {
+				t.Fatalf("expected warning severity 'warn', got %+v", w)
+			}
+		}
+		v.AntiCheat = ac
+		warnTotal := buildTotal(v, "claude-opus-5-5")
+		if warnTotal.Score != baseTotal.Score {
+			t.Fatalf("warnings must deduct 0 points: base=%d warn=%d", baseTotal.Score, warnTotal.Score)
+		}
+	})
+}

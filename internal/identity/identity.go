@@ -45,8 +45,9 @@ type Check struct {
 // Verdict is the persisted prompt-proof API physical identity report.
 type Verdict struct {
 	Family          string   `json:"family"` // claude | gpt | gemini
-	Status          string   `json:"status"` // consistent | contradiction | named_other | sanitized | swallowed | no_info | skipped
+	Status          string   `json:"status"` // consistent | contradiction | named_other | split | sanitized | swallowed | no_info | skipped
 	NamedModel      string   `json:"named_model,omitempty"`
+	SplitModels     []string `json:"split_models,omitempty"`
 	Strength        string   `json:"strength,omitempty"` // named | pattern | cap | profile | active | signature
 	Candidates      []string `json:"candidates,omitempty"`
 	Sanitized       bool     `json:"sanitized,omitempty"`

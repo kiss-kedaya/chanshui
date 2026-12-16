@@ -1053,3 +1053,99 @@ test("flagship Claude 5+ and GPT 6+ vision accuracy weight + OCR/hidden-cheat an
   assert.equal(hiddenRes.parts.find((p) => p.key === "vision").contribution, 0);
   assert.ok(hiddenRes.score < 60);
 });
+
+test("anti-cheat warnings alone never trigger fake verdict, red tone, or penalty, while 5 new confirmed codes are Tier-B", () => {
+  const { antiCheatCodeMeta, hasDecisiveAntiCheat, presentedTotal } = scope.exports;
+  const warningsOnly = {
+    detected: false,
+    confirmed_count: 0,
+    signals: [],
+    warnings: [
+      {
+        code: "jev_selective_injection_split_obs",
+        section: "cross_probe",
+        severity: "warning",
+        title: "疑似选择性注入分流（单点观察）",
+        detail: "single-probe overhead variance observed",
+      },
+      {
+        code: "multi_upstream_envelope_obs",
+        section: "upstream",
+        severity: "warning",
+        title: "同单多上游错误信封混用",
+        detail: "two error envelope shapes seen in one audit",
+      },
+    ],
+  };
+  assert.equal(hasDecisiveAntiCheat(warningsOnly), false);
+  const rvWarn = reportVerdict(clean({ anticheat: warningsOnly }), "match");
+  assert.equal(rvWarn.level, "ok");
+  assert.equal(rvWarn.tone, "ok");
+  assert.equal(rvWarn.findings.length, 1);
+  assert.equal(rvWarn.findings[0].tone, "note");
+  assert.equal(rvWarn.findings[0].targetCard, "anticheat-warnings");
+  const totWarn = plain(presentedTotal(96, clean().total.parts, "match", warningsOnly));
+  assert.equal(totWarn.score, 96);
+
+  const expectedNewCodes = [
+    ["thinking_shim_forged_400", "伪造篡改拒签垫片"],
+    ["jev_identity_model_split", "同单物理身份模型分裂"],
+    ["jev_sticky_token_drop", "同会话输入 Token 异常负增长"],
+    ["jev_sticky_sig_switch", "粘性会话中途切池断签"],
+    ["jev_selective_injection_split", "跨探针选择性注入分流"],
+  ];
+  for (const [code, label] of expectedNewCodes) {
+    const meta = plain(antiCheatCodeMeta(code));
+    assert.ok(meta, `missing antiCheatCodeMeta for ${code}`);
+    assert.equal(meta.tier, "B");
+    assert.equal(meta.label, label);
+    const ac = {
+      detected: true,
+      confirmed_count: 1,
+      signals: [{ code, section: "stealth_session", severity: "confirmed", title: label, detail: "confirmed" }],
+    };
+    assert.equal(hasDecisiveAntiCheat(ac), true);
+    const rvHit = reportVerdict(clean({ anticheat: ac }), "match");
+    assert.equal(rvHit.level, "fake");
+    assert.equal(rvHit.tone, "bad");
+  }
+
+  // Standalone identity_signals=split and stealth_session=split_confirmed surface findings cleanly
+  const rvSplit = reportVerdict(
+    clean({
+      identity_signals: {
+        family: "claude",
+        status: "split",
+        split_models: ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-4.6"],
+      },
+      stealth_session: {
+        status: "split_confirmed",
+        reason: "split",
+        pool_named_model: "anthropic/claude-sonnet-4.6",
+      },
+    }),
+    "match",
+  );
+  assert.equal(rvSplit.level, "caution");
+  assert.ok(rvSplit.findings.some((f) => f.targetCard === "identity_signals" && f.vars?.models === "anthropic/claude-opus-5.5 / anthropic/claude-sonnet-4.6"));
+  assert.ok(rvSplit.findings.some((f) => f.targetCard === "stealth_session" && f.vars?.model === "anthropic/claude-sonnet-4.6"));
+
+  // Deduplicates when anticheat already carries jev_identity_model_split / jev_sticky_token_drop
+  const rvDedup = reportVerdict(
+    clean({
+      anticheat: {
+        detected: true,
+        confirmed_count: 2,
+        signals: [
+          { code: "jev_identity_model_split", section: "identity_signals", severity: "confirmed", title: "同单物理身份模型分裂", detail: "split" },
+          { code: "jev_sticky_token_drop", section: "stealth_session", severity: "confirmed", title: "同会话输入 Token 异常负增长", detail: "drop" },
+        ],
+      },
+      identity_signals: { family: "claude", status: "split", split_models: ["a", "b"] },
+      stealth_session: { status: "split_confirmed", reason: "drop", negative_token_jump: true },
+    }),
+    "match",
+  );
+  assert.equal(rvDedup.findings.filter((f) => f.targetCard === "identity_signals").length, 0);
+  assert.equal(rvDedup.findings.filter((f) => f.targetCard === "stealth_session").length, 0);
+});

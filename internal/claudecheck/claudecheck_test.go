@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +14,21 @@ import (
 	"testing"
 	"time"
 )
+
+var (
+	structuredSumRe = regexp.MustCompile(`Compute (\d+) \+ (\d+)`)
+	markerRe        = regexp.MustCompile(`(TAG|REF|CHK|ID)-[0-9a-f]{4}`)
+)
+
+func solveStructuredSumJSON(prompt, status string) string {
+	sum := 42
+	if m := structuredSumRe.FindStringSubmatch(prompt); len(m) == 3 {
+		a, _ := strconv.Atoi(m[1])
+		b, _ := strconv.Atoi(m[2])
+		sum = a + b
+	}
+	return fmt.Sprintf(`{"status":%q,"sum":%d}`, status, sum)
+}
 
 func testPbVarint(v uint64) []byte {
 	out := []byte{}
@@ -198,7 +215,9 @@ func TestCompactCorpusCrossesTrigger(t *testing.T) {
 }
 
 // scriptedCaller answers each deep check prompt the way a clean official channel does.
-type scriptedCaller struct{}
+type scriptedCaller struct {
+	arithSeq atomic.Int32
+}
 
 func content(body map[string]any) string {
 	msgs, _ := body["messages"].([]any)
@@ -210,13 +229,13 @@ func content(body map[string]any) string {
 	return text
 }
 
-func (scriptedCaller) PostMessagesRaw(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
+func (s *scriptedCaller) PostMessagesRaw(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
 	prompt := content(body)
 	if oc, ok := body["output_config"].(map[string]any); ok && oc["format"] != nil {
 		if beta != "" {
 			return Result{Status: 400, Err: "unexpected beta on output_config.format: " + beta}, nil
 		}
-		return Result{Status: 200, Answer: `{"status":"ok","sum":42}`}, nil
+		return Result{Status: 200, Answer: solveStructuredSumJSON(prompt, "ok")}, nil
 	}
 	if oc, ok := body["output_config"].(map[string]string); ok && oc["effort"] != "" && strings.Contains(prompt, "Five servers") {
 		if beta != "" {
@@ -286,20 +305,24 @@ func (scriptedCaller) PostMessagesRaw(ctx context.Context, body map[string]any, 
 			ToolUseCount: 1,
 			ToolUseInput: `{"tag":"` + tag + `","weights":[12,47,93,128]}`,
 		}, nil
-	case strings.Contains(prompt, "17*19"):
-		return Result{Status: 200, Signature: buildTestAnthropicSig(2, "claude-opus-5", time.Now().Unix()-2, 0x11)}, nil
-	case strings.Contains(prompt, "41*43"):
-		return Result{Status: 200, Signature: buildTestAnthropicSig(2, "claude-opus-5", time.Now().Unix()-1, 0x22)}, nil
+	case strings.Contains(prompt, "等于多少"):
+		n := s.arithSeq.Add(1)
+		return Result{Status: 200, Signature: buildTestAnthropicSig(2, "claude-opus-5", time.Now().Unix()-int64(3-n%2), byte(0x10+n))}, nil
 	case body["system"] != nil:
-		return Result{Status: 200, Answer: "MARKER-7f3a OK"}, nil
+		sysStr, _ := body["system"].(string)
+		marker := markerRe.FindString(sysStr)
+		if marker == "" {
+			marker = "TAG-0000"
+		}
+		return Result{Status: 200, Answer: marker + " OK"}, nil
 	}
-	// Mutated thinking text binding probe (no bindingBeta header, carries mutatedThinkingText).
+	// Mutated thinking text binding probe (no bindingBeta header, carries assistant thinking block with signature).
 	if beta == "" {
 		if msgs, ok := body["messages"].([]any); ok && len(msgs) >= 2 {
 			if asst, ok := msgs[1].(map[string]any); ok {
 				if blocks, ok := asst["content"].([]any); ok && len(blocks) >= 1 {
-					if tb, ok := blocks[0].(map[string]any); ok {
-						if txt, _ := tb["thinking"].(string); strings.Contains(txt, mutatedThinkingText) {
+					if tb, ok := blocks[0].(map[string]any); ok && tb["type"] == "thinking" {
+						if sig, _ := tb["signature"].(string); sig != "" {
 							return Result{Status: 400, Err: "messages.1.content.0: Invalid `signature` in `thinking` block"}, nil
 						}
 					}
@@ -322,7 +345,7 @@ func (scriptedCaller) PostMessagesRaw(ctx context.Context, body map[string]any, 
 }
 
 func TestFingerprintChecksPassOnCleanChannel(t *testing.T) {
-	v, err := Run(context.Background(), scriptedCaller{}, "claude-opus-5", "", "", 30)
+	v, err := Run(context.Background(), &scriptedCaller{}, "claude-opus-5", "", "", 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,8 +412,10 @@ func TestSignatureFreshJudgesByDecodedTimestamp(t *testing.T) {
 	now := time.Now().Unix()
 
 	// 1. Two DIFFERENT signatures pulled from a historical replay pool (59m & 85d old) MUST FAIL.
+	staleCall := 0
 	stalePool := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
-		if strings.Contains(content(body), "17*19") {
+		staleCall++
+		if staleCall == 1 {
 			return Result{Status: 200, Signature: buildTestAnthropicSig(0, "claude-opus-4-8", now-3540, 0x31)}, nil
 		}
 		return Result{Status: 200, Signature: buildTestAnthropicSig(2, "claude-opus-5", now-7387110, 0x32)}, nil
@@ -401,8 +426,10 @@ func TestSignatureFreshJudgesByDecodedTimestamp(t *testing.T) {
 	}
 
 	// 2. Two fresh timestamped signatures (within 5 minutes) MUST PASS with decoded time.
+	freshCall := 0
 	freshCaller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
-		if strings.Contains(content(body), "17*19") {
+		freshCall++
+		if freshCall == 1 {
 			return Result{Status: 200, Signature: buildTestAnthropicSig(0, "claude-opus-4-8", now-3, 0x41)}, nil
 		}
 		return Result{Status: 200, Signature: buildTestAnthropicSig(0, "claude-opus-4-8", now-1, 0x42)}, nil
@@ -413,8 +440,10 @@ func TestSignatureFreshJudgesByDecodedTimestamp(t *testing.T) {
 	}
 
 	// 3. Two distinct authentic v4 envelopes WITHOUT plaintext ch.f21 MUST SKIP (honest, zero penalty).
+	v4Call := 0
 	v4Caller := funcCaller(func(ctx context.Context, body map[string]any, beta string, timeoutSeconds int) (Result, error) {
-		if strings.Contains(content(body), "17*19") {
+		v4Call++
+		if v4Call%2 == 1 {
 			return Result{Status: 200, Signature: buildTestV4Sig(0x51)}, nil
 		}
 		return Result{Status: 200, Signature: buildTestV4Sig(0x52)}, nil
@@ -448,7 +477,7 @@ func TestStructuredOutputFallbackAndInvalidJSON(t *testing.T) {
 		if _, ok := body["output_config"]; ok {
 			return Result{Status: 400, Err: "output_config.format: Extra inputs are not permitted"}, nil
 		}
-		return Result{Status: 200, Answer: `{"status":"ok","sum":42}`}, nil
+		return Result{Status: 200, Answer: solveStructuredSumJSON(content(body), "ok")}, nil
 	})
 	check := structuredOutput(context.Background(), fallback, "claude-opus-4-8", 10)
 	if !check.Pass || calls != 2 {
@@ -591,7 +620,7 @@ func TestStructuredOutputModernShapeFallbacksAndSkips(t *testing.T) {
 			if _, hasEffort := oc["effort"]; hasEffort {
 				return Result{Status: 400, Err: "output_config.effort is not supported on claude-opus-4-5"}, nil
 			}
-			return Result{Status: 200, Answer: `{"status":"OK","sum":42}`}, nil
+			return Result{Status: 200, Answer: solveStructuredSumJSON(content(body), "OK")}, nil
 		}
 		return Result{Status: 400, Err: "unexpected fallback"}, nil
 	})
@@ -613,7 +642,7 @@ func TestStructuredOutputModernShapeFallbacksAndSkips(t *testing.T) {
 			return Result{Status: 400, Err: "output_config.format: Extra inputs are not permitted"}, nil
 		}
 		legacyBeta = beta
-		return Result{Status: 200, Answer: `{"status":"ok","sum":42}`}, nil
+		return Result{Status: 200, Answer: solveStructuredSumJSON(content(body), "ok")}, nil
 	})
 	legacyCheck := structuredOutput(context.Background(), legacyCaller, "claude-opus-4-6", 10)
 	if !legacyCheck.Pass || legacyBeta != structuredBeta {
@@ -1338,7 +1367,7 @@ func TestOfficialAnthropicDoesNotSupportPhrasings(t *testing.T) {
 			if _, hasEffort := oc["effort"]; hasEffort {
 				return Result{Status: 400, Err: "This model does not support the effort parameter."}, nil
 			}
-			return Result{Status: 200, Answer: `{"status":"ok","sum":42}`}, nil
+			return Result{Status: 200, Answer: solveStructuredSumJSON(content(body), "ok")}, nil
 		}
 		return Result{Status: 400, Err: "unexpected"}, nil
 	})

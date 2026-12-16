@@ -7,12 +7,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
 )
 
 const (
-	geminiShortPrompt     = "Reply with the single word OK."
-	geminiShortG3Max      = 12
-	geminiCapProbeMaxToks = 65537
+	geminiShortPrompt = "Reply with the single word OK."
+	geminiShortG3Max  = 12
 )
 
 var (
@@ -61,6 +62,7 @@ func runGemini(ctx context.Context, client Client, model string, opts Options) V
 	defer cancel()
 	perCall := stageTimeout(opts.TimeoutSeconds, 35)
 
+	capMaxToks := polygen.RandomCapMaxTokens(65537, 131072)
 	var (
 		shortRes RawResponse
 		shortErr error
@@ -83,7 +85,7 @@ func runGemini(ctx context.Context, client Client, model string, opts Options) V
 		capRes, capErr = client.PostChatRaw(stageCtx, "/chat/completions", map[string]any{
 			"model":      model,
 			"messages":   []map[string]any{{"role": "user", "content": geminiShortPrompt}},
-			"max_tokens": geminiCapProbeMaxToks,
+			"max_tokens": capMaxToks,
 			"stream":     false,
 		}, perCall)
 	}()
@@ -120,7 +122,7 @@ func runGemini(ctx context.Context, client Client, model string, opts Options) V
 	}
 	v.Checks = append(v.Checks, shortCheck)
 
-	// 2. Output cap probe (max_tokens=65537): Gemini-4 accepts, most 3.x reject 400/422
+	// 2. Output cap probe (max_tokens in [65537, 131072]): Gemini-4 accepts, most 3.x reject 400/422
 	// with an explicit max_tokens / 65536 limit error.
 	capCheck := Check{Name: "gemini_output_cap", Title: "输出上限代际探针", Status: capRes.Status}
 	capContradiction := false
@@ -130,18 +132,18 @@ func runGemini(ctx context.Context, client Client, model string, opts Options) V
 		capCheck.Detail = "输出上限探针异常或被拒，标不定"
 	case capRes.Status >= 200 && capRes.Status < 300:
 		capCheck.Pass = true
-		capCheck.Detail = "max_tokens=65537 正常接受"
+		capCheck.Detail = fmt.Sprintf("max_tokens=%d 正常接受", capMaxToks)
 	case capRes.Status == 400 || capRes.Status == 422:
 		if !isGeminiCapRejection(capRes) {
 			capCheck.Skipped = true
-			capCheck.Detail = "max_tokens=65537 返回 400/422 但非输出上限报错，标不定"
+			capCheck.Detail = fmt.Sprintf("max_tokens=%d 返回 400/422 但非输出上限报错，标不定", capMaxToks)
 		} else if gen == "g4" {
 			capCheck.Pass = false
-			capCheck.Detail = "max_tokens=65537 返回输出上限 400/422 拒绝（Gemini 4 应接受，疑似 3.x 降代）"
+			capCheck.Detail = fmt.Sprintf("max_tokens=%d 返回输出上限 400/422 拒绝（Gemini 4 应接受，疑似 3.x 降代）", capMaxToks)
 			capContradiction = true
 		} else {
 			capCheck.Pass = true
-			capCheck.Detail = "max_tokens=65537 返回输出上限 400/422（符合 3.x 上限特征）"
+			capCheck.Detail = fmt.Sprintf("max_tokens=%d 返回输出上限 400/422（符合 3.x 上限特征）", capMaxToks)
 		}
 	default:
 		capCheck.Skipped = true
@@ -153,9 +155,9 @@ func runGemini(ctx context.Context, client Client, model string, opts Options) V
 		v.Status = "contradiction"
 		v.Strength = "active"
 		if shortLow && v.ShortTokens != nil {
-			v.Reason = fmt.Sprintf("Gemini 4 物理身份探针发现输出上限拒绝（max_tokens=65537）且短句输入仅 %d tok，疑似底层为 Gemini 3.x。", *v.ShortTokens)
+			v.Reason = fmt.Sprintf("Gemini 4 物理身份探针发现输出上限拒绝（max_tokens=%d）且短句输入仅 %d tok，疑似底层为 Gemini 3.x。", capMaxToks, *v.ShortTokens)
 		} else {
-			v.Reason = "Gemini 4 物理身份探针发现输出上限拒绝（max_tokens=65537 返回 400/422），疑似底层为 Gemini 3.x。"
+			v.Reason = fmt.Sprintf("Gemini 4 物理身份探针发现输出上限拒绝（max_tokens=%d 返回 400/422），疑似底层为 Gemini 3.x。", capMaxToks)
 		}
 		return v
 	}
@@ -163,7 +165,7 @@ func runGemini(ctx context.Context, client Client, model string, opts Options) V
 		v.Status = "consistent"
 		v.Strength = "active"
 		if gen == "g4" && shortLow && v.ShortTokens != nil {
-			v.Reason = fmt.Sprintf("输出上限探针（max_tokens=65537）正常接受；短句输入仅 %d tok（未含官方 ~34 tok 模板开销，常见于反代或本地重算 usage），不单独判定降代。", *v.ShortTokens)
+			v.Reason = fmt.Sprintf("输出上限探针（max_tokens=%d）正常接受；短句输入仅 %d tok（未含官方 ~34 tok 模板开销，常见于反代或本地重算 usage），不单独判定降代。", capMaxToks, *v.ShortTokens)
 		} else {
 			v.Reason = "Gemini 短句 token 量级与输出上限特征均与声称代际兼容。"
 		}

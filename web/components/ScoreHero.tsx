@@ -39,7 +39,7 @@ function translateFindingVars(
   if (!vars) return vars;
   const out: Record<string, string | number> = {};
   for (const [key, value] of Object.entries(vars)) {
-    if (typeof value === "string" && key !== "model") {
+    if (typeof value === "string" && key !== "model" && key !== "models") {
       out[key] = key === "detail" ? clipText(translateError(value, tr), 88) : tr(value);
     } else {
       out[key] = value;
@@ -317,6 +317,9 @@ export default function ScoreHero({
       claude_deep: "card-deep",
       hidden: "card-injection",
       anticheat: "card-anticheat",
+      "anticheat-warnings": "card-anticheat-warnings",
+      identity_signals: "card-identity_signals",
+      stealth_session: "card-stealth_session",
       "probe-timeline": "probe-timeline",
     };
     const el =

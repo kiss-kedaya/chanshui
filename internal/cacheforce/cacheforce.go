@@ -3,10 +3,10 @@ package cacheforce
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
 )
 
 // Caller posts one Messages body and returns the usage fields.
@@ -132,16 +132,7 @@ func Run(ctx context.Context, c Caller, model string, timeoutSeconds int) Verdic
 }
 
 func corpus(nonce string) string {
-	target := bodyTokens * 4
-	var b strings.Builder
-	b.Grow(target + 256)
-	b.WriteString("nonce=" + nonce + "\n")
-	n := 0
-	for b.Len() < target {
-		n++
-		fmt.Fprintf(&b, "Record %d [%s]: the quick brown fox jumps over the lazy dog near warehouse %d, shipment status pending, priority level %d.\n", n, nonce, n%97, n%5)
-	}
-	return b.String()
+	return "Document-Ref: " + nonce + "\n\n" + polygen.TechDoc(bodyTokens)
 }
 
 func nowNano() int64 {

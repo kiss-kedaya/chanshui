@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
 	"math"
 	"strings"
 	"time"
@@ -446,13 +447,7 @@ func prefixSentences(model string) int {
 }
 
 func cacheSystemText(n int) string {
-	var b strings.Builder
-	b.Grow(n * 64)
-	b.WriteString("Stable agent brief. Keep this document byte-for-byte identical across turns.\n")
-	for i := 1; i <= n; i++ {
-		fmt.Fprintf(&b, "Cache prefix sentence %03d remains byte for byte identical.\n", i)
-	}
-	return b.String()
+	return polygen.TechDoc(n * 14)
 }
 
 func cacheTurnPrompt(i int) string {

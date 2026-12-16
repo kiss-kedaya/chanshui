@@ -161,7 +161,9 @@ type Metrics struct {
 	ThinkingText           string
 	Signature              string
 	// CacheHeader is the first non-empty of x-cache / cf-cache-status.
-	CacheHeader string
+	CacheHeader   string
+	ResponseID    string
+	ResponseModel string
 	// Via is "direct" for plain HTTP transport, "proxy" once a proxy
 	// transport is installed on Client.HTTP.
 	Via string
@@ -183,7 +185,9 @@ type Client struct {
 	Key             string
 	HTTP            *http.Client
 	UA              string
+	sdkUA           string
 	Usage           *UsageTracker
+	Telemetry       *TelemetryTracker
 	ClaudeCodeMimic bool
 	CodexCLIMimic   bool
 	ClientDeviceID  string
@@ -243,7 +247,10 @@ func (c *Client) ua() string {
 	if c.UA != "" {
 		return c.UA
 	}
-	return DefaultUA
+	if c.ClaudeCodeMimic {
+		return DefaultUA
+	}
+	return c.defaultSDKUA()
 }
 
 func (c *Client) compatibleUA() string {
@@ -322,8 +329,8 @@ func (c *Client) callMessagesOnce(ctx context.Context, req CallRequest) (Metrics
 	}
 	wire.Temperature = req.Temperature
 	wire.Tools, wire.ToolChoice = toolWire(req, "messages")
-	wire.Metadata = &wireMetadata{UserID: c.metadataUserID()}
 	if c.ClaudeCodeMimic {
+		wire.Metadata = &wireMetadata{UserID: c.metadataUserID()}
 		wire.System = c.prependMimicWireSystem(wire.System, firstUserTextFromWire(wire.Messages))
 	}
 	body, err := json.Marshal(wire)
@@ -357,7 +364,29 @@ func (c *Client) callMessagesOnce(ctx context.Context, req CallRequest) (Metrics
 		Via: "direct",
 	}
 	defer func() {
-		c.recordUsage(m.InputTokens, m.OutputTokens, m.CacheRead, m.CacheCreation5m+m.CacheCreation1h)
+		cacheWrite := m.CacheCreation5m + m.CacheCreation1h
+		c.recordUsage(m.InputTokens, m.OutputTokens, m.CacheRead, cacheWrite)
+		if c.Telemetry != nil {
+			estIn, hasImg, hasTools := estimateCallRequestShape(req)
+			c.recordTelemetry(ProbeCallEvent{
+				Probe:        ProbeTag(ctx),
+				Protocol:     m.Protocol,
+				MsgIDPrefix:  ClassifyMsgIDPrefix(m.ResponseID),
+				RespModel:    m.ResponseModel,
+				ErrWrapper:   ClassifyErrWrapper(m.Err),
+				Status:       m.Status,
+				BilledIn:     m.InputTokens + m.CacheRead + cacheWrite,
+				InputTokens:  m.InputTokens,
+				CacheRead:    m.CacheRead,
+				CacheWrite:   cacheWrite,
+				OutputTokens: m.OutputTokens,
+				EstIn:        estIn,
+				Ms:           m.Ms,
+				UsagePresent: m.UsagePresent,
+				HasImage:     hasImg,
+				HasTools:     hasTools,
+			})
+		}
 	}()
 	m.CacheHeader = firstNonEmpty(httpResp.Header.Get("x-cache"), httpResp.Header.Get("cf-cache-status"))
 
@@ -460,6 +489,7 @@ type apiErrorInner struct {
 }
 
 type messagesResponse struct {
+	ID          string         `json:"id"`
 	Content     []contentBlock `json:"content"`
 	Model       string         `json:"model"`
 	StopReason  string         `json:"stop_reason"`
@@ -599,6 +629,8 @@ func parseMessagesBody(raw []byte, m *Metrics) error {
 			m.HasReasoningBlock = true
 		}
 	}
+	m.ResponseID = firstNonEmpty(resp.ID, m.ResponseID)
+	m.ResponseModel = firstNonEmpty(resp.Model, m.ResponseModel)
 	m.StopReason = resp.StopReason
 	if resp.StopDetails != nil {
 		if resp.StopDetails.Category != "" {

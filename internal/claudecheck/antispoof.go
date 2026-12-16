@@ -13,11 +13,7 @@ import (
 	"sync"
 
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
-)
-
-const (
-	mutatedThinkingText = "Revised reasoning trace verification sample 94712"
-	bindingProbeToolID  = "toolu_01Vx9K2mN7pQ4rS8tW3yZ"
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
 )
 
 type toolRangeSpec struct {
@@ -163,10 +159,11 @@ func thinkingTextBinding(ctx context.Context, c Caller, model string, opts Optio
 	if priorUser == "" {
 		priorUser = "请仔细分析后，必须调用 get_weather 查询北京天气。"
 	}
-	mutated := mutatedThinkingText
+	mutated := fmt.Sprintf("Revised analysis trace %s checking step %s.", polygen.RandomHex(3), polygen.RandomHex(2))
 	if strings.TrimSpace(opts.ThinkingText) == mutated {
 		mutated += "_ALT"
 	}
+	probeToolID := polygen.RandomToolID()
 	buildBody := func(thinkingCfg map[string]any, maxTok int) map[string]any {
 		return map[string]any{
 			"model":      model,
@@ -185,10 +182,10 @@ func thinkingTextBinding(ctx context.Context, c Caller, model string, opts Optio
 				map[string]any{"role": "user", "content": priorUser},
 				map[string]any{"role": "assistant", "content": []any{
 					map[string]any{"type": "thinking", "thinking": mutated, "signature": opts.Signature},
-					map[string]any{"type": "tool_use", "id": bindingProbeToolID, "name": "get_weather", "input": map[string]string{"city": "北京"}},
+					map[string]any{"type": "tool_use", "id": probeToolID, "name": "get_weather", "input": map[string]string{"city": "北京"}},
 				}},
 				map[string]any{"role": "user", "content": []any{
-					map[string]any{"type": "tool_result", "tool_use_id": bindingProbeToolID, "content": "sunny, 26C"},
+					map[string]any{"type": "tool_result", "tool_use_id": probeToolID, "content": "sunny, 26C"},
 				}},
 			},
 		}

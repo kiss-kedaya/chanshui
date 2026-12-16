@@ -14,11 +14,13 @@ import (
 
 // RawResult is the subset of a Messages response the deep Claude checks need.
 type RawResult struct {
-	Status     int
-	Err        string
-	Answer     string
-	StopReason string
-	Transforms []string
+	Status        int
+	Err           string
+	Answer        string
+	StopReason    string
+	ResponseID    string
+	ResponseModel string
+	Transforms    []string
 	// HasInputTransformations reports whether the upstream sent the
 	// input_transformations field (emitted under thinking-binding-controls beta,
 	// as [] when nothing was transformed).
@@ -73,7 +75,31 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 	}
 	defer resp.Body.Close()
 	defer func() {
-		c.recordUsage(out.InputTokens, out.OutputTokens, out.CacheRead, out.CacheCreation5m+out.CacheCreation1h)
+		cacheWrite := out.CacheCreation5m + out.CacheCreation1h
+		c.recordUsage(out.InputTokens, out.OutputTokens, out.CacheRead, cacheWrite)
+		if c.Telemetry != nil {
+			estIn, hasImg, hasTools, hasPDF, hasSchema := inspectRawMessagesBody(body)
+			c.recordTelemetry(ProbeCallEvent{
+				Probe:        ProbeTag(ctx),
+				Protocol:     "messages",
+				MsgIDPrefix:  ClassifyMsgIDPrefix(out.ResponseID),
+				RespModel:    out.ResponseModel,
+				ErrWrapper:   ClassifyErrWrapper(out.Err),
+				Status:       out.Status,
+				BilledIn:     out.InputTokens + out.CacheRead + cacheWrite,
+				InputTokens:  out.InputTokens,
+				CacheRead:    out.CacheRead,
+				CacheWrite:   cacheWrite,
+				OutputTokens: out.OutputTokens,
+				EstIn:        estIn,
+				Ms:           time.Since(reqStart).Milliseconds(),
+				UsagePresent: out.InputTokens > 0 || out.OutputTokens > 0 || out.CacheRead > 0 || cacheWrite > 0,
+				HasImage:     hasImg,
+				HasTools:     hasTools,
+				HasPDF:       hasPDF,
+				HasSchema:    hasSchema,
+			})
+		}
 	}()
 	out.Status = resp.StatusCode
 	if out.Status == 200 && wantsStream(body) {
@@ -83,6 +109,8 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	out.RawBody = payload
 	var parsed struct {
+		ID         string   `json:"id"`
+		Model      string   `json:"model"`
 		StopReason string   `json:"stop_reason"`
 		Usage      rawUsage `json:"usage"`
 		Error      struct {
@@ -105,6 +133,8 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 		InputTransformations json.RawMessage `json:"input_transformations"`
 	}
 	if err := json.Unmarshal(payload, &parsed); err == nil {
+		out.ResponseID = firstNonEmpty(parsed.ID, out.ResponseID)
+		out.ResponseModel = firstNonEmpty(parsed.Model, out.ResponseModel)
 		out.StopReason = parsed.StopReason
 		applyRawUsage(parsed.Usage, &out)
 		out.Err = strings.TrimSpace(parsed.Error.Message)
@@ -327,6 +357,8 @@ func applySSELine(line string, elapsedMs int64, recordTime bool, out *RawResult,
 		Index   int    `json:"index"`
 		Type    string `json:"type"`
 		Message struct {
+			ID                   string          `json:"id"`
+			Model                string          `json:"model"`
 			Usage                rawUsage        `json:"usage"`
 			InputTransformations json.RawMessage `json:"input_transformations"`
 		} `json:"message"`
@@ -361,6 +393,8 @@ func applySSELine(line string, elapsedMs int64, recordTime bool, out *RawResult,
 	}
 	switch event.Type {
 	case "message_start":
+		out.ResponseID = firstNonEmpty(event.Message.ID, out.ResponseID)
+		out.ResponseModel = firstNonEmpty(event.Message.Model, out.ResponseModel)
 		applyRawUsage(event.Message.Usage, out)
 		applyInputTransformations(event.Message.InputTransformations, out)
 	case "content_block_start":

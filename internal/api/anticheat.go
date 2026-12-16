@@ -3,12 +3,14 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
 	"github.com/kiss-kedaya/chanshui/internal/fingerprint"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
 	"github.com/kiss-kedaya/chanshui/internal/history"
+	"github.com/kiss-kedaya/chanshui/internal/identity"
 	"github.com/kiss-kedaya/chanshui/internal/pelican"
 	"github.com/kiss-kedaya/chanshui/internal/thinking"
 )
@@ -31,6 +33,7 @@ type AntiCheatVerdict struct {
 	ConfirmedCount int               `json:"confirmed_count"`
 	PenalizedParts []string          `json:"penalized_parts,omitempty"`
 	Signals        []AntiCheatSignal `json:"signals"`
+	Warnings       []AntiCheatSignal `json:"warnings,omitempty"`
 	Summary        string            `json:"summary,omitempty"`
 }
 
@@ -73,13 +76,33 @@ type acFingerprint struct {
 }
 
 type acThinking struct {
-	Signature       string `json:"signature"`
-	SigClass        string `json:"sig_class"`
-	SigForged       bool   `json:"sig_forged"`
-	SigForgeReason  string `json:"sig_forge_reason"`
-	ReplayConfessed bool   `json:"replay_confessed"`
-	SelfReport      string `json:"self_report"`
-	TamperError     string `json:"tamper_error"`
+	Signature        string `json:"signature"`
+	SigClass         string `json:"sig_class"`
+	SigForged        bool   `json:"sig_forged"`
+	SigForgeReason   string `json:"sig_forge_reason"`
+	ReplayConfessed  bool   `json:"replay_confessed"`
+	SelfReport       string `json:"self_report"`
+	TamperError      string `json:"tamper_error"`
+	TemperatureError string `json:"temperature_error"`
+}
+
+type acIdentitySignals struct {
+	Status      string   `json:"status"`
+	NamedModel  string   `json:"named_model"`
+	SplitModels []string `json:"split_models"`
+}
+
+type acStealthSession struct {
+	Status            string `json:"status"`
+	Reason            string `json:"reason"`
+	StickyEstablished bool   `json:"sticky_established"`
+	NegativeTokenJump bool   `json:"negative_token_jump"`
+	StickySigFlip     bool   `json:"sticky_sig_flip"`
+	PoolNamedModel    string `json:"pool_named_model"`
+}
+
+type acTokenInflation struct {
+	InputInflationPct *float64 `json:"input_inflation_pct"`
 }
 
 type acMetrics struct {
@@ -147,11 +170,15 @@ func evaluateAntiCheat(v Verdict, model string) *AntiCheatVerdict {
 }
 
 func evaluateAntiCheatWithReplay(v Verdict, model string, replayHit *history.FingerprintReplayHit) *AntiCheatVerdict {
-	return evaluateAntiCheatCore(v, model, replayHit, antiCheatOptions{})
+	return evaluateAntiCheatWithTelemetry(v, model, replayHit, nil)
 }
 
-// antiCheatOptions carries historical-rescore-only adjustments. Live
-// detections always use the zero value.
+func evaluateAntiCheatWithTelemetry(v Verdict, model string, replayHit *history.FingerprintReplayHit, telemetry []gateway.ProbeCallEvent) *AntiCheatVerdict {
+	return evaluateAntiCheatCore(v, model, replayHit, antiCheatOptions{telemetry: telemetry})
+}
+
+// antiCheatOptions carries historical-rescore-only adjustments and live wire
+// telemetry. Historical rescores pass nil telemetry.
 type antiCheatOptions struct {
 	// suppress lists signal codes proven unreliable for a report's era.
 	suppress map[string]bool
@@ -159,6 +186,8 @@ type antiCheatOptions struct {
 	// trap existed: a lone trap-1 that now fails with a tampered/spliced
 	// anchor would have triggered trap-2 under current code.
 	legacySingleTrap bool
+	// telemetry holds zero-cost wire events captured during a live audit run.
+	telemetry []gateway.ProbeCallEvent
 }
 
 // evaluateAntiCheatCore is the single anti-cheat evaluator shared by live
@@ -166,6 +195,7 @@ type antiCheatOptions struct {
 func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.FingerprintReplayHit, opts antiCheatOptions) *AntiCheatVerdict {
 	suppress := opts.suppress
 	var signals []AntiCheatSignal
+	var warnings []AntiCheatSignal
 	penalized := map[string]bool{}
 	add := func(code, section, title, detail string) {
 		if suppress[code] {
@@ -184,6 +214,23 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 			Detail:   detail,
 		})
 		penalized[section] = true
+	}
+	addWarn := func(code, section, title, detail string) {
+		if suppress[code] {
+			return
+		}
+		for _, existing := range warnings {
+			if existing.Code == code {
+				return
+			}
+		}
+		warnings = append(warnings, AntiCheatSignal{
+			Code:     code,
+			Section:  section,
+			Severity: "warn",
+			Title:    title,
+			Detail:   detail,
+		})
 	}
 
 	// 1. Fingerprint anti-replay checks (intra-report + dynamic trap + cross-report pool).
@@ -224,6 +271,12 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 		}
 		if th.ReplayConfessed || thinking.ConfessesLocalReplay(th.SelfReport) {
 			add("thinking_replay_confession", "thinking", "自述暴露本地回放服务", "续轮自述："+clipAntiCheat(th.SelfReport, 120))
+		}
+		if reason, forged := thinking.IsSyntheticTamperShim(th.TamperError, th.TemperatureError); forged {
+			add("thinking_shim_forged_400", "thinking", "伪造篡改拒签垫片", reason)
+			if hasSignalCode(signals, "thinking_shim_forged_400") {
+				penalized["strictness"] = true
+			}
 		}
 	}
 
@@ -355,22 +408,77 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 		}
 	}
 
+	// 7. Physical identity model split & Stage 0 sticky-session checkmate proofs.
+	idSig, hasID := decodeInto[acIdentitySignals](v.IdentitySignals)
+	stealth, hasStealth := decodeInto[acStealthSession](v.Stealth)
+	if hasID && idSig.Status == "split" && len(idSig.SplitModels) >= 2 {
+		add(
+			"jev_identity_model_split",
+			"fingerprint",
+			"同单物理身份模型分裂",
+			fmt.Sprintf("物理身份探针在同次检测中暴露多个冲突底层型号（%s），确认为双模混路由或分流。", strings.Join(idSig.SplitModels, " / ")),
+		)
+	} else if hasStealth && strings.TrimSpace(stealth.PoolNamedModel) != "" && hasID && strings.TrimSpace(idSig.NamedModel) != "" {
+		poolNorm := canonicalAntiCheatModel(stealth.PoolNamedModel)
+		idNorm := canonicalAntiCheatModel(idSig.NamedModel)
+		if poolNorm != "" && idNorm != "" && poolNorm != idNorm {
+			add(
+				"jev_identity_model_split",
+				"fingerprint",
+				"同单物理身份模型分裂",
+				fmt.Sprintf("Stage 0 粘性会话底层池型号（%s）与物理身份探针型号（%s）互斥，确认为同单跨模分流。", stealth.PoolNamedModel, idSig.NamedModel),
+			)
+		}
+	}
+	if hasStealth {
+		if stealth.NegativeTokenJump {
+			detail := strings.TrimSpace(stealth.Reason)
+			if detail == "" {
+				detail = "同粘性会话历史严格变长后，计费总输入 Token 异常骤降超 150，单上游物理不可能。"
+			}
+			add("jev_sticky_token_drop", "injection", "同会话输入 Token 异常负增长", detail)
+			if hasSignalCode(signals, "jev_sticky_token_drop") {
+				penalized["cache"] = true
+			}
+		}
+		if stealth.StickySigFlip {
+			detail := strings.TrimSpace(stealth.Reason)
+			if detail == "" {
+				detail = "粘性会话 T1→T2 已建立缓存命中并验签续轮通过，T3A 回放未篡改的 T2 签名突遭 400 拒签，确认为中途切池。"
+			}
+			add("jev_sticky_sig_switch", "thinking", "粘性会话中途切池断签", detail)
+			if hasSignalCode(signals, "jev_sticky_sig_switch") {
+				penalized["cache"] = true
+			}
+		}
+	}
+
+	// 8. Zero-cost wire telemetry selective injection split & non-scoring warnings.
+	if len(opts.telemetry) > 0 {
+		evaluateTelemetryAntiCheat(v, opts.telemetry, add, addWarn, len(signals) > 0)
+	}
+
 	// Escalate to invalidate all channel & protocol authenticity sections ONLY
 	// when >= 2 independent Tier-B active-tampering proofs fire (e.g., cyclic
 	// wrap / block-rotation replay + 1..355 hijack, or both text & tool hijack).
 	tierBCodes := map[string]bool{
-		"claude_deep_range_hijack": true,
-		"claude_deep_tool_hijack":  true,
-		"fp_cyclic_wrap":           true,
-		"fp_block_rotation_replay": true,
-		"fp_static_replay":         true,
-		"fp_fixed_count":           true,
-		"fp_replay_error":          true,
-		"fingerprint_replay_pool":  true,
-		"fp_dynamic_trap_ignored":  true,
-		"fp_dynamic_trap_tampered": true,
-		"fp_dynamic_trap_splice":   true,
-		"fp_dynamic_trap_mismatch": true,
+		"claude_deep_range_hijack":      true,
+		"claude_deep_tool_hijack":       true,
+		"fp_cyclic_wrap":                true,
+		"fp_block_rotation_replay":      true,
+		"fp_static_replay":              true,
+		"fp_fixed_count":                true,
+		"fp_replay_error":               true,
+		"fingerprint_replay_pool":       true,
+		"fp_dynamic_trap_ignored":       true,
+		"fp_dynamic_trap_tampered":      true,
+		"fp_dynamic_trap_splice":        true,
+		"fp_dynamic_trap_mismatch":      true,
+		"thinking_shim_forged_400":      true,
+		"jev_identity_model_split":      true,
+		"jev_sticky_token_drop":         true,
+		"jev_sticky_sig_switch":         true,
+		"jev_selective_injection_split": true,
 	}
 	tierBCount := 0
 	for _, s := range signals {
@@ -385,6 +493,13 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 	}
 
 	if len(signals) == 0 {
+		if len(warnings) > 0 {
+			return &AntiCheatVerdict{
+				Detected:       false,
+				ConfirmedCount: 0,
+				Warnings:       warnings,
+			}
+		}
 		return nil
 	}
 
@@ -411,7 +526,169 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 		ConfirmedCount: len(signals),
 		PenalizedParts: parts,
 		Signals:        signals,
+		Warnings:       warnings,
 		Summary:        summary,
+	}
+}
+
+func canonicalAntiCheatModel(raw string) string {
+	norm := identity.NormalizeClaimedModel(raw)
+	if norm == "" {
+		return ""
+	}
+	if c := identity.CanonicalClaudeID(norm); c != "" {
+		return c
+	}
+	return norm
+}
+
+func isTelemetryGroupC(ev gateway.ProbeCallEvent) bool {
+	switch ev.Probe {
+	case "hi_usage", "token_inflation:anchor", "tokenizer", "strictness:count_tokens":
+		return true
+	case "injection":
+		return ev.EstIn <= 260
+	default:
+		return false
+	}
+}
+
+func isTelemetryGroupU(ev gateway.ProbeCallEvent) bool {
+	p := ev.Probe
+	switch {
+	case p == "stealth:t1", p == "stealth:t2",
+		strings.HasPrefix(p, "iq:"),
+		p == "fingerprint" || strings.HasPrefix(p, "fingerprint:"),
+		p == "knowledge" || strings.HasPrefix(p, "knowledge:"),
+		p == "pelican:dynamic_code",
+		p == "token_inflation:payload":
+		return true
+	default:
+		return false
+	}
+}
+
+func evaluateTelemetryAntiCheat(
+	v Verdict,
+	telemetry []gateway.ProbeCallEvent,
+	add func(code, section, title, detail string),
+	addWarn func(code, section, title, detail string),
+	alreadyConfirmed bool,
+) {
+	mimicOffset := 0
+	if v.ClientMimic == "claude_code" {
+		mimicOffset = 50
+	}
+	linearInflation := false
+	if ti, ok := decodeInto[acTokenInflation](v.TokenInflation); ok && ti.InputInflationPct != nil && *ti.InputInflationPct >= 35 {
+		linearInflation = true
+	}
+
+	type uSample struct {
+		probe  string
+		estIn  int
+		billed int
+		excess int
+	}
+	var cleanC []int
+	uHits := map[string]uSample{}
+	uWarns := map[string]uSample{}
+	hasShortUHit := false
+	hasShortUWarn := false
+	hasRelayWrapper := false
+	has1PWrapper := false
+
+	for _, ev := range telemetry {
+		if ev.ErrWrapper == "sse_data_rid" || ev.ErrWrapper == "newapi_rid" {
+			hasRelayWrapper = true
+		} else if ev.ErrWrapper == "anthropic_1p" {
+			has1PWrapper = true
+		}
+		if ev.Status != 200 || !ev.UsagePresent || ev.HasImage || ev.HasTools || ev.HasPDF || ev.HasSchema || ev.EstIn <= 0 {
+			continue
+		}
+		rawExcess := ev.BilledIn - int(math.Ceil(1.35*float64(ev.EstIn)+80)) - mimicOffset
+		clampedExcess := rawExcess
+		if clampedExcess < 0 {
+			clampedExcess = 0
+		}
+		if isTelemetryGroupC(ev) {
+			if rawExcess <= 80 {
+				cleanC = append(cleanC, clampedExcess)
+			}
+			continue
+		}
+		if isTelemetryGroupU(ev) {
+			if rawExcess >= 500 && float64(ev.BilledIn) >= 2.5*float64(ev.EstIn) {
+				if prev, ok := uHits[ev.Probe]; !ok || rawExcess > prev.excess {
+					uHits[ev.Probe] = uSample{probe: ev.Probe, estIn: ev.EstIn, billed: ev.BilledIn, excess: rawExcess}
+				}
+				if ev.EstIn <= 250 {
+					hasShortUHit = true
+				}
+			}
+			if rawExcess >= 400 {
+				if prev, ok := uWarns[ev.Probe]; !ok || rawExcess > prev.excess {
+					uWarns[ev.Probe] = uSample{probe: ev.Probe, estIn: ev.EstIn, billed: ev.BilledIn, excess: rawExcess}
+				}
+				if ev.EstIn <= 250 {
+					hasShortUWarn = true
+				}
+			}
+		}
+	}
+
+	cleanCOK := false
+	if len(cleanC) >= 2 {
+		minC, maxC := cleanC[0], cleanC[0]
+		for _, x := range cleanC[1:] {
+			if x < minC {
+				minC = x
+			}
+			if x > maxC {
+				maxC = x
+			}
+		}
+		cleanCOK = (maxC - minC) <= 60
+	}
+
+	confirmedSplit := false
+	if cleanCOK && len(uHits) >= 2 && (!linearInflation || hasShortUHit) {
+		probes := make([]string, 0, len(uHits))
+		for k := range uHits {
+			probes = append(probes, k)
+		}
+		sort.Strings(probes)
+		parts := make([]string, 0, len(probes))
+		for _, k := range probes {
+			s := uHits[k]
+			parts = append(parts, fmt.Sprintf("%s(估%d/计%d/+%d)", s.probe, s.estIn, s.billed, s.excess))
+		}
+		add(
+			"jev_selective_injection_split",
+			"injection",
+			"跨探针选择性注入分流",
+			fmt.Sprintf("基准探针（组 C %d 项干净）与自然文本探针（组 U %d 项高溢价：%s）输入计费严重分裂，确认为针对探针的选择性脱敏/隐形注入。", len(cleanC), len(uHits), strings.Join(parts, "、")),
+		)
+		confirmedSplit = true
+	} else if cleanCOK && len(uWarns) == 1 && (!linearInflation || hasShortUWarn) {
+		for _, s := range uWarns {
+			addWarn(
+				"jev_selective_injection_suspect",
+				"injection",
+				"疑似选择性注入分流（单点观察）",
+				fmt.Sprintf("基准探针干净但单点自然文本探针 %s 计费偏高（估 %d / 计 %d / 超额 +%d），未达双探针实锤阈值，不扣分。", s.probe, s.estIn, s.billed, s.excess),
+			)
+		}
+	}
+
+	if hasRelayWrapper && has1PWrapper && !alreadyConfirmed && !confirmedSplit {
+		addWarn(
+			"telemetry_err_wrapper_mixed",
+			"strictness",
+			"同单多上游错误信封混用",
+			"同次检测遥测同时出现中转封装报错（sse_data_rid/newapi_rid）与纯 1P 报错封装（anthropic_1p），未命中实锤规则，不扣分。",
+		)
 	}
 }
 

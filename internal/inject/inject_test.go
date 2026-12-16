@@ -425,22 +425,24 @@ type gptTestReq struct {
 	} `json:"input"`
 }
 
-func countProbePhraseReps(t *testing.T, sys string) int {
+func countProbeUnits(t *testing.T, sys string) int {
 	t.Helper()
-	if strings.Contains(strings.ToLower(sys), "cache threshold probe") {
-		t.Errorf("cache probe system text leaked static phrase: %q", sys[:min(80, len(sys))])
-	}
-	for _, phrase := range cacheProbePhrases {
-		if strings.HasPrefix(sys, phrase+" ") {
-			reps := strings.Count(sys, phrase) - 1
-			if reps < 0 {
-				return 0
-			}
-			return reps
+	lower := strings.ToLower(sys)
+	for _, banned := range []string{"cache threshold probe", "prefix context buffer", "session memory window"} {
+		if strings.Contains(lower, banned) {
+			t.Errorf("cache probe system text leaked static phrase %q: %q", banned, sys[:min(80, len(sys))])
 		}
 	}
-	t.Errorf("unexpected cache probe phrase prefix: %q", sys[:min(60, len(sys))])
-	return 0
+	if !strings.HasPrefix(sys, "Ref: ") {
+		t.Errorf("unexpected cache probe header: %q", sys[:min(60, len(sys))])
+		return 0
+	}
+	idx := strings.Index(sys, "\n\n")
+	if idx < 0 {
+		return 0
+	}
+	bodyLen := len(sys) - (idx + 2)
+	return bodyLen / 12
 }
 
 func decodeGPTTestReq(t *testing.T, r *http.Request) (gptTestReq, string, int) {
@@ -456,10 +458,10 @@ func decodeGPTTestReq(t *testing.T, r *http.Request) (gptTestReq, string, int) {
 			break
 		}
 	}
-	// Match o200k_base density on each 21-char 3-word probe phrase (22 chars with space = 3 tokens)
-	// plus ~12 tokens for base prefix + nonce + user turn.
-	reps := countProbePhraseReps(t, sys)
-	toks := 12 + reps*3
+	// Natural English RFC prose averages ~4 bytes/token (12 bytes/unit = 3 tokens)
+	// plus ~12 tokens for Ref header + user turn framing.
+	units := countProbeUnits(t, sys)
+	toks := 12 + units*3
 	return req, sys, toks
 }
 
@@ -745,11 +747,11 @@ func TestMeasureGPTModerateVisibleInjectionAndHeavyCompressionExpansion(t *testi
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
 			_, sys, _ := decodeGPTTestReq(t, r)
-			reps := countProbePhraseReps(t, sys)
+			reps := countProbeUnits(t, sys)
 			if reps > maxReps {
 				maxReps = reps
 			}
-			// Heavy tokenizer compression: 1.5 tokens/rep -> reps=420 is only 642 tokens (< 1088).
+			// Heavy tokenizer compression: 1.5 tokens/unit -> reps=420 is only 642 tokens (< 1088).
 			total := 12 + (reps*3)/2
 			writeGPTTestResp(w, total, 0, 0)
 		}))
@@ -759,8 +761,8 @@ func TestMeasureGPTModerateVisibleInjectionAndHeavyCompressionExpansion(t *testi
 		if err != nil {
 			t.Fatalf("err=%v", err)
 		}
-		if maxReps != 840 {
-			t.Fatalf("expected expansion to 840 reps, got maxReps=%d", maxReps)
+		if maxReps < 835 || maxReps > 845 {
+			t.Fatalf("expected expansion to ~840 units, got maxReps=%d", maxReps)
 		}
 		if calls.Load() != 4 {
 			t.Fatalf("expected exactly 4 calls (p0 + 420 + 840 cold + 840 warm), got %d", calls.Load())

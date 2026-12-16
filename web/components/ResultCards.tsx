@@ -23,7 +23,14 @@ import {
   thinkingHasFreshSignature,
   thinkingHasStaleSignature,
 } from "@/lib/report-view";
-import { CertMeta, DetectVerdict, Probe, TokenInflationRound, TokenInflationVerdict } from "@/lib/api";
+import {
+  AntiCheatSignal,
+  CertMeta,
+  DetectVerdict,
+  Probe,
+  TokenInflationRound,
+  TokenInflationVerdict,
+} from "@/lib/api";
 import { translateError } from "@/lib/error-i18n";
 import { formatLocaleDate, formatLocaleNumber, useI18n } from "@/lib/i18n";
 
@@ -489,7 +496,59 @@ const ANTICHEAT_SECTION_LABEL: Record<string, string> = {
   tools: "工具调用",
   web: "联网检测",
   gpt_official: "GPT 官方协议",
+  deepseek_official: "DeepSeek 原厂",
+  kimi_kvv: "Kimi KVV",
+  identity_signals: "API 物理身份",
+  stealth_session: "粘性会话",
+  stealth: "粘性会话",
+  token_inflation: "Token 膨胀",
+  cross_probe: "跨探针审计",
+  upstream: "多上游特征",
 };
+
+function resolveAntiCheatTitle(sig: AntiCheatSignal, tr: Translator, lang: string): string {
+  const meta = antiCheatCodeMeta(sig.code);
+  const rawTitle = sig.title || meta?.label || sig.code;
+  const translatedTitle = tr(rawTitle);
+  return lang !== "zh" &&
+    lang !== "zh-Hant" &&
+    translatedTitle === rawTitle &&
+    meta?.label &&
+    /[\u4e00-\u9fff]/.test(rawTitle)
+    ? tr(meta.label)
+    : translatedTitle;
+}
+
+function trStealthStatus(
+  status: string,
+  tr: Translator,
+): { text: string; badge: string; cls: "good" | "bad" | "muted" } {
+  switch (status) {
+    case "normal":
+      return { text: tr("会话粘性正常"), badge: tr("正常"), cls: "good" };
+    case "split_confirmed":
+      return { text: tr("检出中途分流"), badge: tr("检出分流"), cls: "bad" };
+    case "skipped":
+      return { text: tr("已跳过"), badge: tr("跳过"), cls: "muted" };
+    default:
+      return { text: tr("未定"), badge: tr("未定"), cls: "muted" };
+  }
+}
+
+function trStealthRole(role: string, tr: Translator): string {
+  switch (role) {
+    case "t1_review":
+      return tr("首轮审查");
+    case "t2_followup":
+      return tr("续轮追问");
+    case "t3a_checkmate":
+      return tr("将杀探针");
+    case "t3b_cap_probe":
+      return tr("上限探针");
+    default:
+      return role ? tr(role) : "—";
+  }
+}
 
 function sigBytes(cls: string): string {
   const m = cls.match(/密文\s*(\d+)\s*字节/);
@@ -588,6 +647,7 @@ export default function ResultCards({
   const gpo = v.gpt_official;
   const tok = v.tokenizer;
   const idSig = v.identity_signals;
+  const stealth = v.stealth_session;
   const cache = v.cache;
   const conversationCache = Boolean(v.conversation && cache?.samples?.length);
   const cacheSamples = cache?.samples ?? [];
@@ -650,6 +710,7 @@ export default function ResultCards({
       }
     : v;
   const anticheat = v.anticheat;
+  const anticheatWarnings = anticheat?.warnings ?? [];
   const aborted = !loading ? resolveAbortedReport(status, v, probes) : null;
   if (aborted) {
     return (
@@ -728,6 +789,7 @@ export default function ResultCards({
     Boolean(idSig) ||
     (!collapseEmpty && hasIdentityProbe && loading) ||
     (!collapseEmpty && Boolean(sectionSet?.has("identity_signals")) && loading);
+  const showStealthSession = Boolean(stealth);
   const showIntegrity = !v.total && Boolean(integrity) && !sectionSet;
   const showIdentityGroup =
     showFingerprint ||
@@ -741,6 +803,7 @@ export default function ResultCards({
     showGPTOfficial ||
     showTokenizer ||
     showIdentitySignals ||
+    showStealthSession ||
     showTokenInflation;
   const showIQ = collapseEmpty ? Boolean(q) : wantSection("iq") || Boolean(q);
   const showVision = Boolean(vision) || (!collapseEmpty && wantSection("vision") && loading);
@@ -809,18 +872,9 @@ export default function ResultCards({
           </div>
           {anticheat.summary && <p className="muted">{trAntiCheatSummary(anticheat.summary, tr)}</p>}
           <ul className="ac-signals">
-            {anticheat.signals.map((sig) => {
+            {(anticheat.signals ?? []).map((sig) => {
               const meta = antiCheatCodeMeta(sig.code);
-              const rawTitle = sig.title || meta?.label || sig.code;
-              const translatedTitle = tr(rawTitle);
-              const displayTitle =
-                lang !== "zh" &&
-                lang !== "zh-Hant" &&
-                translatedTitle === rawTitle &&
-                meta?.label &&
-                /[\u4e00-\u9fff]/.test(rawTitle)
-                  ? tr(meta.label)
-                  : translatedTitle;
+              const displayTitle = resolveAntiCheatTitle(sig, tr, lang);
               return (
                 <li key={sig.code} data-ac-code={sig.code}>
                   <div className="ac-signal-head" title={meta ? tr(meta.tip) : undefined}>
@@ -846,6 +900,49 @@ export default function ResultCards({
               );
             })}
           </ul>
+        </section>
+      )}
+      {anticheatWarnings.length > 0 && (
+        <section
+          id="card-anticheat-warnings"
+          className="result-card anticheat-warnings-bar"
+          aria-labelledby="anticheat-warnings-title"
+          data-warning-only={anticheat?.detected ? "0" : "1"}
+        >
+          <details className="fold ac-warn-fold">
+            <summary className="ac-warn-summary">
+              <span className="ac-warn-heading">
+                <span className="ac-warn-dot" aria-hidden="true" />
+                <strong id="anticheat-warnings-title">{tr("待观察 · 软警示")}</strong>
+                <span className="ac-warn-badge is-pill">
+                  {tr("{n} 项观察", { n: anticheatWarnings.length })}
+                </span>
+              </span>
+              <span className="ac-warn-sub">
+                {tr("仅作异常特征观察，不计分且不构成作假判定")}
+              </span>
+              <span className="ac-warn-expand">{tr("查看明细")}</span>
+            </summary>
+            <ul className="ac-warnings-list">
+              {anticheatWarnings.map((warn, idx) => {
+                const displayTitle = resolveAntiCheatTitle(warn, tr, lang);
+                return (
+                  <li key={`${warn.code || "warn"}-${idx}`} data-ac-warn-code={warn.code}>
+                    <div className="ac-warn-item-head">
+                      {warn.section ? (
+                        <span className="ac-warn-section">
+                          {tr(ANTICHEAT_SECTION_LABEL[warn.section] || warn.section)}
+                        </span>
+                      ) : null}
+                      <strong>{displayTitle}</strong>
+                      <span className="ac-warn-pill is-pill">{tr("待观察")}</span>
+                    </div>
+                    {warn.detail ? <p>{translateError(warn.detail, tr)}</p> : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
         </section>
       )}
       {showIdentityGroup && (
@@ -1825,7 +1922,10 @@ export default function ResultCards({
         </section>
       )}
       {showIdentitySignals && (
-        <section id="card-identity_signals" className="result-card">
+        <section
+          id="card-identity_signals"
+          className={"result-card" + (idSig?.status === "split" ? " identity-split-card" : "")}
+        >
           <div className="rc-head">
             <CardTitle
               title="API 物理身份"
@@ -1833,6 +1933,11 @@ export default function ResultCards({
               text="基于上游参数校验报错、输出上限、思考签名明文头与推理消耗画像采集物理身份信号，不受中转隐藏系统提示词影响；暂不计分仅作防伪佐证。"
             />
             <span className="rc-score">
+              {idSig?.status === "split" && (
+                <span className="id-split-pill is-pill" data-identity-status="split">
+                  {tr("模型分裂")}
+                </span>
+              )}
               <span className="basis-chip">{tr("暂不计分")}</span>
             </span>
           </div>
@@ -1844,6 +1949,7 @@ export default function ResultCards({
                 consistent: { text: tr("物理信号一致"), cls: "good" },
                 named_other: { text: tr("上游暴露异构型号"), cls: "bad" },
                 contradiction: { text: tr("物理特征矛盾"), cls: "bad" },
+                split: { text: tr("同单模型分裂"), cls: "bad" },
                 sanitized: { text: tr("参数被中转剥离"), cls: "warn" },
                 swallowed: { text: tr("推理档位被静默吞掉"), cls: "warn" },
                 no_info: { text: tr("暂无有效物理信号"), cls: "muted" },
@@ -1851,12 +1957,19 @@ export default function ResultCards({
               };
               const st = statusMap[idSig.status] ?? { text: tr("暂无有效物理信号"), cls: "muted" };
               const checks = idSig.checks ?? [];
+              const splitModels = (idSig.split_models ?? []).filter(Boolean);
               return (
                 <>
                   <div className="metric-line">
                     <strong className={st.cls}>{st.text}</strong>
                     {idSig.family ? <span>{idSig.family.toUpperCase()}</span> : null}
                   </div>
+                  {splitModels.length > 0 && (
+                    <div className="id-split-row" data-split-models="1">
+                      <span className="id-split-label">{tr("分裂暴露型号")}</span>
+                      <code className="id-split-list">{splitModels.join(" / ")}</code>
+                    </div>
+                  )}
                   {(idSig.named_model || idSig.output_cap || idSig.short_tokens != null || (idSig.sig_models?.length ?? 0) > 0) && (
                     <div className="meta-row">
                       {idSig.named_model ? (
@@ -1924,6 +2037,163 @@ export default function ResultCards({
               );
             })()
           )}
+        </section>
+      )}
+      {showStealthSession && stealth && (
+        <section
+          id="card-stealth_session"
+          className={
+            "result-card stealth-card" +
+            (stealth.status === "split_confirmed" ? " is-split" : "")
+          }
+          data-stealth-status={stealth.status}
+        >
+          <div className="rc-head">
+            <CardTitle
+              title="同会话粘性检测"
+              label="同会话粘性检测说明"
+              text="在单条连续多轮会话内先建立粘性上下文，再无缝切换高敏探测轮次，核验计费输入是否异常负增长、原生思考签名是否中途断签，以识别按探针定向切池分流；暂不计分仅作防伪证据。"
+            />
+            <span className="rc-score">
+              <span className="basis-chip">{tr("暂不计分")}</span>
+            </span>
+          </div>
+          {(() => {
+            const st = trStealthStatus(stealth.status, tr);
+            const turns = stealth.turns ?? [];
+            const hasSignals =
+              stealth.sticky_established !== undefined ||
+              stealth.negative_token_jump !== undefined ||
+              stealth.sticky_sig_flip !== undefined;
+            return (
+              <>
+                <div className="metric-line stealth-metric-line">
+                  <strong className={st.cls}>{st.text}</strong>
+                  <span className={"stealth-status-pill is-pill is-" + st.cls}>{st.badge}</span>
+                  {stealth.protocol ? <span className="stealth-proto">{stealth.protocol}</span> : null}
+                </div>
+                {hasSignals && (
+                  <div className="checks-grid stealth-metrics">
+                    {stealth.sticky_established !== undefined && (
+                      <span className="check-item">
+                        <i>{tr("粘性建立")}</i>
+                        <b className={stealth.sticky_established ? "ok" : "skip"}>
+                          {stealth.sticky_established ? tr("已建立") : tr("未建立")}
+                        </b>
+                      </span>
+                    )}
+                    {stealth.negative_token_jump !== undefined && (
+                      <span className="check-item">
+                        <i>{tr("负增长检测")}</i>
+                        <b className={stealth.negative_token_jump ? "no" : "ok"}>
+                          {stealth.negative_token_jump ? tr("检出负增长") : tr("无异常")}
+                        </b>
+                      </span>
+                    )}
+                    {stealth.sticky_sig_flip !== undefined && (
+                      <span className="check-item">
+                        <i>{tr("断签检测")}</i>
+                        <b className={stealth.sticky_sig_flip ? "no" : "ok"}>
+                          {stealth.sticky_sig_flip ? tr("检出断签") : tr("无异常")}
+                        </b>
+                      </span>
+                    )}
+                  </div>
+                )}
+                {stealth.pool_named_model ? (
+                  <div className="meta-row stealth-pool-row">
+                    <span>
+                      {tr("底层池暴露型号")} <code>{stealth.pool_named_model}</code>
+                    </span>
+                  </div>
+                ) : null}
+                {stealth.reason ? <p className="muted">{translateError(stealth.reason, tr)}</p> : null}
+                {stealth.note ? <p className="muted">{translateError(stealth.note, tr)}</p> : null}
+                {turns.length > 0 && (
+                  <details className="fold stealth-turns-fold">
+                    <summary>{tr("查看各轮会话明细（{n} 轮）", { n: turns.length })}</summary>
+                    <p className="stealth-scroll-hint">{tr("左右滑动查看完整表格")}</p>
+                    <div className="table-wrap stealth-table-wrap">
+                      <table className="cache-table stealth-table">
+                        <thead>
+                          <tr>
+                            <th>{tr("轮次 / 角色")}</th>
+                            <th>{tr("估算输入")}</th>
+                            <th>{tr("计费输入")}</th>
+                            <th>{tr("缓存读 / 写")}</th>
+                            <th>{tr("输出")}</th>
+                            <th>{tr("签名")}</th>
+                            <th>{tr("耗时")}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {turns.map((row, idx) => (
+                            <tr key={`${row.turn}-${row.role}-${idx}`}>
+                              <td>
+                                <span
+                                  className="inflation-range-tag"
+                                  title={
+                                    [row.resp_model, row.msg_id_prefix, row.status ? `HTTP ${row.status}` : ""]
+                                      .filter(Boolean)
+                                      .join(" · ") || undefined
+                                  }
+                                >
+                                  <i>T{row.turn}</i>
+                                  {trStealthRole(row.role, tr)}
+                                </span>
+                                {row.resp_model ? (
+                                  <small className="stealth-turn-sub">{row.resp_model}</small>
+                                ) : null}
+                              </td>
+                              {row.err ? (
+                                <td colSpan={6} className="inflation-row-err">
+                                  <span
+                                    className={
+                                      row.role === "t3b_cap_probe" && (row.status === 400 || row.status === 422)
+                                        ? "muted"
+                                        : "bad"
+                                    }
+                                  >
+                                    {row.status ? `HTTP ${row.status}` : tr("请求失败")}
+                                  </span>
+                                  <span>{translateError(row.err, tr)}</span>
+                                </td>
+                              ) : (
+                                <>
+                                  <td>{fmtInt(row.est_in)}</td>
+                                  <td title={`input_tokens=${row.input_tokens}`}>
+                                    {fmtInt(row.billed_in)}
+                                  </td>
+                                  <td>
+                                    {fmtInt(row.cache_read)} / {fmtInt(row.cache_write)}
+                                  </td>
+                                  <td>{fmtInt(row.output_tokens)}</td>
+                                  <td>
+                                    {row.has_sig === true ? (
+                                      <span className="inflation-pct is-pill is-good">
+                                        {row.sig_len
+                                          ? tr("有 ({n} B)", { n: fmtInt(row.sig_len) })
+                                          : tr("有")}
+                                      </span>
+                                    ) : row.has_sig === false ? (
+                                      <span className="inflation-pct is-pill is-muted">{tr("无")}</span>
+                                    ) : (
+                                      "—"
+                                    )}
+                                  </td>
+                                  <td>{fmtInt(row.ms)} ms</td>
+                                </>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </details>
+                )}
+              </>
+            );
+          })()}
         </section>
       )}
       {showTokenInflation && (

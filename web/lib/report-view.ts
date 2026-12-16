@@ -506,6 +506,31 @@ const ANTICHEAT_CODE_TABLE: Record<string, Omit<AntiCheatCodeMeta, "code">> = {
     label: "本地模拟篡改拒签报错",
     tip: "篡改签名报错文本命中本地模拟拦截规则特征。",
   },
+  thinking_shim_forged_400: {
+    tier: "B",
+    label: "伪造篡改拒签垫片",
+    tip: "篡改思维链签名后触发代理伪造的 HTTP 400 拒签垫片，非官方原生签名校验。",
+  },
+  jev_identity_model_split: {
+    tier: "B",
+    label: "同单物理身份模型分裂",
+    tip: "同一次检测内不同物理探针暴露相互冲突的底层模型型号，确认为按探针定向分流或换芯。",
+  },
+  jev_sticky_token_drop: {
+    tier: "B",
+    label: "同会话输入 Token 异常负增长",
+    tip: "同一多轮粘性会话追加上下文后上游计费输入 Token 反向减少，暴露中途切池或请求分流劫持。",
+  },
+  jev_sticky_sig_switch: {
+    tier: "B",
+    label: "粘性会话中途切池断签",
+    tip: "同一粘性会话前序轮次具备原生思考签名，切换敏感探针后签名骤失，暴露中途切池分流。",
+  },
+  jev_selective_injection_split: {
+    tier: "B",
+    label: "跨探针选择性注入分流",
+    tip: "同单内不同探针呈现系统性的隐藏注入/开销分叉，确认为针对特定探针的选择性分流。",
+  },
   pelican_static_replay: {
     tier: "B",
     label: "鹈鹕画图静态模板本地回放",
@@ -801,6 +826,15 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
       );
     }
   }
+  const acWarnings = ac?.warnings ?? [];
+  if (acWarnings.length > 0) {
+    add(
+      "note",
+      "反作弊待观察提示（{n} 项，不计分不判假）",
+      { n: acWarnings.length },
+      "anticheat-warnings",
+    );
+  }
   const visionOCRHit = detectVisionOCRInjection(v.vision);
   const hasVisionOCRSig = Boolean(ac?.signals?.some((s) => s.code === "vision_ocr_injection"));
   if (visionOCRHit && !hasVisionOCRSig) {
@@ -939,6 +973,31 @@ export function reportVerdict(v: DetectVerdict, fp: FingerprintState, model?: st
         b: gpo.hard_total,
       }, "gpt_official");
     }
+  }
+  const idSig = v.identity_signals;
+  if (idSig && idSig.status === "split" && !acCodes.has("jev_identity_model_split")) {
+    const models = (idSig.split_models ?? []).filter(Boolean).join(" / ");
+    add(
+      "bad",
+      models ? "API 物理身份检出同单模型分裂（{models}）" : "API 物理身份检出同单模型分裂",
+      models ? { models } : undefined,
+      "identity_signals",
+    );
+  }
+  const stealth = v.stealth_session;
+  if (
+    stealth &&
+    stealth.status === "split_confirmed" &&
+    !acCodes.has("jev_sticky_token_drop") &&
+    !acCodes.has("jev_sticky_sig_switch")
+  ) {
+    const poolModel = (stealth.pool_named_model || "").trim();
+    add(
+      "bad",
+      poolModel ? "同会话粘性检测检出中途分流（底层池暴露 {model}）" : "同会话粘性检测检出中途分流",
+      poolModel ? { model: poolModel } : undefined,
+      "stealth_session",
+    );
   }
   const ti = v.token_inflation;
   if (ti && !ti.error && ti.status === "inflated") {
@@ -1366,9 +1425,11 @@ function hasAnySectionData(v: DetectVerdict | null | undefined): boolean {
       v.gpt_official ||
       v.tokenizer ||
       v.identity_signals ||
+      v.stealth_session ||
       v.token_inflation ||
       v.pelican ||
-      v.anticheat?.detected,
+      v.anticheat?.detected ||
+      (v.anticheat?.warnings?.length ?? 0) > 0,
   );
 }
 

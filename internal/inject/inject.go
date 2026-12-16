@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
 	"math"
 	"sort"
 	"strings"
@@ -141,11 +142,19 @@ func Measure(ctx context.Context, gw gateway.Client, model string, timeout ...in
 func measureClaudeThreshold(ctx context.Context, gw gateway.Client, model string, seconds int) (Result, error) {
 	nominal := claudeNominal(model)
 	r := Result{MaxScore: 10, Mode: "cache_threshold", Nominal: nominal, Note: "Claude 按缓存首写阈值反推隐藏前缀。"}
-	phrase := randomCacheProbePhrase()
+	lo, hi, maxHi := 0, 200, 2400
+	if nominal >= 4096 {
+		hi, maxHi = 1500, 4800
+	} else if nominal >= 2048 {
+		hi = 600
+	}
+	// Pre-generate one polymorphic architecture RFC per run so binary-search
+	// probes scale monotonically (~22 bytes per rep) without static phrase repetition.
+	baseDoc := polygen.TechDoc((maxHi * 22 / 4) + 128)
 	points := []Point{}
 	probe := func(reps int) (int, error) {
-		nonce := fmt.Sprintf("%x", time.Now().UnixNano())
-		text := phrase + " " + nonce + " " + strings.TrimSpace(strings.Repeat(phrase+" ", reps))
+		nonce := polygen.RandomHex(8)
+		text := claudeProbeText(baseDoc, nonce, reps)
 		m, err := gw.CallMessages(ctx, gateway.CallRequest{
 			Model: model, Prompt: "Reply OK", MaxTokens: 4, TimeoutSeconds: seconds,
 			System: []gateway.SystemBlock{{Text: text, CacheControl: &gateway.CacheControl{}}},
@@ -159,12 +168,6 @@ func measureClaudeThreshold(ctx context.Context, gw gateway.Client, model string
 		write := m.CacheCreation5m + m.CacheCreation1h
 		points = append(points, Point{N: len(text), Input: m.InputTokens, Total: m.InputTokens + write + m.CacheRead, Write: write})
 		return write, nil
-	}
-	lo, hi, maxHi := 0, 200, 2400
-	if nominal >= 4096 {
-		hi, maxHi = 1500, 4800
-	} else if nominal >= 2048 {
-		hi = 600
 	}
 	wrote, err := probe(hi)
 	if err != nil {
@@ -270,7 +273,8 @@ func measureClaudeThreshold(ctx context.Context, gw gateway.Client, model string
 func measureGPTThreshold(ctx context.Context, gw gateway.Client, model string, seconds int) (Result, error) {
 	r := Result{MaxScore: 10, Mode: "cache_threshold", Nominal: gptNominal, Note: "GPT 按缓存首写/首读阈值反推隐藏前缀。"}
 	promptCacheKey := randomCacheKey()
-	phrase := randomCacheProbePhrase()
+	// Pre-generate one polymorphic architecture RFC per run (covering up to 840 reps * 12 bytes = 10,080 bytes).
+	baseDoc := polygen.TechDoc(840*3 + 128)
 	effort := gptProbeEffort(model)
 	points := make([]Point, 0, 12)
 	recordPoint := func(pt Point) {
@@ -283,7 +287,7 @@ func measureGPTThreshold(ctx context.Context, gw gateway.Client, model string, s
 		points = append(points, pt)
 	}
 	probeWithTag := func(reps int, warm bool, nonce, warmPrompt string) (Point, bool, error) {
-		text := gptProbeText(phrase, nonce, reps)
+		text := gptProbeText(baseDoc, nonce, reps)
 		prompt := "Reply OK-1"
 		if warm {
 			prompt = warmPrompt
@@ -557,7 +561,7 @@ func measureGPTThreshold(ctx context.Context, gw gateway.Client, model string, s
 		}
 		floorSuffix = " 隐藏前缀已达或超过 1,024 token。"
 	}
-	if visible, ok := estimateVisibleInjection(points, gptNominal, hitFloor || lo == 0, 0, 0.14); ok && visible > hidden {
+	if visible, ok := estimateVisibleInjection(points, gptNominal, hitFloor || lo == 0, 0, 0.25); ok && visible > hidden {
 		r.Mode = "visible_injection"
 		r.Inj = visible
 		score := InjectionScore(visible)
@@ -575,27 +579,6 @@ func measureGPTThreshold(ctx context.Context, gw gateway.Client, model string, s
 	return r, nil
 }
 
-// cacheProbePhrases holds neutral 3-word phrases with identical 21-char
-// length (22 chars with trailing space, 3 BPE tokens each) so randomizing the
-// cache-probe filler per run preserves exact token scaling while removing the
-// static "cache threshold probe" fingerprint.
-var cacheProbePhrases = []string{
-	"prefix context buffer",
-	"session memory window",
-	"prompt segment sample",
-	"context window marker",
-	"history block section",
-	"request layout record",
-}
-
-func randomCacheProbePhrase() string {
-	var b [1]byte
-	if _, err := rand.Read(b[:]); err == nil {
-		return cacheProbePhrases[int(b[0])%len(cacheProbePhrases)]
-	}
-	return cacheProbePhrases[int(time.Now().UnixNano())%len(cacheProbePhrases)]
-}
-
 func randomCacheKey() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err == nil {
@@ -607,12 +590,38 @@ func randomCacheKey() string {
 	return randomHex() + randomHex()
 }
 
-func gptProbeText(phrase, nonce string, reps int) string {
-	base := phrase + " " + nonce
-	if reps <= 0 {
-		return base
+func sliceDocByBytes(doc string, targetBytes int) string {
+	if targetBytes <= 0 || doc == "" {
+		return ""
 	}
-	return base + " " + strings.TrimSpace(strings.Repeat(phrase+" ", reps))
+	if targetBytes >= len(doc) {
+		return doc
+	}
+	cut := targetBytes
+	limit := cut + 24
+	if limit > len(doc) {
+		limit = len(doc)
+	}
+	for cut < limit && doc[cut] != ' ' && doc[cut] != '\n' {
+		cut++
+	}
+	return strings.TrimRight(doc[:cut], " \t")
+}
+
+func claudeProbeText(baseDoc, nonce string, reps int) string {
+	header := "Ref: " + nonce
+	if reps <= 0 {
+		return header
+	}
+	return header + "\n\n" + sliceDocByBytes(baseDoc, reps*22)
+}
+
+func gptProbeText(baseDoc, nonce string, reps int) string {
+	header := "Ref: " + nonce
+	if reps <= 0 {
+		return header
+	}
+	return header + "\n\n" + sliceDocByBytes(baseDoc, reps*12)
 }
 
 func gptPointTotal(m gateway.Metrics) int {

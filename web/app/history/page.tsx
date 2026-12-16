@@ -18,6 +18,7 @@ import {
   effectiveInjection,
   getAllSiteAliases,
   getSiteAlias,
+  hasDecisiveAntiCheat,
   parseReportID,
   presentedTotal,
   reportPath,
@@ -102,7 +103,7 @@ function summarizeReportForPK(
   const score = presented ? Math.round(presented.score) : null;
   const rv = reportVerdict(v, fp, rep.model || "");
   const cheated = Boolean(
-    v.anticheat?.detected ||
+    hasDecisiveAntiCheat(v.anticheat) ||
       v.thinking?.sig_forged ||
       v.thinking?.replay_confessed ||
       detectVisionOCRInjection(v.vision) ||

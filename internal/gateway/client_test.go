@@ -96,8 +96,11 @@ func TestCallMessagesFullMetrics(t *testing.T) {
 	if got := hdr.Get("content-type"); got != "application/json" {
 		t.Errorf("content-type = %q", got)
 	}
-	if got := hdr.Get("user-agent"); got != DefaultUA {
-		t.Errorf("user-agent = %q, want %q", got, DefaultUA)
+	if got := hdr.Get("user-agent"); !strings.HasPrefix(got, "anthropic-sdk-") {
+		t.Errorf("user-agent = %q, want anthropic-sdk-*", got)
+	}
+	if got := hdr.Get("x-app"); got != "" {
+		t.Errorf("non-mimic x-app = %q, want empty", got)
 	}
 
 	if req.Model != "claude-x" {
@@ -118,6 +121,12 @@ func TestCallMessagesFullMetrics(t *testing.T) {
 
 	if m.Status != 200 {
 		t.Errorf("Status = %d", m.Status)
+	}
+	if m.ResponseID != "msg_01" {
+		t.Errorf("ResponseID = %q, want msg_01", m.ResponseID)
+	}
+	if m.ResponseModel != "claude-x" {
+		t.Errorf("ResponseModel = %q, want claude-x", m.ResponseModel)
 	}
 	if m.Ms < 0 {
 		t.Errorf("Ms = %d, want >= 0", m.Ms)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
 )
 
 // Result mirrors the fields the deep checks read from a Messages response.
@@ -141,6 +142,7 @@ func binding(ctx context.Context, c Caller, model string, opts Options, timeoutS
 	if strings.TrimSpace(priorUser) == "" {
 		priorUser = "请仔细分析后，必须调用 get_weather 查询北京天气。"
 	}
+	toolID := polygen.RandomToolID()
 	body := map[string]any{
 		"model":      model,
 		"max_tokens": 4096,
@@ -163,10 +165,10 @@ func binding(ctx context.Context, c Caller, model string, opts Options, timeoutS
 			map[string]any{"role": "user", "content": priorUser},
 			map[string]any{"role": "assistant", "content": []any{
 				map[string]any{"type": "thinking", "thinking": opts.ThinkingText, "signature": opts.Signature},
-				map[string]any{"type": "tool_use", "id": "toolu_bdrk_01EbDQrcMUtxWVRDawp6yUfx", "name": "get_weather", "input": map[string]string{"city": "北京"}},
+				map[string]any{"type": "tool_use", "id": toolID, "name": "get_weather", "input": map[string]string{"city": "北京"}},
 			}},
 			map[string]any{"role": "user", "content": []any{
-				map[string]any{"type": "tool_result", "tool_use_id": "toolu_bdrk_01EbDQrcMUtxWVRDawp6yUfx", "content": "sunny, 26C"},
+				map[string]any{"type": "tool_result", "tool_use_id": toolID, "content": "sunny, 26C"},
 			}},
 		},
 	}
@@ -318,23 +320,23 @@ func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 		"messages": []any{
 			map[string]any{
 				"role":    "user",
-				"content": "Please review warehouse dispatch log batch 1 and confirm receipt:\n\n" + compactCorpus(batch1Tok),
+				"content": "Please review architecture RFC batch 1 and confirm receipt:\n\n" + compactCorpus(batch1Tok),
 			},
 			map[string]any{
 				"role":    "assistant",
-				"content": "Received batch 1 and indexed the dispatch records. Ready for batch 2.",
+				"content": "Received batch 1 and indexed the architecture sections. Ready for batch 2.",
 			},
 			map[string]any{
 				"role":    "user",
-				"content": "Please review warehouse dispatch log batch 2 and confirm receipt:\n\n" + compactCorpus(batch2Tok),
+				"content": "Please review architecture RFC batch 2 and confirm receipt:\n\n" + compactCorpus(batch2Tok),
 			},
 			map[string]any{
 				"role":    "assistant",
-				"content": "Received batch 2 and indexed the dispatch records. Ready for your summary request.",
+				"content": "Received batch 2 and indexed the architecture sections. Ready for your summary request.",
 			},
 			map[string]any{
 				"role":    "user",
-				"content": "Summarize the overall shipment status from batches 1 and 2 in one sentence.",
+				"content": "Summarize the main rollout readiness considerations from batches 1 and 2 in one sentence.",
 			},
 		},
 		"context_management": map[string]any{
@@ -377,19 +379,11 @@ func compact(ctx context.Context, c Caller, model string, timeoutSeconds int) Ch
 	return check
 }
 
-// compactCorpus builds a record list long enough to reliably cross token
-// thresholds on both legacy (~4.76 chars/tok) and newer (~3.8 chars/tok)
-// Claude tokenizers.
+// compactCorpus builds polymorphic architecture/RFC prose long enough to
+// reliably cross token thresholds on both legacy (~4.76 chars/tok) and newer
+// (~3.8 chars/tok) Claude tokenizers.
 func compactCorpus(tokens int) string {
-	target := tokens * 6
-	var b strings.Builder
-	b.Grow(target + 256)
-	line := 0
-	for b.Len() < target {
-		line++
-		fmt.Fprintf(&b, "Record %d: the quick brown fox jumps over the lazy dog near warehouse %d, shipment status pending, priority level %d.\n", line, line%97, line%5)
-	}
-	return b.String()
+	return polygen.TechDoc((tokens * 3) / 2)
 }
 
 // unstable marks statuses that say nothing about channel authenticity: outages,

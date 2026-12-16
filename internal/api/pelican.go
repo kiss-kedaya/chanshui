@@ -164,7 +164,11 @@ func (s *Server) runPelicanProbe(
 
 	maxTokens := pelicanMaxTokens(q.Model, g.ProtocolFor(q.Model))
 	callPelican := func(p string, h []gateway.ConversationMessage, mt int) (gateway.Metrics, error) {
-		return g.CallMessages(ctx, gateway.CallRequest{
+		probeTag := "pelican"
+		if !bindKLine {
+			probeTag = "pelican:dynamic_code"
+		}
+		return g.CallMessages(gateway.WithProbeTag(ctx, probeTag), gateway.CallRequest{
 			Model:                 q.Model,
 			Prompt:                p,
 			History:               h,

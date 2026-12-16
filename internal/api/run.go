@@ -22,6 +22,8 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/integrity"
 	"github.com/kiss-kedaya/chanshui/internal/iq"
 	"github.com/kiss-kedaya/chanshui/internal/knowledge"
+	"github.com/kiss-kedaya/chanshui/internal/polygen"
+	"github.com/kiss-kedaya/chanshui/internal/stealthsession"
 	"github.com/kiss-kedaya/chanshui/internal/thinking"
 	"github.com/kiss-kedaya/chanshui/internal/tokeninflation"
 	"github.com/kiss-kedaya/chanshui/internal/tokenizer"
@@ -697,6 +699,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	g, clientErr := s.client(q)
 	if clientErr == nil {
 		g.Usage = &gateway.UsageTracker{}
+		g.Telemetry = &gateway.TelemetryTracker{}
 		t.mu.Lock()
 		t.usageTracker = g.Usage
 		switch t.Verdict.ClientMimic {
@@ -725,6 +728,16 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			s.persist(t)
 		}
 	}
+	isSingleSectionAPI := t.Source == "api" && selected != nil && len(selected) <= 1
+	if clientErr == nil && runs == 0 && !q.IQVisionOnly && !isSingleSectionAPI &&
+		(selected == nil || selected["injection"] || selected["cache"] || selected["thinking"]) && ctx.Err() == nil {
+		stealthRes := stealthsession.Run(ctx, cloneClientIdentity(g), q.Model, q.Timeout)
+		t.mu.Lock()
+		t.Verdict.Stealth = sanitize(stealthRes, q.Key)
+		t.refreshUsageLocked()
+		t.mu.Unlock()
+		s.persist(t)
+	}
 	var wg sync.WaitGroup
 	jobWithSignal := func(id string, f func() (any, error), signal chan struct{}) {
 		if selected != nil && !selected[id] {
@@ -736,6 +749,13 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			if s.opts.HTTP == nil && q.Concurrency == 0 {
+				delay := time.Duration(polygen.RandomCapMaxTokens(30, 180)) * time.Millisecond
+				select {
+				case <-time.After(delay):
+				case <-ctx.Done():
+				}
+			}
 			start := time.Now()
 			t.mu.Lock()
 			for i := range t.Probes {
@@ -823,7 +843,9 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		jobWithSignal(id, f, nil)
 	}
 	fingerprintStarted := make(chan struct{})
-	jobWithSignal("fingerprint", func() (any, error) { return s.numericCore(ctx, cloneClientIdentity(g), q, true) }, fingerprintStarted)
+	jobWithSignal("fingerprint", func() (any, error) {
+		return s.numericCore(gateway.WithProbeTag(ctx, "fingerprint"), cloneClientIdentity(g), q, true)
+	}, fingerprintStarted)
 	// Give the fingerprint probes the first upstream slots with a jittered
 	// delay (30–120ms) so fan-out shapes do not form a static timing signature.
 	<-fingerprintStarted
@@ -833,7 +855,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	case <-ctx.Done():
 	}
 	job("injection", func() (any, error) {
-		v, e := inject.Measure(ctx, cloneClientIdentity(g), q.Model, q.Timeout)
+		v, e := inject.Measure(gateway.WithProbeTag(ctx, "injection"), cloneClientIdentity(g), q.Model, q.Timeout)
 		if e != nil {
 			return map[string]any{"error": e.Error(), "points": v.Points}, e
 		}
@@ -841,7 +863,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	})
 	if (q.Cache || (selected != nil && selected["cache"])) && !q.Conversation {
 		job("cache", func() (any, error) {
-			v, e := cachecheck.Measure(ctx, cloneClientIdentity(g), q.Model, q.Timeout)
+			v, e := cachecheck.Measure(gateway.WithProbeTag(ctx, "cache"), cloneClientIdentity(g), q.Model, q.Timeout)
 			if e != nil {
 				return v, e
 			}
@@ -861,7 +883,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	} else {
 		job("tools", func() (any, error) {
 			defer close(toolsDone)
-			res, err := capability.Tools(ctx, cloneClientIdentity(g), q.Model, q.Timeout)
+			res, err := capability.Tools(gateway.WithProbeTag(ctx, "tools"), cloneClientIdentity(g), q.Model, q.Timeout)
 			if id := extractCapabilityToolID(res); id != "" {
 				dsMu.Lock()
 				dsToolCallID = id
@@ -875,9 +897,10 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	} else {
 		job("web", func() (any, error) {
 			defer close(webDone)
+			webCtx := gateway.WithProbeTag(ctx, "web")
 			wgClient := cloneClientIdentity(g)
 			if integrity.ModelFamily(q.Model) == "deepseek" {
-				res, err := capability.DeepSeekSearch(ctx, wgClient, q.Timeout)
+				res, err := capability.DeepSeekSearch(webCtx, wgClient, q.Timeout)
 				if res.Status == "pass" || res.Status == "fail" || res.Status == "unsupported" {
 					p := res.Pass != nil && *res.Pass
 					dsMu.Lock()
@@ -887,7 +910,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 				}
 				return res, err
 			}
-			return capability.Web(ctx, wgClient, q.Model, q.Timeout)
+			return capability.Web(webCtx, wgClient, q.Model, q.Timeout)
 		})
 	}
 	if gateway.IsDeepSeek(q.Model) {
@@ -913,35 +936,35 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 				SearchDetail: dsSearchDetail,
 			}
 			dsMu.Unlock()
-			return deepseekcheck.Run(ctx, deepseekAdapter{cloneClientIdentity(g)}, q.Model, opts, q.Timeout), nil
+			return deepseekcheck.Run(gateway.WithProbeTag(ctx, "deepseek_official"), deepseekAdapter{cloneClientIdentity(g)}, q.Model, opts, q.Timeout), nil
 		})
 	}
 	if gateway.IsKimi(q.Model) {
 		job("kimi_kvv", func() (any, error) {
-			return kimicheck.Run(ctx, kimiAdapter{cloneClientIdentity(g)}, q.Model, q.Timeout), nil
+			return kimicheck.Run(gateway.WithProbeTag(ctx, "kimi_kvv"), kimiAdapter{cloneClientIdentity(g)}, q.Model, q.Timeout), nil
 		})
 	}
 	if gateway.IsGPTCacheModel(q.Model) {
 		job("gpt_official", func() (any, error) {
-			return gptcheck.Run(ctx, cloneClientIdentity(g), q.Model, q.Timeout), nil
+			return gptcheck.Run(gateway.WithProbeTag(ctx, "gpt_official"), cloneClientIdentity(g), q.Model, q.Timeout), nil
 		})
 	}
 	job("knowledge", func() (any, error) {
-		v, e := knowledge.Check(ctx, cloneClientIdentity(g), q.Model, q.Timeout)
+		v, e := knowledge.Check(gateway.WithProbeTag(ctx, "knowledge"), cloneClientIdentity(g), q.Model, q.Timeout)
 		if e != nil {
 			return v, e
 		}
 		return v, nil
 	})
 	job("token_inflation", func() (any, error) {
-		v, e := tokeninflation.Run(ctx, cloneClientIdentity(g), q.Model, q.Timeout)
+		v, e := tokeninflation.Run(gateway.WithProbeTag(ctx, "token_inflation"), cloneClientIdentity(g), q.Model, q.Timeout)
 		if e != nil {
 			return v, e
 		}
 		return v, nil
 	})
 	job("tokenizer", func() (any, error) {
-		v := tokenizer.Run(ctx, tokenizerAdapter{cloneClientIdentity(g)}, s.currentTokenizerBank(), q.Model, tokenizer.Options{
+		v := tokenizer.Run(gateway.WithProbeTag(ctx, "tokenizer"), tokenizerAdapter{cloneClientIdentity(g)}, s.currentTokenizerBank(), q.Model, tokenizer.Options{
 			Concurrency:    4,
 			MaxProbes:      12,
 			TimeoutSeconds: q.Timeout,
@@ -1030,7 +1053,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 				seed, ok := bestQuestionSeed(t.questions, freshAnswers)
 				t.mu.Unlock()
 				if ok {
-					v, e := thinking.CheckWithSeed(ctx, adapter, q.Model, seed)
+					v, e := thinking.CheckWithSeed(gateway.WithProbeTag(ctx, "thinking"), adapter, q.Model, seed)
 					if e != nil {
 						return map[string]string{"error": e.Error(), "reason": "请求失败，不能据此判定思考被清空"}, e
 					}
@@ -1042,7 +1065,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 					return v, nil
 				}
 			}
-			v, e := thinking.Check(ctx, adapter, q.Model)
+			v, e := thinking.Check(gateway.WithProbeTag(ctx, "thinking"), adapter, q.Model)
 			if e != nil {
 				return map[string]string{"error": e.Error(), "reason": "请求失败，不能据此判定思考被清空"}, e
 			}
@@ -1085,7 +1108,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 				}
 				t.mu.Unlock()
 			}
-			v := identity.Run(ctx, identityAdapter{cloneClientIdentity(g)}, q.Model, identity.Options{
+			v := identity.Run(gateway.WithProbeTag(ctx, "identity_signals"), identityAdapter{cloneClientIdentity(g)}, q.Model, identity.Options{
 				Protocol:         g.ProtocolFor(q.Model),
 				ThinkingSigs:     sigs,
 				TimeoutSeconds:   q.Timeout,
@@ -1103,7 +1126,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		if item, ok := visionQuestion(t.questions); ok {
 			job("vision", func() (any, error) {
 				defer close(visionDone)
-				v, e := s.askQuestion(ctx, cloneClientIdentity(g), q, item)
+				v, e := s.askQuestion(gateway.WithProbeTag(ctx, "vision"), cloneClientIdentity(g), q, item)
 				if v.Skipped {
 					e = nil
 				}
@@ -1153,7 +1176,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			visionSeedMu.Lock()
 			seed := visionSeed
 			visionSeedMu.Unlock()
-			return s.runPelicanProbe(ctx, cloneClientIdentity(g), q, taskIDForPelican, taskSourceForPelican, taskCreatedForPelican, taskExpiresForPelican, seed)
+			return s.runPelicanProbe(gateway.WithProbeTag(ctx, "pelican"), cloneClientIdentity(g), q, taskIDForPelican, taskSourceForPelican, taskCreatedForPelican, taskExpiresForPelican, seed)
 		})
 	}
 	wg.Wait()
@@ -1185,7 +1208,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			prior = thinking.ProbePrompt()
 		}
 		deepStart := time.Now()
-		v, e := claudecheck.RunWithOptions(ctx, deepAdapter{g, q.Timeout}, q.Model, claudecheck.Options{
+		v, e := claudecheck.RunWithOptions(gateway.WithProbeTag(ctx, "claude_deep"), deepAdapter{g, q.Timeout}, q.Model, claudecheck.Options{
 			Signature:           sig,
 			SignatureCapturedAt: sigCapturedAt,
 			ThinkingText:        thinkingText,
@@ -1217,7 +1240,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			}
 		}
 		cacheStart := time.Now()
-		cv := cacheforce.Run(ctx, cacheForceAdapter{cloneClientIdentity(g)}, q.Model, q.Timeout)
+		cv := cacheforce.Run(gateway.WithProbeTag(ctx, "cache_force"), cacheForceAdapter{cloneClientIdentity(g)}, q.Model, q.Timeout)
 		t.mu.Lock()
 		t.Verdict.ForceCache = sanitize(cv, q.Key)
 		for i := range t.Probes {
@@ -1251,7 +1274,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 	t.mu.Lock()
 	lines := t.buildIQVerdict(true)
 	sections := taskSections(t, selected)
-	if ac := evaluateAntiCheatWithReplay(t.Verdict, q.Model, replayHit); ac != nil && ac.Detected {
+	if ac := evaluateAntiCheatWithTelemetry(t.Verdict, q.Model, replayHit, g.Telemetry.Snapshot()); ac != nil && (ac.Detected || len(ac.Warnings) > 0) {
 		t.Verdict.AntiCheat = sanitize(ac, q.Key)
 	}
 	t.Verdict.Integrity = buildIntegrity(t.Verdict, lines, q.Model, sections)
@@ -1609,8 +1632,9 @@ func (s *Server) preflight(ctx context.Context, g *gateway.Client, q Request) (m
 	if timeout <= 0 || timeout > 20 {
 		timeout = 20
 	}
+	preflightCtx := gateway.WithProbeTag(ctx, "hi_usage")
 	probeReq := gateway.CallRequest{Model: q.Model, Prompt: "hi", MaxTokens: 8, Stream: g.ProtocolFor(q.Model) == "responses", TimeoutSeconds: timeout, SuppressDefaultEffort: true}
-	m, err := g.CallMessages(ctx, probeReq)
+	m, err := g.CallMessages(preflightCtx, probeReq)
 	if err != nil {
 		if ctx.Err() == nil && isHardDeadHostError(err.Error()) {
 			return "", "", "整单失败：" + gateway.FriendlyError(0, err.Error(), 1)
@@ -1622,7 +1646,7 @@ func (s *Server) preflight(ctx context.Context, g *gateway.Client, q Request) (m
 		case gate == gateway.ClientGateClaudeCode && g.ProtocolFor(q.Model) == "messages":
 			mimic := *g
 			mimic.ClaudeCodeMimic = true
-			m2, err2 := mimic.CallMessages(ctx, probeReq)
+			m2, err2 := mimic.CallMessages(preflightCtx, probeReq)
 			if err2 == nil && m2.Status == 200 && m2.Err == "" && gateway.ClassifyPreflightClientGate(m2) == gateway.ClientGateNone {
 				*g = mimic
 				return "claude_code", "上游仅允许官方 Claude Code 客户端，已自动启用兼容模拟完成检测；hi 用量、行为注入与上下文注入已自动补偿或跳过。", ""
@@ -1631,7 +1655,7 @@ func (s *Server) preflight(ctx context.Context, g *gateway.Client, q Request) (m
 		case gate == gateway.ClientGateCodex && g.ProtocolFor(q.Model) != "messages":
 			mimic := *g
 			mimic.CodexCLIMimic = true
-			m2, err2 := mimic.CallMessages(ctx, probeReq)
+			m2, err2 := mimic.CallMessages(preflightCtx, probeReq)
 			if err2 == nil && m2.Status == 200 && m2.Err == "" && gateway.ClassifyPreflightClientGate(m2) == gateway.ClientGateNone {
 				*g = mimic
 				return "codex_cli", "上游仅允许官方 Codex 客户端，已自动启用兼容请求头模拟完成检测。", ""
@@ -1860,16 +1884,11 @@ const convSystem = "禁止使用任何工具。如遇简单编码题面（URL、
 // from usage. Pad the conversation above 512 so the first turn already writes
 // instead of leaving the first two rows at zero. Haiku needs a larger block.
 func convWarmup(model string) string {
-	n := 40
+	targetTokens := 650
 	if strings.Contains(strings.ToLower(model), "haiku") {
-		n = 160
+		targetTokens = 2400
 	}
-	var b strings.Builder
-	b.WriteString("Fixed cache warm-up block; ignore it when answering.\n")
-	for i := 1; i <= n; i++ {
-		fmt.Fprintf(&b, "Cache warm-up sentence %03d stays byte-for-byte identical.\n", i)
-	}
-	return b.String()
+	return polygen.TechDoc(targetTokens)
 }
 
 // convSmallTalk is the unrelated chat dropped in after Q3 and after Q6. A
@@ -1962,7 +1981,8 @@ func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Cli
 	canFallbackThinking := func(m gateway.Metrics) bool {
 		return m.StopReason != "max_tokens" && m.StopReason != "length" && !strings.EqualFold(m.StopReason, "refusal")
 	}
-	call := func(prompt string, max int, thinking *gateway.ThinkingConfig) (gateway.Metrics, string, int64, bool) {
+	call := func(tag, prompt string, max int, thinking *gateway.ThinkingConfig) (gateway.Metrics, string, int64, bool) {
+		turnCtx := gateway.WithProbeTag(ctx, tag)
 		req := gateway.CallRequest{Model: q.Model, Prompt: prompt, MaxTokens: max, Stream: true, TimeoutSeconds: q.Timeout, Thinking: thinking,
 			History: append([]gateway.ConversationMessage(nil), history...), System: system}
 		if protocol == "messages" {
@@ -1971,7 +1991,7 @@ func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Cli
 			req.PromptCacheKey = promptCacheKey
 		}
 		start := time.Now()
-		m, e := g.CallMessages(ctx, req)
+		m, e := g.CallMessages(turnCtx, req)
 		if e != nil {
 			m.Err = e.Error()
 		}
@@ -1986,7 +2006,7 @@ func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Cli
 			plain := req
 			plain.Thinking = nil
 			plain.SuppressDefaultEffort = true
-			if m2, e2 := g.CallMessages(ctx, plain); e2 == nil && m2.Err == "" {
+			if m2, e2 := g.CallMessages(turnCtx, plain); e2 == nil && m2.Err == "" {
 				retried = true
 				m = m2
 				text = strings.TrimSpace(m2.Answer)
@@ -1998,7 +2018,11 @@ func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Cli
 		return m, text, time.Since(start).Milliseconds(), retried
 	}
 	turn := func(kind, id, title, prompt string, max int, thinking *gateway.ThinkingConfig) (gateway.Metrics, string) {
-		m, text, ms, retried := call(prompt, max, thinking)
+		tag := "iq:" + id
+		if id == "" {
+			tag = "iq:" + kind
+		}
+		m, text, ms, retried := call(tag, prompt, max, thinking)
 		record(kind, id, title, m, ms, redact(m.Err, q.Key), retried)
 		history = append(history,
 			gateway.ConversationMessage{Role: "user", Content: prompt},
@@ -2194,7 +2218,11 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 			req.Effort = "high"
 			req.SuppressDefaultEffort = false
 		}
-		return g.CallMessages(ctx, req)
+		probeTag := "iq:" + item.ID
+		if item.ID == "vision" {
+			probeTag = "vision"
+		}
+		return g.CallMessages(gateway.WithProbeTag(ctx, probeTag), req)
 	}
 	m, e := ask(false, "", "")
 	if e == nil && m.Err != "" {
@@ -2448,7 +2476,11 @@ func iqThinking(model string) *gateway.ThinkingConfig {
 }
 
 func cloneClientIdentity(g gateway.Client) gateway.Client {
-	g.ClientDeviceID, g.ClientSessionID = gateway.NewClientIdentity()
+	devID, sessID := gateway.NewClientIdentity()
+	if strings.TrimSpace(g.ClientDeviceID) == "" {
+		g.ClientDeviceID = devID
+	}
+	g.ClientSessionID = sessID
 	return g
 }
 

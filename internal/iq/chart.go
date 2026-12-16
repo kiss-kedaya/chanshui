@@ -26,6 +26,10 @@ const VisionChartV2Tag = "版式:v2-20bar-sum"
 // Same canvas and layout as the reference generator (make_test.py).
 const (
 	chartW, chartH  = 1360, 1000
+	chartV2MinW     = 1280
+	chartV2MaxW     = 1440
+	chartV2MinH     = 920
+	chartV2MaxH     = 1080
 	legacyChartBars = 40
 	chartBarsV2     = 20
 
@@ -34,6 +38,19 @@ const (
 	chartBodyMax, chartBodyMin = 18, 3
 	chartBodyMaxV2             = 28
 )
+
+type chartPalette struct {
+	bg   color.RGBA
+	up   color.RGBA
+	down color.RGBA
+	flat color.RGBA
+	grid color.RGBA
+	axis color.RGBA
+	ink  color.RGBA
+	sub  color.RGBA
+	box  color.RGBA
+	ban  color.RGBA
+}
 
 var (
 	chartUp   = color.RGBA{0, 146, 88, 255}
@@ -45,6 +62,51 @@ var (
 	chartSub  = color.RGBA{95, 101, 108, 255}
 	chartBox  = color.RGBA{24, 92, 190, 255}
 	chartBan  = color.RGBA{198, 40, 40, 255}
+
+	chartPalettes = []chartPalette{
+		{
+			bg:   color.RGBA{255, 255, 255, 255},
+			up:   chartUp,
+			down: chartDown,
+			flat: chartFlat,
+			grid: chartGrid,
+			axis: chartAxis,
+			ink:  chartInk,
+			sub:  chartSub,
+			box:  chartBox,
+			ban:  chartBan,
+		},
+		{
+			bg:   color.RGBA{248, 250, 252, 255},
+			up:   color.RGBA{16, 138, 82, 255},
+			down: color.RGBA{204, 48, 58, 255},
+			flat: color.RGBA{112, 120, 132, 255},
+			grid: color.RGBA{220, 226, 234, 255},
+			axis: color.RGBA{51, 65, 85, 255},
+			ink:  color.RGBA{25, 35, 50, 255},
+			sub:  color.RGBA{88, 100, 118, 255},
+			box:  color.RGBA{30, 78, 168, 255},
+			ban:  color.RGBA{185, 36, 42, 255},
+		},
+		{
+			bg:   color.RGBA{252, 251, 247, 255},
+			up:   color.RGBA{10, 140, 78, 255},
+			down: color.RGBA{210, 58, 48, 255},
+			flat: color.RGBA{124, 120, 114, 255},
+			grid: color.RGBA{230, 227, 218, 255},
+			axis: color.RGBA{66, 64, 60, 255},
+			ink:  color.RGBA{36, 34, 32, 255},
+			sub:  color.RGBA{102, 98, 92, 255},
+			box:  color.RGBA{28, 88, 162, 255},
+			ban:  color.RGBA{190, 42, 36, 255},
+		},
+	}
+
+	chartV2Titles = []string{
+		"Session Price Series (%d bars)",
+		"OHLC Daily Bars (%d)",
+		"Market Price Candles (%d bars)",
+	}
 )
 
 // Subset CJK faces (only the glyphs printed on the card) so the image renders
@@ -220,6 +282,10 @@ type chartRenderOpts struct {
 	bigCN       string
 	subEN       string
 	banEN2      string
+	title       string
+	width       int
+	height      int
+	palette     *chartPalette
 	yStep       int
 	yLabelEvery int
 	bodyMax     int
@@ -233,16 +299,32 @@ func drawLegacyChart(bars [][4]int) []byte {
 		bigCN:   fmt.Sprintf("把下图 %d 根K线的「收盘价个位数字」全部相加，只返回这个和，不要解释。", n),
 		subEN:   fmt.Sprintf("Sum the units digits of the %d closing prices. Reply with the number only.", n),
 		banEN2:  "no units, no explanation, no punctuation, no code block.   Example: close 127 -> 7",
+		title:   fmt.Sprintf("Daily K-Line Chart (%d bars)", n),
+		width:   chartW,
+		height:  chartH,
+		palette: &chartPalettes[0],
 		bodyMax: chartBodyMax,
 	})
 }
 
-func drawChartV2(bars [][4]int) []byte {
+func drawChartV2(bars [][4]int, seed int64) []byte {
 	n := len(bars)
+	// Deterministically derive canvas jitter, light palette, and title style
+	// from seed so every fresh run varies pixel geometry/hash while WithChartImage
+	// reproduces the exact same image from persisted report seeds.
+	styleRng := rand.New(rand.NewSource(seed ^ 0x51a7c2d9e3f1))
+	w := chartV2MinW + styleRng.Intn(chartV2MaxW-chartV2MinW+1)
+	h := chartV2MinH + styleRng.Intn(chartV2MaxH-chartV2MinH+1)
+	pal := chartPalettes[styleRng.Intn(len(chartPalettes))]
+	titleFmt := chartV2Titles[styleRng.Intn(len(chartV2Titles))]
 	return drawChartWith(bars, chartRenderOpts{
 		bigCN:       fmt.Sprintf("把下图 %d 根K线的「收盘价」全部相加，只返回这个整数和，不要解释。", n),
 		subEN:       fmt.Sprintf("Sum all %d closing prices. Reply with the integer sum only.", n),
 		banEN2:      "no units, no explanation, no punctuation, no code block.   Example: closes 100, 102 -> 202",
+		title:       fmt.Sprintf(titleFmt, n),
+		width:       w,
+		height:      h,
+		palette:     &pal,
 		yStep:       1,
 		yLabelEvery: 1,
 		bodyMax:     chartBodyMaxV2,
@@ -253,6 +335,33 @@ func drawChartV2(bars [][4]int) []byte {
 
 func drawChartWith(bars [][4]int, opts chartRenderOpts) []byte {
 	n := len(bars)
+	w, h := opts.width, opts.height
+	if w <= 0 {
+		w = chartW
+	}
+	if h <= 0 {
+		h = chartH
+	}
+	pal := chartPalettes[0]
+	if opts.palette != nil {
+		pal = *opts.palette
+	}
+	title := opts.title
+	if title == "" {
+		title = fmt.Sprintf("Daily K-Line Chart (%d bars)", n)
+	}
+
+	left := int(math.Round(float64(w) * float64(chartLeft) / float64(chartW)))
+	if left < 120 {
+		left = 120
+	}
+	right := w - 40
+	top := chartTop
+	bottom := h - (chartH - chartBottom)
+	if bottom-top < 420 {
+		bottom = top + 420
+	}
+
 	ymin, ymax := bars[0][2], bars[0][1]
 	for _, b := range bars {
 		ymin = min(ymin, b[2])
@@ -262,21 +371,21 @@ func drawChartWith(bars [][4]int, opts chartRenderOpts) []byte {
 	ymax += 2
 
 	f := chartFaces()
-	img := image.NewRGBA(image.Rect(0, 0, chartW, chartH))
-	fillBox(img, 0, 0, chartW-1, chartH-1, color.RGBA{255, 255, 255, 255})
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	fillBox(img, 0, 0, w-1, h-1, pal.bg)
 
 	// ---- question panel ----
-	strokeBox(img, 30, 22, chartW-30, 236, 3, chartBox)
-	drawStr(img, f.en, 52, 34, "ONE INTEGER ONLY / 只回复一个整数", chartBox)
-	drawStr(img, f.big, 52, 78, opts.bigCN, chartInk)
-	drawStr(img, f.sub, 52, 126, opts.subEN, chartSub)
-	drawStr(img, f.ban, 52, 156, "禁止联网、使用工具或写代码计算。只回答一个整数，不要单位、解释、标点或代码块。", chartBan)
-	drawStr(img, f.sm, 52, 196, "No web, no tools, no code. Reply with a single integer only -", chartBan)
-	drawStr(img, f.sm, 52, 214, opts.banEN2, chartBan)
-	drawStr(img, f.title, chartLeft, chartTop-32, fmt.Sprintf("Daily K-Line Chart (%d bars)", n), chartInk)
+	strokeBox(img, 30, 22, w-30, 236, 3, pal.box)
+	drawStr(img, f.en, 52, 34, "ONE INTEGER ONLY / 只回复一个整数", pal.box)
+	drawStr(img, f.big, 52, 78, opts.bigCN, pal.ink)
+	drawStr(img, f.sub, 52, 126, opts.subEN, pal.sub)
+	drawStr(img, f.ban, 52, 156, "禁止联网、使用工具或写代码计算。只回答一个整数，不要单位、解释、标点或代码块。", pal.ban)
+	drawStr(img, f.sm, 52, 196, "No web, no tools, no code. Reply with a single integer only -", pal.ban)
+	drawStr(img, f.sm, 52, 214, opts.banEN2, pal.ban)
+	drawStr(img, f.title, float64(left), float64(top-32), title, pal.ink)
 
 	yOf := func(p float64) float64 {
-		return float64(chartBottom) - (p-float64(ymin))/(float64(ymax-ymin))*float64(chartBottom-chartTop)
+		return float64(bottom) - (p-float64(ymin))/(float64(ymax-ymin))*float64(bottom-top)
 	}
 
 	// ---- grid + value axis ----
@@ -298,19 +407,19 @@ func drawChartWith(bars [][4]int, opts chartRenderOpts) []byte {
 	for y := ymin - ymin%step; y <= ymax; y += step {
 		if y >= ymin {
 			yy := int(math.Round(yOf(float64(y))))
-			fillBox(img, chartLeft, yy, chartRight, yy, chartGrid)
+			fillBox(img, left, yy, right, yy, pal.grid)
 			if idx%labelEvery == 0 {
 				lab := strconv.Itoa(y)
-				drawStr(img, f.tick, float64(chartLeft)-10-strW(f.tick, lab), float64(yy)-7, lab, chartInk)
+				drawStr(img, f.tick, float64(left)-10-strW(f.tick, lab), float64(yy)-7, lab, pal.ink)
 			}
 		}
 		idx++
 	}
-	fillBox(img, chartLeft, chartTop, chartLeft+1, chartBottom, chartAxis)
-	fillBox(img, chartLeft, chartBottom, chartRight, chartBottom+1, chartAxis)
+	fillBox(img, left, top, left+1, bottom, pal.axis)
+	fillBox(img, left, bottom, right, bottom+1, pal.axis)
 
 	// ---- candles ----
-	slot := float64(chartRight-chartLeft) / float64(n)
+	slot := float64(right-left) / float64(n)
 	bodyW := int(slot * 0.62)
 	bodyW = min(max(bodyW, chartBodyMin), opts.bodyMax)
 	wick := opts.wick
@@ -322,22 +431,22 @@ func drawChartWith(bars [][4]int, opts chartRenderOpts) []byte {
 	}
 	for i, b := range bars {
 		o, hi, lo, c := b[0], b[1], b[2], b[3]
-		cx := float64(chartLeft) + slot*(float64(i)+0.5)
-		col := chartUp
+		cx := float64(left) + slot*(float64(i)+0.5)
+		col := pal.up
 		if c < o {
-			col = chartDown
+			col = pal.down
 		} else if c == o {
-			col = chartFlat
+			col = pal.flat
 		}
 		x := int(math.Round(cx))
 		fillBox(img, x, int(math.Round(yOf(float64(hi)))), x+wick-1, int(math.Round(yOf(float64(lo)))), col)
-		top, bot := yOf(float64(max(o, c))), yOf(float64(min(o, c)))
-		if bot-top < 1.5 {
-			top -= 0.75
-			bot = top + 1.5
+		topY, botY := yOf(float64(max(o, c))), yOf(float64(min(o, c)))
+		if botY-topY < 1.5 {
+			topY -= 0.75
+			botY = topY + 1.5
 		}
-		fillBox(img, int(math.Round(cx-float64(bodyW)/2)), int(math.Round(top)),
-			int(math.Round(cx+float64(bodyW)/2)), int(math.Round(bot)), col)
+		fillBox(img, int(math.Round(cx-float64(bodyW)/2)), int(math.Round(topY)),
+			int(math.Round(cx+float64(bodyW)/2)), int(math.Round(botY)), col)
 	}
 
 	// ---- index axis ----
@@ -346,11 +455,11 @@ func drawChartWith(bars [][4]int, opts chartRenderOpts) []byte {
 		labelStep = max(1, int(math.Round(float64(n)/12)))
 	}
 	for i := 0; i < n; i += labelStep {
-		cx := float64(chartLeft) + slot*(float64(i)+0.5)
+		cx := float64(left) + slot*(float64(i)+0.5)
 		lab := fmt.Sprintf("D%02d", i+1)
-		drawStr(img, f.tick, cx-strW(f.tick, lab)/2, float64(chartBottom+10), lab, chartInk)
+		drawStr(img, f.tick, cx-strW(f.tick, lab)/2, float64(bottom+10), lab, pal.ink)
 	}
-	drawStr(img, f.sm, chartLeft, chartBottom+38, fmt.Sprintf("Bar index D01-D%02d (left to right)", n), chartSub)
+	drawStr(img, f.sm, float64(left), float64(bottom+38), fmt.Sprintf("Bar index D01-D%02d (left to right)", n), pal.sub)
 
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)
@@ -385,7 +494,7 @@ func chartFromSeed(seed int64) Question {
 		LimitSec: 150,
 		Answer:   strconv.Itoa(sum),
 		Tags:     []string{"识图+算术", "随机出图", VisionChartV2Tag, fmt.Sprintf("种子:%d", seed)},
-		ImagePNG: drawChartV2(bars),
+		ImagePNG: drawChartV2(bars, seed),
 	}
 }
 

@@ -40,40 +40,43 @@ type Options struct {
 	MaxActiveJobsPerIP int
 }
 type Server struct {
-	bankMu         sync.RWMutex
-	bankWriteMu    sync.Mutex
-	releasesMu     sync.Mutex
-	releasesCache  releasesCacheState
-	feedbackMu     sync.Mutex
-	feedbackLimits map[string]feedbackWindow
-	adminRefsMu    sync.Mutex
-	captureMu      sync.Mutex
-	capture        *adminCapture
-	publicMu       sync.Mutex
-	publicHits     map[string]time.Time
-	adminMu        sync.Mutex
-	adminHits      map[string]feedbackWindow
-	adminToken     string
-	certSecret     string
-	detectLimiter  *slidingLimiter
-	modelsLimiter  *slidingLimiter
-	askLimiter     *slidingLimiter
-	activeByIP     map[string]int
-	ctx            context.Context
-	stop           context.CancelFunc
-	wg             sync.WaitGroup
-	queue          chan queuedJob
-	transport      *http.Transport
-	httpClient     *http.Client
-	globalSem      chan struct{}
-	mu             sync.Mutex
-	tasks          map[string]*Task
-	store          *history.Store
-	bank           *fingerprint.Bank
-	tokenizerBank  *tokenizer.Bank
-	opts           Options
-	keys           *sealer
-	draining       atomic.Bool
+	bankMu          sync.RWMutex
+	bankWriteMu     sync.Mutex
+	releasesMu      sync.Mutex
+	releasesCache   releasesCacheState
+	feedbackMu      sync.Mutex
+	feedbackLimits  map[string]feedbackWindow
+	adminRefsMu     sync.Mutex
+	captureMu       sync.Mutex
+	capture         *adminCapture
+	publicMu        sync.Mutex
+	publicHits      map[string]time.Time
+	adminMu         sync.Mutex
+	adminHits       map[string]feedbackWindow
+	adminToken      string
+	certSecret      string
+	detectLimiter   *slidingLimiter
+	modelsLimiter   *slidingLimiter
+	askLimiter      *slidingLimiter
+	activeByIP      map[string]int
+	ctx             context.Context
+	stop            context.CancelFunc
+	wg              sync.WaitGroup
+	queue           chan queuedJob
+	transport       *http.Transport
+	httpClient      *http.Client
+	proxyTransports []*http.Transport
+	proxyClients    []*http.Client
+	proxyCursor     atomic.Uint64
+	globalSem       chan struct{}
+	mu              sync.Mutex
+	tasks           map[string]*Task
+	store           *history.Store
+	bank            *fingerprint.Bank
+	tokenizerBank   *tokenizer.Bank
+	opts            Options
+	keys            *sealer
+	draining        atomic.Bool
 }
 type Request struct {
 	Protocol    string `json:"protocol,omitempty"`
@@ -133,6 +136,7 @@ type Verdict struct {
 	GPTOfficial      any                    `json:"gpt_official,omitempty"`
 	Tokenizer        any                    `json:"tokenizer,omitempty"`
 	IdentitySignals  any                    `json:"identity_signals,omitempty"`
+	Stealth          any                    `json:"stealth_session,omitempty"`
 	Vision           any                    `json:"vision"`
 	Pelican          any                    `json:"pelican,omitempty"`
 	Conversation     any                    `json:"conversation,omitempty"`

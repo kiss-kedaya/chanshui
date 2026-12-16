@@ -566,3 +566,146 @@ func TestCheckDropsEnglishPrefixOnFriendlyError(t *testing.T) {
 		t.Fatalf("empty m.Err fallback got err=%v v.Err=%q, want HTTP 503", err2, v2.Err)
 	}
 }
+
+func TestIsSyntheticTamperShimPositiveAndNegative(t *testing.T) {
+	positives := []struct {
+		name      string
+		tamperErr string
+		tempErr   string
+	}{
+		{
+			name:      "bare_invalid_thinking_signature",
+			tamperErr: "Invalid thinking signature",
+		},
+		{
+			name:      "friendly_wrapped_invalid_thinking_signature",
+			tamperErr: "上游拒绝请求参数，请核对模型及接口兼容性（HTTP 400）\nHTTP 400 invalid_request_error Invalid thinking signature",
+		},
+		{
+			name:      "modified_thinking_block_shim",
+			tamperErr: "HTTP 400 invalid_request_error Invalid thinking signature or modified thinking block.",
+		},
+		{
+			name:      "return_original_signed_block_unchanged",
+			tamperErr: "messages.1.content.0: Invalid `signature` in `thinking` block. Return the original signed block unchanged.",
+		},
+		{
+			name:      "wrapper_split_sse_data",
+			tamperErr: "HTTP 400 invalid_request_error Invalid signature",
+			tempErr:   `HTTP 400 data: {"error":{"type":"invalid_request_error","message":"temperature is deprecated"}} (request id: 202612160001)`,
+		},
+		{
+			name:      "wrapper_split_newapi_rid",
+			tamperErr: "HTTP 400 signature mismatch",
+			tempErr:   "HTTP 400 invalid_request_error `temperature` is deprecated for this model. (request id: 202612160002)",
+		},
+	}
+	for _, tc := range positives {
+		t.Run("pos_"+tc.name, func(t *testing.T) {
+			reason, ok := IsSyntheticTamperShim(tc.tamperErr, tc.tempErr)
+			if !ok || reason == "" {
+				t.Fatalf("IsSyntheticTamperShim(%q, %q) = (%q, %v), want forged=true", tc.tamperErr, tc.tempErr, reason, ok)
+			}
+		})
+	}
+
+	negatives := []struct {
+		name      string
+		tamperErr string
+		tempErr   string
+	}{
+		{
+			name:      "anthropic_1p",
+			tamperErr: "HTTP 400 invalid_request_error messages.1.content.0: Invalid `signature` in `thinking` block",
+			tempErr:   "HTTP 400 `temperature` is deprecated for this model. (request id: 20261216)",
+		},
+		{
+			name:      "newapi_passthrough_with_rid",
+			tamperErr: "HTTP 400 invalid_request_error messages.1.content.0: Invalid `signature` in `thinking` block (request id: 202612160009)",
+			tempErr:   "HTTP 400 `temperature` is deprecated for this model. (request id: 202612160010)",
+		},
+		{
+			name:      "redacted_field_path_1p",
+			tamperErr: "HTTP 400 ***.***.content.0: Invalid `signature` in `thinking` block",
+			tempErr:   `HTTP 400 data: {"error":{"message":"temperature deprecated"}}`,
+		},
+		{
+			name:      "vertex_signature_error",
+			tamperErr: "HTTP 400 thinking.signature: Invalid signature",
+			tempErr:   "HTTP 400 temperature deprecated (request id: 20261216)",
+		},
+		{
+			name:      "bedrock_validation_exception",
+			tamperErr: "HTTP 400 ValidationException: Invalid signature in thinking block",
+			tempErr:   "HTTP 400 temperature deprecated (request id: 20261216)",
+		},
+		{
+			name:      "bedrock_runtime_error",
+			tamperErr: "HTTP 400 Bedrock Runtime rejected invalid signature",
+			tempErr:   "HTTP 400 temperature deprecated (request id: 20261216)",
+		},
+		{
+			name:      "chinese_proxy_translation",
+			tamperErr: "HTTP 400 messages.1.content.0: `thinking` 块中的 `signature` 无效",
+			tempErr:   "HTTP 400 temperature 不支持 (request id: 20261216)",
+		},
+	}
+	for _, tc := range negatives {
+		t.Run("neg_"+tc.name, func(t *testing.T) {
+			reason, ok := IsSyntheticTamperShim(tc.tamperErr, tc.tempErr)
+			if ok || reason != "" {
+				t.Fatalf("IsSyntheticTamperShim(%q, %q) = (%q, %v), want false (0%% FP)", tc.tamperErr, tc.tempErr, reason, ok)
+			}
+		})
+	}
+}
+
+func TestCheckZeroesScoreOnSyntheticTamperShim(t *testing.T) {
+	cases := []struct {
+		name      string
+		model     string
+		tamperErr string
+		tempErr   string
+	}{
+		{
+			name:      "bare_shim_non_opus55",
+			model:     "claude-sonnet-5-5",
+			tamperErr: "HTTP 400 invalid_request_error Invalid thinking signature",
+		},
+		{
+			name:      "unchanged_suffix_opus55",
+			model:     "claude-opus-5-5",
+			tamperErr: "messages.1.content.0: Invalid `signature` in `thinking` block. Return the original signed block unchanged.",
+			tempErr:   "`temperature` is deprecated for this model.",
+		},
+		{
+			name:      "wrapper_split_opus55",
+			model:     "claude-opus-5-5",
+			tamperErr: "HTTP 400 Invalid signature",
+			tempErr:   `HTTP 400 data: {"error":{"type":"invalid_request_error","message":"temperature is deprecated"}} (request id: 20261216)`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeCaller{
+				first: Metrics{Status: 200, ThinkLen: 400, SigLen: len(testValidSig), ThinkingText: "step by step", Signature: testValidSig},
+				replay: func(req CallRequest) (Metrics, error) {
+					if req.Temperature != nil {
+						return Metrics{Status: 400, Err: tc.tempErr}, nil
+					}
+					if req.Replay != nil && req.Replay.Signature == testValidSig {
+						return Metrics{Status: 200, Answer: "I'm Claude, made by Anthropic."}, nil
+					}
+					return Metrics{Status: 400, Err: tc.tamperErr}, nil
+				},
+			}
+			v, err := Check(context.Background(), fc, tc.model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !v.SigForged || v.SigForgeReason == "" || v.Score != 0 || v.Pass || v.TamperRejected || v.AwSB != nil {
+				t.Fatalf("synthetic tamper shim must set SigForged and zero score: %+v", v)
+			}
+		})
+	}
+}
