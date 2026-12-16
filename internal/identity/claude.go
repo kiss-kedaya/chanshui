@@ -197,8 +197,17 @@ var (
 	}
 
 	claudeOutputCapModels = map[string][]string{
-		"64000":  {"anthropic/claude-haiku-4.5", "anthropic/claude-sonnet-4.5", "anthropic/claude-opus-4.5"},
-		"128000": {"anthropic/claude-opus-4.6", "anthropic/claude-sonnet-4.6", "anthropic/claude-opus-4.7", "anthropic/claude-opus-4.8"},
+		"64000": {
+			"anthropic/claude-haiku-4.5", "anthropic/claude-sonnet-4.5", "anthropic/claude-opus-4.5",
+			"anthropic/claude-haiku-5.5",
+		},
+		"128000": {
+			"anthropic/claude-opus-4.6", "anthropic/claude-sonnet-4.6",
+			"anthropic/claude-opus-4.7", "anthropic/claude-opus-4.8",
+			"anthropic/claude-opus-5", "anthropic/claude-sonnet-5",
+			"anthropic/claude-fable-5", "anthropic/claude-fable-5.1", "anthropic/claude-fable-5.2",
+			"anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5",
+		},
 		"accepted": {
 			"anthropic/claude-opus-5", "anthropic/claude-sonnet-5",
 			"anthropic/claude-fable-5", "anthropic/claude-fable-5.1", "anthropic/claude-fable-5.2",
@@ -269,9 +278,7 @@ func claudeBehaviorCompatible(model, probe string, code behaviorCode) bool {
 	switch code.kind {
 	case "accepted":
 		return exp == "accepted"
-	case "generic":
-		return exp == "generic"
-	case "generic_v1", "masked", "rejected_other":
+	case "generic", "generic_v1", "masked", "rejected_other":
 		return exp != "accepted"
 	default:
 		return true

@@ -119,6 +119,69 @@ func TestClaudeIdentityCatchesNamedSwapAndRespectsSanitizedRelay(t *testing.T) {
 	if vh.Status != "consistent" || vh.NamedModel != "anthropic/claude-opus-5.5" {
 		t.Fatalf("expected consistent opus-5.5, got %+v", vh)
 	}
+
+	// 4. Genuine opus-5.5 behind a relay that scrubs model names from 400s:
+	// generic between_tools + generic_v1 forced_tool + accepted temperature + unnamed 128000 cap -> consistent (never falsely accused as fable-5.1 or 4.x cap!).
+	scrubbedOpus55 := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if mt, _ := body["max_tokens"].(int); mt == 10000000 {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "max_tokens: 10000000 > 128000, which is the maximum allowed number of output tokens"},
+			})}, nil
+		}
+		if _, ok := body["thinking"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "thinking.type: Input does not match any of the expected tags"},
+			})}, nil
+		}
+		if _, ok := body["tool_choice"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": `tool_choice: type "tool" and "any" are not supported for this model`},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m4"}`)}, nil
+	}}
+	vsc := Run(context.Background(), scrubbedOpus55, "claude-opus-5-5", Options{Protocol: "messages", ThinkingSigs: []string{buildSyntheticSig("")}})
+	if vsc.Status != "consistent" || vsc.OutputCap != 128000 {
+		t.Fatalf("expected consistent scrubbed opus-5.5 with cap 128000, got %+v", vsc)
+	}
+	for _, ch := range vsc.Checks {
+		if !ch.Pass {
+			t.Fatalf("expected all checks passing on scrubbed opus-5.5, got failed check %+v", ch)
+		}
+	}
+
+	// 5. Claimed opus-5.5 returning unnamed 64000 cap (4.5/haiku tier) must still trigger contradiction!
+	downgradedCap := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if mt, _ := body["max_tokens"].(int); mt == 10000000 {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "max_tokens: 10000000 > 64000, which is the maximum allowed number of output tokens"},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m5"}`)}, nil
+	}}
+	vdc := Run(context.Background(), downgradedCap, "claude-opus-5-5", Options{Protocol: "messages"})
+	if vdc.Status != "contradiction" || vdc.OutputCap != 64000 {
+		t.Fatalf("expected contradiction on opus-5.5 with 64000 cap, got %+v", vdc)
+	}
+
+	// 6. Genuine haiku-5.5 rejecting between_tools + returning unnamed 64000 cap -> consistent!
+	haiku55Cap := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if mt, _ := body["max_tokens"].(int); mt == 10000000 {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "max_tokens: 10000000 > 64000, which is the maximum allowed number of output tokens"},
+			})}, nil
+		}
+		if _, ok := body["thinking"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "thinking.type: Input does not match any of the expected tags"},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m6"}`)}, nil
+	}}
+	vh55 := Run(context.Background(), haiku55Cap, "claude-haiku-5-5", Options{Protocol: "messages"})
+	if vh55.Status != "consistent" || vh55.OutputCap != 64000 {
+		t.Fatalf("expected consistent haiku-5.5 with 64000 cap, got %+v", vh55)
+	}
 }
 
 func TestOpenAIIdentityCatchesNamedSwapAndSwallowedEffort(t *testing.T) {

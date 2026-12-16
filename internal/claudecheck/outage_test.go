@@ -66,6 +66,7 @@ func TestPolicyOrSessionBlocked400Skipped(t *testing.T) {
 		`触发策略违规拦截，拒绝响应`,
 		`{"type":"error","error":{"type":"invalid_request_error","message":"Your request violates our usage policy."}}`,
 		`{"type":"error","error":{"type":"invalid_request_error","message":"Blocked by content filtering policy."}}`,
+		`This session is temporarily blocked after an upstream policy refusal. Do not retry this request; start a new session to continue.`,
 	}
 	targetChecks := []string{
 		"structured_output", "effort_scaling", "context_management",

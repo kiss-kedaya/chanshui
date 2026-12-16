@@ -416,6 +416,11 @@ func isPolicyOrSessionBlocked(status int, errText string) bool {
 		"策略违规",
 		"usage policy",
 		"content filtering policy",
+		"session is temporarily blocked",
+		"policy refusal",
+		"content policy",
+		"safety policy",
+		"start a new session",
 	} {
 		if strings.Contains(lower, needle) {
 			return true
