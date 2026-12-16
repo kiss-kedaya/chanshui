@@ -617,3 +617,86 @@ func TestReadOnlyLongChainToleratesSingleIsolatedShardDrop(t *testing.T) {
 		t.Fatalf("short 6-turn chain with drop must mismatch: status=%s pass=%v reason=%s", rShort.Status, rShort.Pass, rShort.Reason)
 	}
 }
+
+func TestImplicitZeroWriteResponsesCacheStepUp(t *testing.T) {
+	makeImplicit := func(pairs [][2]int) []gateway.Metrics {
+		out := make([]gateway.Metrics, len(pairs))
+		for i, p := range pairs {
+			// p = {read, uncached_input} with CacheWriteReported=true, Write=0
+			// (mirrors OpenAI GPT-6.x Responses returning cache_write_tokens: 0).
+			out[i] = gateway.Metrics{
+				Protocol:           "responses",
+				UsagePresent:       true,
+				CacheReadReported:  true,
+				CacheWriteReported: true,
+				CacheRead:          p[0],
+				InputTokens:        p[1],
+				OutputTokens:       24,
+				OutputReported:     true,
+			}
+		}
+		return out
+	}
+
+	t.Run("cold_start_final_turn_128_step_up_passes", func(t *testing.T) {
+		m := makeImplicit([][2]int{
+			{0, 6524}, {5888, 658}, {5888, 680}, {5888, 702}, {5888, 724}, {6016, 618},
+		})
+		r := FromMetrics(m, "prefix", "responses", false)
+		if r.Status != "pass" || r.Pass == nil || !*r.Pass || r.Delta != 128 {
+			t.Fatalf("expected pass for +128 implicit step-up, got status=%s pass=%v delta=%d reason=%s", r.Status, r.Pass, r.Delta, r.Reason)
+		}
+	})
+
+	t.Run("warm_start_two_128_step_ups_pass", func(t *testing.T) {
+		m := makeImplicit([][2]int{
+			{5888, 636}, {6016, 530}, {6016, 552}, {6016, 574}, {6016, 596}, {6144, 490},
+		})
+		r := FromMetrics(m, "prefix", "responses", false)
+		if r.Status != "pass" || r.Pass == nil || !*r.Pass || r.Delta != 128 {
+			t.Fatalf("expected pass for warm implicit step-ups, got status=%s pass=%v delta=%d reason=%s", r.Status, r.Pass, r.Delta, r.Reason)
+		}
+	})
+
+	t.Run("warm_start_growth_only_on_final_turn_passes", func(t *testing.T) {
+		m := makeImplicit([][2]int{
+			{5888, 636}, {5888, 658}, {5888, 680}, {5888, 702}, {5888, 724}, {6016, 618},
+		})
+		r := FromMetrics(m, "prefix", "responses", false)
+		if r.Status != "pass" || r.Pass == nil || !*r.Pass {
+			t.Fatalf("expected pass when warm implicit cache crosses 128-token boundary on final turn, got status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
+		}
+	})
+
+	t.Run("negative_drop_below_slack_still_fails", func(t *testing.T) {
+		m := makeImplicit([][2]int{
+			{0, 6524}, {5888, 658}, {5888, 680}, {5888, 702}, {5888, 724}, {5760, 874},
+		})
+		r := FromMetrics(m, "prefix", "responses", false)
+		if r.Status != "mismatch" || r.Pass == nil || *r.Pass {
+			t.Fatalf("expected mismatch on -128 cache drop, got status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
+		}
+	})
+
+	t.Run("negative_fabricated_read_exceeding_prior_total_fails", func(t *testing.T) {
+		m := makeImplicit([][2]int{
+			{0, 6524}, {5888, 658}, {5888, 680}, {5888, 702}, {5888, 724}, {7000, 100},
+		})
+		r := FromMetrics(m, "prefix", "responses", false)
+		if r.Status != "mismatch" || r.Pass == nil || *r.Pass {
+			t.Fatalf("expected mismatch when read exceeds prior total, got status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
+		}
+	})
+
+	t.Run("negative_explicit_write_chain_overread_still_fails", func(t *testing.T) {
+		m := []gateway.Metrics{
+			cacheMetric(0, 4600, 8, 1),
+			cacheMetric(4600, 100, 500, 1),
+			cacheMetric(4900, 0, 200, 1), // delta = +200 > 64 despite explicit write chain
+		}
+		r := FromMetrics(m, "prefix", "messages", false)
+		if r.Status != "mismatch" || r.Pass == nil || *r.Pass {
+			t.Fatalf("explicit write chain with +200 overread must still mismatch, got status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
+		}
+	})
+}

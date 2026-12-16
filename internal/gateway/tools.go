@@ -66,26 +66,70 @@ func toolWire(q CallRequest, protocol string) ([]any, any) {
 	}
 	return defs, choice
 }
+func addSearchURL(m *Metrics, value any) {
+	text, ok := value.(string)
+	if !ok {
+		return
+	}
+	u, e := url.Parse(text)
+	if e != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return
+	}
+	for _, prev := range m.SearchURLs {
+		if prev == text {
+			return
+		}
+	}
+	m.SearchURLs = append(m.SearchURLs, text)
+}
+
+// extractResponsesSearchItem collects structured Responses API web-search
+// completion and URL evidence from a single output item without touching
+// ToolCalls, so SSE intermediate events (response.output_item.done) and the
+// final response.completed snapshot can both call it idempotently.
+func extractResponsesSearchItem(b map[string]any, m *Metrics) {
+	if b == nil {
+		return
+	}
+	if b["type"] == "web_search_call" && b["status"] == "completed" {
+		m.WebSearchCompleted = true
+		if action, ok := b["action"].(map[string]any); ok {
+			// open_page / find_in_page carry action.url; search carries action.sources[].url.
+			addSearchURL(m, action["url"])
+			if sources, ok := action["sources"].([]any); ok {
+				for _, item := range sources {
+					if src, ok := item.(map[string]any); ok {
+						addSearchURL(m, src["url"])
+					} else {
+						addSearchURL(m, item)
+					}
+				}
+			}
+		}
+		return
+	}
+	if b["type"] == "message" {
+		content, _ := b["content"].([]any)
+		for _, part := range content {
+			p, ok := part.(map[string]any)
+			if !ok || p["type"] != "output_text" {
+				continue
+			}
+			annotations, _ := p["annotations"].([]any)
+			for _, item := range annotations {
+				a, ok := item.(map[string]any)
+				if ok && a["type"] == "url_citation" {
+					addSearchURL(m, a["url"])
+				}
+			}
+		}
+	}
+}
+
 func extractToolEvidence(raw []byte, protocol string, m *Metrics) {
 	var root map[string]any
 	if json.Unmarshal(raw, &root) != nil {
 		return
-	}
-	addURL := func(value any) {
-		text, ok := value.(string)
-		if !ok {
-			return
-		}
-		u, e := url.Parse(text)
-		if e != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return
-		}
-		for _, prev := range m.SearchURLs {
-			if prev == text {
-				return
-			}
-		}
-		m.SearchURLs = append(m.SearchURLs, text)
 	}
 	if protocol == "messages" {
 		content, _ := root["content"].([]any)
@@ -120,7 +164,7 @@ func extractToolEvidence(raw []byte, protocol string, m *Metrics) {
 			for _, entry := range results {
 				hit, ok := entry.(map[string]any)
 				if ok && hit["type"] == "web_search_result" {
-					addURL(hit["url"])
+					addSearchURL(m, hit["url"])
 					m.WebSearchCompleted = true
 				}
 			}
@@ -144,25 +188,7 @@ func extractToolEvidence(raw []byte, protocol string, m *Metrics) {
 					m.ToolCalls = append(m.ToolCalls, ToolCall{ID: id, Name: name, Arguments: args, ResponseID: responseID, ResponseState: responseStatus})
 				}
 			}
-			if b["type"] == "web_search_call" && b["status"] == "completed" {
-				m.WebSearchCompleted = true
-			}
-			if b["type"] == "message" {
-				content, _ := b["content"].([]any)
-				for _, part := range content {
-					p, ok := part.(map[string]any)
-					if !ok || p["type"] != "output_text" {
-						continue
-					}
-					annotations, _ := p["annotations"].([]any)
-					for _, item := range annotations {
-						a, ok := item.(map[string]any)
-						if ok && a["type"] == "url_citation" {
-							addURL(a["url"])
-						}
-					}
-				}
-			}
+			extractResponsesSearchItem(b, m)
 		}
 		return
 	}

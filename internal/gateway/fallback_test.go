@@ -656,4 +656,37 @@ func TestResponsesStreamRecoveryAndChatToolsReset(t *testing.T) {
 			t.Fatalf("expected invalid_prompt detail, got err=%v", err)
 		}
 	})
+
+	t.Run("responses_web_search_action_and_sse_events_preserve_urls_without_dup_tools", func(t *testing.T) {
+		var m Metrics
+		sse := strings.Join([]string{
+			`data: {"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://github.com/golang/go/releases"}}}`,
+			`data: {"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed","action":{"type":"search","queries":["go release"],"sources":[{"type":"url","url":"https://go.dev/doc/devel/release"}]}}}`,
+			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"x\":1}"}}`,
+			`data: {"type":"response.output_text.annotation.added","annotation":{"type":"url_citation","url":"https://pkg.go.dev"}}`,
+			`data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"web_search_call","status":"completed"},{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"x\":1}"},{"type":"message","content":[{"type":"output_text","text":"Go latest release"}]}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		}, "\n\n") + "\n\n"
+		if err := parseCompatibleStream(bytes.NewBufferString(sse), "responses", &m); err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !m.WebSearchCompleted {
+			t.Fatal("expected WebSearchCompleted=true")
+		}
+		if len(m.SearchURLs) != 3 {
+			t.Fatalf("SearchURLs = %v, want 3 deduplicated structured URLs", m.SearchURLs)
+		}
+		if len(m.ToolCalls) != 1 {
+			t.Fatalf("ToolCalls = %+v, want exactly 1 (must not duplicate from output_item.done)", m.ToolCalls)
+		}
+
+		// Negative: in_progress web_search_call must not be treated as completed or trusted for URLs.
+		var inProg Metrics
+		inProgSSE := `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"web_search_call","status":"in_progress","action":{"type":"open_page","url":"https://example.com"}}],"usage":{"input_tokens":10,"output_tokens":5}}}` + "\n\n"
+		if err := parseCompatibleStream(bytes.NewBufferString(inProgSSE), "responses", &inProg); err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if inProg.WebSearchCompleted || len(inProg.SearchURLs) != 0 {
+			t.Fatalf("in_progress web_search_call should not pass: completed=%v urls=%v", inProg.WebSearchCompleted, inProg.SearchURLs)
+		}
+	})
 }

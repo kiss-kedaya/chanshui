@@ -142,12 +142,28 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 	if last.Error == "" && last.ReadReported && prev.ReadReported && prev.WriteReported {
 		r.ThirdReadRatio = chainRate(last.Read, prev.Read+prev.Write)
 	}
+	implicitZeroWrite := true
+	for _, s := range r.Samples {
+		if s.Write > 0 {
+			implicitZeroWrite = false
+			break
+		}
+	}
 	var link *Transition
 	for i := 0; i+1 < len(r.Samples); i++ {
 		a, b := r.Samples[i], r.Samples[i+1]
 		tr := Transition{From: i + 1, To: i + 2, Expected: a.Read + a.Write, Actual: b.Read, Delta: b.Read - a.Read - a.Write}
 		if a.Error == "" && b.Error == "" && a.ReadReported && a.WriteReported && b.ReadReported && tr.Expected > 0 {
 			pass := absInt(tr.Delta) <= cacheSlack
+			// Implicit-caching providers (e.g. OpenAI Responses reporting
+			// cache_write_tokens: 0) step cached_tokens up in 128-token
+			// increments as turns accumulate, without reporting cache writes.
+			// Forward growth within the prior turn's total prompt is valid cache
+			// progression, while drops below -64 or fabricated reads above prior
+			// total still fail.
+			if !pass && implicitZeroWrite && tr.Delta > 0 && a.Total > 0 && b.Read <= a.Total+cacheSlack && (b.Total == 0 || b.Read <= b.Total+cacheSlack) {
+				pass = true
+			}
 			tr.Pass = &pass
 		}
 		r.Transitions = append(r.Transitions, tr)
@@ -168,11 +184,16 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 		return r
 	}
 	// Some Responses gateways do not report the first cache read until the
-	// third turn. Find growth anywhere before the final validated link rather
-	// than requiring it specifically on turn two.
+	// third turn, and warm implicit-cache chains can cross the next 128-token
+	// bucket on the final turn. Find growth across the chain rather than
+	// requiring it specifically on turn two.
 	grew := false
 	initial := r.Samples[0].Read
-	for _, s := range r.Samples[1 : len(r.Samples)-1] {
+	grewEnd := len(r.Samples) - 1
+	if implicitZeroWrite {
+		grewEnd = len(r.Samples)
+	}
+	for _, s := range r.Samples[1:grewEnd] {
 		if s.Error == "" && s.ReadReported && s.WriteReported && s.Read+s.Write > initial+cacheSlack {
 			grew = true
 			break
@@ -208,7 +229,11 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 	r.Reason = "上一轮读加写与末轮读相差超过 64 token。末轮缓存率是末轮读取除以上一轮读加写。"
 	if *link.Pass {
 		r.Status = "pass"
-		r.Reason = "上一轮读加写与末轮读相差不超过 64 token。末轮缓存率是末轮读取除以上一轮读加写，相等为 100%。"
+		if implicitZeroWrite && link.Delta > cacheSlack {
+			r.Reason = "上游未报缓存写入（隐式缓存）；末轮缓存读取向前增长且未超前轮总输入，验证通过。"
+		} else {
+			r.Reason = "上一轮读加写与末轮读相差不超过 64 token。末轮缓存率是末轮读取除以上一轮读加写，相等为 100%。"
+		}
 	}
 	if r.RetriesObserved {
 		r.Reason += " 本组发生重试，首次成功样本可能不是冷缓存；重试用量未计入样本命中率。"

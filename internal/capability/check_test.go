@@ -145,6 +145,45 @@ func TestNetworkNeedsSearchEvidence(t *testing.T) {
 	}
 }
 
+func TestResponsesWebEvidenceFromActionAndSSE(t *testing.T) {
+	cases := []struct {
+		name string
+		sse  string
+		pass bool
+	}{
+		{
+			name: "open_page_action_url_without_annotations",
+			sse:  "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{\"type\":\"open_page\",\"url\":\"https://github.com/golang/go/releases\"}},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Latest Go release is go1.26.2\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":8}}}\n\n",
+			pass: true,
+		},
+		{
+			name: "search_action_sources_in_output_item_done",
+			sse: "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"sources\":[{\"type\":\"url\",\"url\":\"https://go.dev/doc/devel/release\"}]}}}\n\n" +
+				"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"web_search_call\",\"status\":\"completed\"},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Latest Go release\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":8}}}\n\n",
+			pass: true,
+		},
+		{
+			name: "empty_completed_web_search_call_still_unknown",
+			sse:  "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"web_search_call\",\"status\":\"completed\"},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"See https://github.com/golang/go/releases\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":8}}}\n\n",
+			pass: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, tc.sse)
+			}))
+			defer s.Close()
+			res, err := Web(context.Background(), gateway.Client{BaseURL: s.URL, Mode: "openai"}, "gpt-6.3-astra", 10)
+			got := res.Pass != nil && *res.Pass
+			if err != nil || got != tc.pass {
+				t.Fatalf("case %s: got pass=%v status=%s err=%v evidence=%#v", tc.name, got, res.Status, err, res.Evidence)
+			}
+		})
+	}
+}
+
 func TestToolsTurn2ErrorReturnsUnknownAndNilPass(t *testing.T) {
 	calls := 0
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

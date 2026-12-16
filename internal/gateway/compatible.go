@@ -514,6 +514,8 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 			Type          string
 			Delta         string
 			Response      json.RawMessage
+			Item          map[string]any
+			Annotation    map[string]any
 			Usage         map[string]json.RawMessage
 			UsageMetadata *struct {
 				ThoughtsTokenCount *int `json:"thoughtsTokenCount"`
@@ -555,6 +557,12 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 				m.HasReasoningBlock = true
 				m.ThinkingText += d.Delta
 				m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
+			case "response.output_item.done":
+				extractResponsesSearchItem(d.Item, m)
+			case "response.output_text.annotation.added":
+				if d.Annotation != nil && d.Annotation["type"] == "url_citation" {
+					addSearchURL(m, d.Annotation["url"])
+				}
 			case "response.completed", "response.incomplete":
 				prevThinking := m.ThinkingText
 				prevHasReasoning := m.HasReasoningBlock
