@@ -120,10 +120,21 @@ func parseStream(body io.Reader, m *Metrics) error {
 		case "message_stop":
 			m.StreamComplete = true
 		case "error":
-			return fmt.Errorf("upstream SSE error")
+			if e.Error == nil {
+				return fmt.Errorf("upstream SSE error")
+			}
 		}
 		if e.Error != nil {
-			return fmt.Errorf("upstream SSE error: %s", e.Error.Type)
+			if msg := strings.TrimSpace(e.Error.Message); msg != "" {
+				if e.Error.Type != "" {
+					return fmt.Errorf("upstream SSE error: %s: %s", e.Error.Type, msg)
+				}
+				return fmt.Errorf("upstream SSE error: %s", msg)
+			}
+			if e.Error.Type != "" {
+				return fmt.Errorf("upstream SSE error: %s", e.Error.Type)
+			}
+			return fmt.Errorf("upstream SSE error")
 		}
 		skipCacheReset := false
 		if raw, ok := e.Usage["cache_read_input_tokens"]; ok && string(raw) != "null" && m.CacheRead > 0 {

@@ -15,7 +15,7 @@ import (
 
 var sumPairRe = regexp.MustCompile(`equal to (\d+)\+(\d+)`)
 
-func extractToolNameAndArgs(t *testing.T, body map[string]any, mode string) (string, string, int) {
+func extractToolNameAndArgs(t *testing.T, body map[string]any, mode string, requireForced bool) (string, string, int) {
 	t.Helper()
 	var prompt string
 	if mode == "openai" {
@@ -24,8 +24,8 @@ func extractToolNameAndArgs(t *testing.T, body map[string]any, mode string) (str
 		prompt = body["messages"].([]any)[0].(map[string]any)["content"].(string)
 	}
 	tools, _ := body["tools"].([]any)
-	if body["tool_choice"] == nil || len(tools) != 1 {
-		t.Fatalf("missing tool definition: %#v", body["tools"])
+	if len(tools) != 1 || (requireForced && body["tool_choice"] == nil) {
+		t.Fatalf("missing tool definition (requireForced=%v tool_choice=%#v): %#v", requireForced, body["tool_choice"], body["tools"])
 	}
 	toolObj, _ := tools[0].(map[string]any)
 	var toolName string
@@ -62,7 +62,7 @@ func TestStructuredToolProbeAcrossProtocols(t *testing.T) {
 				if respondToolRoundtrip(t, w, body, mode) {
 					return
 				}
-				toolName, nonce, sum := extractToolNameAndArgs(t, body, mode)
+				toolName, nonce, sum := extractToolNameAndArgs(t, body, mode, true)
 				args := map[string]any{"nonce": nonce, "sum": sum}
 				raw, _ := json.Marshal(args)
 				var reply any
@@ -97,7 +97,7 @@ func TestToolsRandomizesNameArithmeticAndConfirmPrefix(t *testing.T) {
 			if respondToolRoundtrip(t, w, body, "anthropic") {
 				return
 			}
-			toolName, nonce, sum := extractToolNameAndArgs(t, body, "anthropic")
+			toolName, nonce, sum := extractToolNameAndArgs(t, body, "anthropic", true)
 			seenNames[toolName] = true
 			args := map[string]any{"nonce": nonce, "sum": sum}
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -198,7 +198,7 @@ func TestToolsTurn2ErrorReturnsUnknownAndNilPass(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"turn 2 failed"}}`))
 			return
 		}
-		toolName, nonce, sum := extractToolNameAndArgs(t, body, "anthropic")
+		toolName, nonce, sum := extractToolNameAndArgs(t, body, "anthropic", false)
 		args := map[string]any{"nonce": nonce, "sum": sum}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"content": []any{map[string]any{"type": "tool_use", "id": "call_turn1", "name": toolName, "input": args}},
@@ -219,6 +219,61 @@ func TestToolsTurn2ErrorReturnsUnknownAndNilPass(t *testing.T) {
 	}
 	if !strings.Contains(res.Reason, "结果回传") {
 		t.Fatalf("expected roundtrip-error reason, got %q", res.Reason)
+	}
+}
+
+func TestToolsOmitsForcedChoiceOnClaude55AndKeepsOnHaiku55(t *testing.T) {
+	cases := []struct {
+		model       string
+		wantForced  bool
+		rejectForce bool
+	}{
+		{model: "claude-opus-5-5", wantForced: false, rejectForce: true},
+		{model: "claude-opus-5.5", wantForced: false, rejectForce: true},
+		{model: "claude-sonnet-5-5", wantForced: false, rejectForce: true},
+		{model: "claude-fable-5-1", wantForced: false, rejectForce: true},
+		{model: "claude-fable-5-2", wantForced: false, rejectForce: true},
+		{model: "claude-haiku-5-5", wantForced: true, rejectForce: false},
+		{model: "claude-opus-5", wantForced: true, rejectForce: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			var sawForced bool
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if e := json.NewDecoder(r.Body).Decode(&body); e != nil {
+					t.Fatal(e)
+				}
+				if respondToolRoundtrip(t, w, body, "anthropic") {
+					return
+				}
+				_, forced := body["tool_choice"]
+				sawForced = forced
+				if tc.rejectForce && forced {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"model does not support forced tool_choice; use auto or none"}}`))
+					return
+				}
+				toolName, nonce, sum := extractToolNameAndArgs(t, body, "anthropic", tc.wantForced)
+				args := map[string]any{"nonce": nonce, "sum": sum}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"content": []any{map[string]any{"type": "tool_use", "id": "call_test", "name": toolName, "input": args}},
+					"usage":   map[string]int{"input_tokens": 10},
+				})
+			}))
+			defer s.Close()
+
+			res, err := Tools(context.Background(), gateway.Client{BaseURL: s.URL, Mode: "anthropic"}, tc.model, 10)
+			if err != nil || res.Pass == nil || !*res.Pass {
+				t.Fatalf("model=%s failed: res=%+v err=%v", tc.model, res, err)
+			}
+			if sawForced != tc.wantForced {
+				t.Fatalf("model=%s sawForced=%v want %v", tc.model, sawForced, tc.wantForced)
+			}
+			if res.Attempts != 2 {
+				t.Fatalf("model=%s attempts=%d want 2 (no wasted 400 roundtrip)", tc.model, res.Attempts)
+			}
+		})
 	}
 }
 func respondToolRoundtrip(t *testing.T, w http.ResponseWriter, body map[string]any, mode string) bool {

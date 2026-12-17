@@ -43,7 +43,11 @@ func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Re
 	expectedSum := a + b
 	r := Result{Status: "unknown", Protocol: c.ProtocolFor(model)}
 	schema := map[string]any{"type": "object", "properties": map[string]any{"nonce": map[string]string{"type": "string"}, "sum": map[string]string{"type": "integer"}}, "required": []string{"nonce", "sum"}, "additionalProperties": false}
-	q := gateway.CallRequest{Model: model, Prompt: fmt.Sprintf("Call %s exactly once with nonce %s and sum equal to %d+%d. Do not print the arguments as prose. After the tool result arrives, reply only with the exact confirmation token from its result.", toolName, nonce, a, b), Tools: []gateway.ToolDefinition{{Name: toolName, Description: toolDesc, Parameters: schema}}, ForceTool: toolName, MaxTokens: 512, Stream: r.Protocol == "responses", TimeoutSeconds: timeout}
+	forceTool := toolName
+	if r.Protocol == "messages" && gateway.ClaudeRejectsForcedTool(model) {
+		forceTool = ""
+	}
+	q := gateway.CallRequest{Model: model, Prompt: fmt.Sprintf("Call %s exactly once with nonce %s and sum equal to %d+%d. Do not print the arguments as prose. After the tool result arrives, reply only with the exact confirmation token from its result.", toolName, nonce, a, b), Tools: []gateway.ToolDefinition{{Name: toolName, Description: toolDesc, Parameters: schema}}, ForceTool: forceTool, MaxTokens: 512, Stream: r.Protocol == "responses", TimeoutSeconds: timeout}
 	m, e := c.CallMessages(ctx, q)
 	r.Attempts = m.Attempts
 	if e != nil {

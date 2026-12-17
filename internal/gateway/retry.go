@@ -87,6 +87,42 @@ func isExactSonnet5(m string) bool {
 	return true
 }
 
+// ClaudeRejectsForcedTool reports whether a Claude model natively rejects
+// forced tool_choice ("tool"/"any") on official Anthropic 1P /v1/messages
+// (only accepting "auto" or "none").
+func ClaudeRejectsForcedTool(model string) bool {
+	if !IsClaude(model) {
+		return false
+	}
+	m := strings.ReplaceAll(modelWithoutProvider(model), ".", "-")
+	for _, tok := range []string{
+		"opus-5-5", "5-5-opus",
+		"sonnet-5-5", "5-5-sonnet",
+		"fable-5-1", "5-1-fable",
+		"fable-5-2", "5-2-fable",
+	} {
+		if containsModelToken(m, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsModelToken(m, tok string) bool {
+	for off := 0; off < len(m); {
+		i := strings.Index(m[off:], tok)
+		if i < 0 {
+			return false
+		}
+		end := off + i + len(tok)
+		if end == len(m) || m[end] < '0' || m[end] > '9' {
+			return true
+		}
+		off += i + 1
+	}
+	return false
+}
+
 // IsDeepSeek gates DeepSeek's default-on thinking. reasoning_effort=none is
 // the one value that produced an answer without burning max_tokens.
 func IsDeepSeek(model string) bool {
@@ -143,7 +179,10 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 		v.EffortFallback = effortFallback
 		return v
 	}
-	for attempt := 0; attempt <= c.retries(); attempt++ {
+	const maxAdaptations = 6
+	adaptations := 0
+	transientAttempt := 0
+	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
 			return done(m), ctx.Err()
 		}
@@ -269,18 +308,27 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 			effortFallback = true
 			adapted = true
 		}
+		// Always execute a deterministic parameter/protocol adaptation (within a
+		// strict cap) rather than discarding it when transient retries already
+		// reached c.retries().
+		if adapted {
+			if c.NoRetry || adaptations >= maxAdaptations {
+				break
+			}
+			adaptations++
+			continue
+		}
 		// Retrying authentication, billing or unchanged parameter/path errors
 		// only adds latency. Transient statuses retain their independent budget.
-		if !adapted && PermanentRequestError(m.Status) {
+		if PermanentRequestError(m.Status) || attempt >= c.retries() {
 			break
 		}
-		if !adapted && attempt < c.retries() {
-			select {
-			case <-ctx.Done():
-				return m, ctx.Err()
-			case <-time.After(c.backoff(attempt, m.Status)):
-			}
+		select {
+		case <-ctx.Done():
+			return done(m), ctx.Err()
+		case <-time.After(c.backoff(transientAttempt, m.Status)):
 		}
+		transientAttempt++
 	}
 	m.Ms = time.Since(start).Milliseconds()
 	m.Effort = effortUsed
