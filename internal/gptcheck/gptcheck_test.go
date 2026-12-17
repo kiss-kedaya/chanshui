@@ -1391,6 +1391,72 @@ func TestEffortScalingAntiDegradation(t *testing.T) {
 		}
 	})
 
+	t.Run("single_puzzle_identical_canonical_answer_rescued_by_second_puzzle_zero_fp", func(t *testing.T) {
+		sameAns := "COUNT=4; ONE=1:D/P,2:A/S,3:B/Q,4:C/T,5:E/R"
+		srv := newStrictServer(t, func(eff string, call int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// Round 1 (calls 1-2): distinct resp IDs, identical 42-char canonical answer, slight stochastic dip (127 -> 123).
+			if call <= 2 {
+				tok := 127
+				if eff == "high" {
+					tok = 123
+				}
+				_, _ = w.Write([]byte(sseEffortReply(fmt.Sprintf("resp_r1_%d", call), "default", "gpt-6.3-astra", "", sameAns, 80, tok+36, intPtr(tok), "gAAAAr1")))
+				return
+			}
+			// Round 2 (calls 3-4): scales normally (117 -> 220).
+			if eff == "low" {
+				_, _ = w.Write([]byte(sseEffortReply("resp_r2_low", "default", "gpt-6.3-astra", "", sameAns, 80, 153, intPtr(117), "gAAAAr2l")))
+			} else {
+				_, _ = w.Write([]byte(sseEffortReply("resp_r2_high", "default", "gpt-6.3-astra", "", sameAns, 80, 256, intPtr(220), "gAAAAr2h")))
+			}
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if v.EffortClamped || v.Status != "official" || v.HardPassed != 4 || v.HardTotal != 4 {
+			t.Fatalf("identical canonical 42-char answer with single-round 127->123 variance must be rescued by Round 2: clamped=%v status=%q hard=%d/%d checks=%+v", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+	})
+
+	t.Run("two_puzzle_distinct_resp_ids_identical_canonical_flat_fails_clamped", func(t *testing.T) {
+		sameAns := "COUNT=4; ONE=1:D/P,2:A/S,3:B/Q,4:C/T,5:E/R"
+		srv := newStrictServer(t, func(eff string, call int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			tok := 210
+			if eff == "high" {
+				tok = 208
+			}
+			_, _ = w.Write([]byte(sseEffortReply(fmt.Sprintf("resp_dup_%d", call), "default", "gpt-6.3-astra", "", sameAns, 80, tok+40, intPtr(tok), "gAAAAdup")))
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if !v.EffortClamped || v.Status != "suspicious" || v.HardPassed != 3 || v.HardTotal != 4 {
+			t.Fatalf("two-puzzle distinct-id identical answers + flat tokens must fail clamped: clamped=%v status=%q hard=%d/%d checks=%+v", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+	})
+
+	t.Run("identical_canonical_answer_with_encrypted_content_scaling_passes_zero_fp", func(t *testing.T) {
+		sameAns := "COUNT=4; ONE=1:D/P,2:A/S,3:B/Q,4:C/T,5:E/R"
+		srv := newStrictServer(t, func(eff string, call int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// Relay omits reasoning_tokens and reports visible-only output_tokens=45,
+			// but encrypted reasoning genuinely expands from 1200 -> 3600 chars.
+			enc := strings.Repeat("x", 1200)
+			if eff == "high" {
+				enc = strings.Repeat("y", 3600)
+			}
+			_, _ = w.Write([]byte(sseEffortReply(fmt.Sprintf("resp_enc_%d", call), "default", "gpt-6.3-astra", "", sameAns, 80, 45, nil, enc)))
+		})
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if v.EffortClamped || v.Status != "official" || v.HardPassed != 4 || v.HardTotal != 4 {
+			t.Fatalf("identical canonical answer with genuine encrypted_content scaling must pass immediately: clamped=%v status=%q hard=%d/%d checks=%+v", v.EffortClamped, v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+	})
+
 	t.Run("unsupported_effort_400_skips_cleanly_zero_fp", func(t *testing.T) {
 		srv := newStrictServer(t, func(_ string, _ int, w http.ResponseWriter) {
 			w.Header().Set("Content-Type", "application/json")

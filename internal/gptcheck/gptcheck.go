@@ -870,10 +870,11 @@ func absInt(x int) int {
 }
 
 type effortEvalOutcome struct {
-	state   string // "pass" | "skip" | "fail_hard" | "fail_flat"
-	detail  string
-	clamped bool
-	status  int
+	state         string // "pass" | "skip" | "fail_hard" | "fail_flat"
+	detail        string
+	clamped       bool
+	identicalFlat bool
+	status        int
 }
 
 func evalEffortPair(lowRes responsesResult, lowErr error, highRes responsesResult, highErr error) effortEvalOutcome {
@@ -954,12 +955,16 @@ func evalEffortPair(lowRes responsesResult, lowErr error, highRes responsesResul
 		}
 	}
 
-	// Proof 3 (Identical output replay / fixed-effort cache): byte-identical substantial answer + flat tokens.
+	// Proof 3a (Zero-FP wire-level cache replay): identical non-empty response ID
+	// with identical text, token usage, and encrypted reasoning length across two
+	// separate requests cannot occur on genuine upstream calls.
 	lowTxt := normalizeEffortText(lowRes.OutputText)
 	highTxt := normalizeEffortText(highRes.OutputText)
-	if len([]rune(lowTxt)) >= 40 && lowTxt == highTxt &&
-		absInt(highRes.ReasoningTokens-lowRes.ReasoningTokens) <= 20 &&
-		absInt(highRes.OutputTokens-lowRes.OutputTokens) <= 10 {
+	if lowRes.RespID != "" && lowRes.RespID == highRes.RespID &&
+		lowTxt != "" && lowTxt == highTxt &&
+		highRes.ReasoningTokens == lowRes.ReasoningTokens &&
+		highRes.OutputTokens == lowRes.OutputTokens &&
+		highRes.EncryptedContentLen == lowRes.EncryptedContentLen {
 		return effortEvalOutcome{
 			state:   "fail_hard",
 			clamped: true,
@@ -1009,10 +1014,21 @@ func evalEffortPair(lowRes responsesResult, lowErr error, highRes responsesResul
 		}
 	}
 
+	// Proof 3b (Canonical answer + flat tokens with distinct response IDs):
+	// All CSP puzzles ask for a single deterministic 42-55 char summary line, so
+	// honest low/high runs naturally emit identical text. Mark identicalFlat=true
+	// only after all scaling checks fail, so Round 2 always confirms before
+	// declaring effort_clamped.
+	identicalFlat := len([]rune(lowTxt)) >= 40 && lowTxt == highTxt &&
+		absInt(highRes.ReasoningTokens-lowRes.ReasoningTokens) <= 20 &&
+		absInt(highRes.OutputTokens-lowRes.OutputTokens) <= 10 &&
+		absInt(highRes.EncryptedContentLen-lowRes.EncryptedContentLen) <= 100
+
 	return effortEvalOutcome{
-		state:  "fail_flat",
-		status: highRes.Status,
-		detail: fmt.Sprintf("low=%d → high=%d 推理 token（总输出 %d→%d），高档未显著提升推理深度", lowRes.ReasoningTokens, highRes.ReasoningTokens, lowRes.OutputTokens, highRes.OutputTokens),
+		state:         "fail_flat",
+		identicalFlat: identicalFlat,
+		status:        highRes.Status,
+		detail:        fmt.Sprintf("low=%d → high=%d 推理 token（总输出 %d→%d），高档未显著提升推理深度", lowRes.ReasoningTokens, highRes.ReasoningTokens, lowRes.OutputTokens, highRes.OutputTokens),
 	}
 }
 
@@ -1084,7 +1100,8 @@ func runEffortScaling(ctx context.Context, c gateway.Client, sem chan struct{}, 
 		return chk, out2.clamped
 	default:
 		chk.Pass = false
-		clamped := (high1.HasReasoningTokens && high1.ReasoningTokens <= 150 && high2.HasReasoningTokens && high2.ReasoningTokens <= 150) ||
+		clamped := (out1.identicalFlat && out2.identicalFlat) ||
+			(high1.HasReasoningTokens && high1.ReasoningTokens <= 150 && high2.HasReasoningTokens && high2.ReasoningTokens <= 150) ||
 			(!high1.HasReasoningTokens && !high2.HasReasoningTokens && high1.OutputTokens <= 200 && high2.OutputTokens <= 200)
 		chk.Detail = fmt.Sprintf("双题实测 low→high 推理消耗均未增长（题1 %d→%d / 题2 %d→%d 推理 token），疑似锁低档或忽略 reasoning.effort 降智", low1.ReasoningTokens, high1.ReasoningTokens, low2.ReasoningTokens, high2.ReasoningTokens)
 		return chk, clamped

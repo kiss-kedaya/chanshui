@@ -81,8 +81,16 @@ type pelicanSummary struct {
 }
 
 func pelicanMaxTokens(model, protocol string) int {
-	switch integrity.ModelFamily(model) {
-	// Claude thinking budgets exhausted 12288 tokens mid-drawing (12-15 forensics);
+	fam := integrity.ModelFamily(model)
+	// Flagship Claude 5+ (opus/sonnet/haiku/fable 5.x+) combines adaptive thinking
+	// with rich 5-element animated SVG HTML and frequently hit 32768 mid-drawing
+	// in production; Anthropic 1P supports >=64k output tokens, and capped proxies
+	// step down 64000 -> 32768 -> 12288 in runPelicanProbe.
+	if fam == "claude" && integrity.RequiresVisionAccuracy(model) {
+		return 64000
+	}
+	switch fam {
+	// Older Claude and other reasoning/chat families stay at 32768;
 	// upstreams that cap lower get the 400 -> 12288 fallback in runPelicanProbe.
 	case "claude", "deepseek", "glm", "kimi", "minimax", "qwen", "gemini", "grok", "seed", "step", "mimo", "hunyuan":
 		return 32768
@@ -208,18 +216,22 @@ func (s *Server) runPelicanProbe(
 			m, err = callPelican(prompt, nil, maxTokens)
 		}
 	}
-	// Fallback gracefully to 12288 if a proxy caps max_tokens below our higher
-	// reasoning/chat budget.
-	if maxTokens > 12288 && (m.Status == 400 || m.Status == 422) {
+	// Fallback gracefully step-by-step (64000 -> 32768 -> 12288) if a proxy caps
+	// max_tokens below our higher reasoning/chat budget.
+	for _, fallbackTokens := range []int{32768, 12288} {
+		if maxTokens <= fallbackTokens || (m.Status != 400 && m.Status != 422) {
+			continue
+		}
 		errMsg := m.Err
 		if errMsg == "" && err != nil {
 			errMsg = err.Error()
 		}
 		lowerErr := strings.ToLower(errMsg)
-		if strings.Contains(lowerErr, "max_tokens") || strings.Contains(lowerErr, "max_output_tokens") || strings.Contains(lowerErr, "max_completion_tokens") {
-			maxTokens = 12288
-			m, err = callPelican(prompt, hist, maxTokens)
+		if !strings.Contains(lowerErr, "max_tokens") && !strings.Contains(lowerErr, "max_output_tokens") && !strings.Contains(lowerErr, "max_completion_tokens") {
+			break
 		}
+		maxTokens = fallbackTokens
+		m, err = callPelican(prompt, hist, maxTokens)
 	}
 	if err != nil {
 		return pelicanSummary{Status: "error", Error: err.Error()}, err

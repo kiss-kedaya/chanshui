@@ -19,8 +19,8 @@ const (
 	// BasePrompt is the canonical single-file animated SVG pelican prompt.
 	BasePrompt = "请生成可直接运行的单文件HTML，使用内联SVG绘制鹈鹕骑自行车的二维循环动画。画面以鹈鹕和自行车为主体，展示清晰的身体结构、踩踏动作和车轮转动，配合协调的背景、配色与层次。动画应流畅自然、衔接连续，并适配不同屏幕尺寸。"
 
-	// PromptSuffix forbids external dependencies and prose/markdown wrappers.
-	PromptSuffix = "禁止依赖外部资源，只输出完整HTML，不要代码围栏或解释文字。"
+	// PromptSuffix encourages compact complete SVG output and forbids external dependencies/wrappers.
+	PromptSuffix = "请保持内联SVG与动画代码精炼紧凑，避免冗长注释或重复路径，确保完整输出至</html>。禁止依赖外部资源，只输出完整HTML，不要代码围栏或解释文字。"
 
 	// StrictCSP locks the opaque-origin sandbox iframe against any network or frame access.
 	StrictCSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';"

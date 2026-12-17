@@ -633,14 +633,22 @@ func TestPelicanProbeIsOptInByDefaultForStandardAndPublicAPI(t *testing.T) {
 }
 
 func TestPelicanMaxTokensBudgetFallbackAndTruncationNote(t *testing.T) {
-	// 1. Verify budget mapping across reasoning/chat/responses/claude families.
-	for _, model := range []string{"claude-opus-5", "deepseek-v4.1-flash", "glm-5.3-flashx", "kimi-k3", "minimax-m4"} {
+	// 1. Verify budget mapping across flagship Claude 5+, older Claude, reasoning/chat/responses families.
+	for _, model := range []string{"claude-opus-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"} {
+		if got := pelicanMaxTokens(model, "messages"); got != 64000 {
+			t.Fatalf("pelicanMaxTokens(%q, messages) = %d, want 64000", model, got)
+		}
+		if got := pelicanMaxTokens(model, "chat"); got != 64000 {
+			t.Fatalf("pelicanMaxTokens(%q, chat) = %d, want 64000", model, got)
+		}
+	}
+	for _, model := range []string{"claude-opus-4-8", "claude-haiku-4-5", "deepseek-v4.1-flash", "glm-5.3-flashx", "kimi-k3", "minimax-m4"} {
 		if got := pelicanMaxTokens(model, "chat"); got != 32768 {
 			t.Fatalf("pelicanMaxTokens(%q, chat) = %d, want 32768", model, got)
 		}
 	}
-	if got := pelicanMaxTokens("claude-opus-5", "messages"); got != 32768 {
-		t.Fatalf("pelicanMaxTokens(claude-opus-5, messages) = %d, want 32768", got)
+	if got := pelicanMaxTokens("claude-opus-4-8", "messages"); got != 32768 {
+		t.Fatalf("pelicanMaxTokens(claude-opus-4-8, messages) = %d, want 32768", got)
 	}
 	if got := pelicanMaxTokens("gpt-6-astra", "responses"); got != 24576 {
 		t.Fatalf("pelicanMaxTokens(gpt-6-astra, responses) = %d, want 24576", got)
@@ -734,6 +742,60 @@ func TestPelicanMaxTokensBudgetFallbackAndTruncationNote(t *testing.T) {
 		}
 		if len(seen) != 2 || seen[0] != 32768 || seen[1] != 12288 {
 			t.Fatalf("expected max_tokens sequence [32768 12288], got %v", seen)
+		}
+	})
+
+	// 4. Flagship Claude 5+ starts at 64000 and steps down 64000 -> 32768 -> 12288 when capped.
+	t.Run("claude5_max_tokens_steps_down_64000_to_32768_to_12288", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			cap  int
+			want []int
+		}{
+			{name: "cap_32768", cap: 32768, want: []int{64000, 32768}},
+			{name: "cap_16384", cap: 16384, want: []int{64000, 32768, 12288}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s, _, _, _ := testSetup(t)
+				var seen []int
+				up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body struct {
+						MaxTokens int `json:"max_tokens"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					seen = append(seen, body.MaxTokens)
+					if body.MaxTokens > tc.cap {
+						w.WriteHeader(400)
+						_, _ = w.Write([]byte(fmt.Sprintf(`{"error":{"type":"invalid_request_error","message":"max_tokens: %d > %d"}}`, body.MaxTokens, tc.cap)))
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id":          "msg_pelican_step",
+						"type":        "message",
+						"role":        "assistant",
+						"stop_reason": "end_turn",
+						"content":     []any{map[string]any{"type": "text", "text": samplePelicanHTML("2468", "#dbeafe", "#2563eb")}},
+						"usage":       map[string]int{"input_tokens": 180, "output_tokens": 410},
+					})
+				}))
+				defer up.Close()
+
+				g, err := s.client(Request{Protocol: "messages", BaseURL: up.URL, Key: "sk-test", Model: "claude-opus-5-5", Timeout: 10})
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := s.runPelicanProbe(context.Background(), g, Request{Protocol: "messages", BaseURL: up.URL, Key: "sk-test", Model: "claude-opus-5-5", Timeout: 10}, "cccccccccccccccccccccccccccccccc", "web", time.Now().UTC().Format(time.RFC3339), time.Now().Add(time.Hour).Unix(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ps, ok := res.(pelicanSummary)
+				if !ok || ps.Status != "ok" || !ps.HasSVG {
+					t.Fatalf("expected successful step-down, got %+v", res)
+				}
+				if fmt.Sprint(seen) != fmt.Sprint(tc.want) {
+					t.Fatalf("max_tokens sequence = %v, want %v", seen, tc.want)
+				}
+			})
 		}
 	})
 }

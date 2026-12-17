@@ -40,7 +40,7 @@ const samplePelicanHTML = `<!DOCTYPE html>
 
 func TestPromptModes(t *testing.T) {
 	p1, code1, elems1 := BuildPromptWithSpec(PromptOptions{BindKLine: true, Rand: rand.New(rand.NewSource(11))})
-	if code1 != "" || !strings.Contains(p1, "上一轮 K 线识图") || !strings.Contains(p1, "鹈鹕骑自行车") {
+	if code1 != "" || !strings.Contains(p1, "上一轮 K 线识图") || !strings.Contains(p1, "鹈鹕骑自行车") || !strings.Contains(p1, "完整输出至</html>") {
 		t.Fatalf("unexpected bound prompt: code=%q prompt=%s", code1, p1)
 	}
 	if len(elems1) != 5 {
