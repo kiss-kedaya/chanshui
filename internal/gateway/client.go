@@ -46,7 +46,7 @@ type TextBlock struct {
 }
 
 type CallRequest struct {
-	Validate         func(Metrics) error
+	Validate                 func(Metrics) error
 	ToolReply                *ToolReply
 	Tools                    []ToolDefinition
 	ForceTool                string
