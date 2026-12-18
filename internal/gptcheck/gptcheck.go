@@ -440,7 +440,7 @@ func evalResponsesWire(res responsesResult, err error, mode string) (Check, bool
 		chk.Detail = "上游未开放 /v1/responses 端点"
 		return chk, true
 	}
-	if res.Status == http.StatusUnauthorized || res.Status == http.StatusForbidden || res.Status == 470 {
+	if res.Status == http.StatusUnauthorized || res.Status == http.StatusPaymentRequired || res.Status == http.StatusForbidden || res.Status == 470 {
 		chk.Skipped = true
 		chk.Detail = fmt.Sprintf("上游鉴权/风控受限（HTTP %d），标不定", res.Status)
 		return chk, false
@@ -1702,7 +1702,7 @@ func shouldSkipStrictProbe(status int, body []byte, errText string) bool {
 		return true
 	}
 	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, 470:
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, 470:
 		return true
 	default:
 		return false

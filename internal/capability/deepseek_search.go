@@ -87,6 +87,9 @@ func DeepSeekSearch(ctx context.Context, c gateway.Client, timeout int) (Result,
 		r.Pass = &fail
 		r.Reason = fmt.Sprintf("Search 接口鉴权失败（HTTP %d）。", resp.StatusCode)
 		return r, nil
+	case http.StatusPaymentRequired:
+		r.Reason = "Search 接口余额不足或计费受限（HTTP 402）。"
+		return r, nil
 	case http.StatusTooManyRequests:
 		r.Reason = "Search 接口暂时受限（HTTP 429）。"
 		return r, nil

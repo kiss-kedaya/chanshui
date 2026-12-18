@@ -387,12 +387,12 @@ func compactCorpus(tokens int) string {
 }
 
 // unstable marks statuses that say nothing about channel authenticity: outages,
-// rate limits, timeouts, account/balance/refusal bans (401/403/470), and
+// rate limits, timeouts, account/balance/refusal bans (401/402/403/470), and
 // missing /messages routes (404). The fingerprint spec calls these 不定 instead
 // of fail.
 func unstable(status int) bool {
 	return status >= 500 || status == 429 || status == 408 ||
-		status == 401 || status == 403 || status == 404 || status == 470
+		status == 401 || status == 402 || status == 403 || status == 404 || status == 470
 }
 
 // isPolicyOrSessionBlocked reports whether an upstream HTTP 400 error is a

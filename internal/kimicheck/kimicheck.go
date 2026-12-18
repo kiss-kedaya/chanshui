@@ -98,7 +98,7 @@ func isTransient(status int, err error) bool {
 	if err != nil {
 		return true
 	}
-	return status == 0 || status == 408 || status == 429 || status == 502 || status == 503 || status == 504
+	return status == 0 || status == 401 || status == 402 || status == 403 || status == 408 || status == 429 || status == 470 || status == 502 || status == 503 || status == 504
 }
 
 func cloneMap(src map[string]any) map[string]any {
@@ -1401,6 +1401,10 @@ func readIntField(m map[string]json.RawMessage, key string) (int, bool) {
 func transientDetail(status int, err error) string {
 	if err != nil {
 		return fmt.Sprintf("请求超时或网络波动（%s），标不定", clip(err.Error(), 80))
+	}
+	switch status {
+	case 401, 402, 403, 470:
+		return fmt.Sprintf("HTTP %d，上游鉴权/账户/余额受限，标不定", status)
 	}
 	return fmt.Sprintf("HTTP %d，上游限流或暂不可用，标不定", status)
 }

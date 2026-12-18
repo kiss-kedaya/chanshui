@@ -130,7 +130,7 @@ func (c *Client) ProbeStrictness(ctx context.Context, model string, timeoutSecon
 }
 
 func strictUnstable(status int) bool {
-	return status == 401 || status == 403 || status == 408 || status == 429 || status == 470 || status >= 500
+	return status == 401 || status == 402 || status == 403 || status == 408 || status == 429 || status == 470 || status >= 500
 }
 
 func strictMessagesUnstable(status int) bool {
@@ -139,7 +139,7 @@ func strictMessagesUnstable(status int) bool {
 
 func strictSkipDetail(status int) string {
 	switch status {
-	case 401, 403, 470:
+	case 401, 402, 403, 470:
 		return fmt.Sprintf("上游鉴权/账户/风控受限（HTTP %d），按不定处理", status)
 	case 404:
 		return "上游 /messages 路径不可用（HTTP 404），按不定处理"

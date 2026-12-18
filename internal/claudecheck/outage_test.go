@@ -44,12 +44,13 @@ func (e errCaller) PostMessagesRaw(ctx context.Context, body map[string]any, bet
 }
 
 func TestAccountAndRouteErrorsAreSkipped(t *testing.T) {
-	for _, code := range []int{401, 403, 404, 470} {
+	for _, code := range []int{401, 402, 403, 404, 470} {
 		v, _ := Run(context.Background(), downCaller{status: code}, "claude-opus-5-5", "sig", "prior", 10)
 		for _, name := range []string{
-			"hi_usage", "injection", "signature_fresh", "system_passthrough",
-			"structured_output", "effort_scaling", "context_management", "pdf_billing",
-			"thinking_binding", "context_compact",
+			"hi_usage", "injection", "signature_fresh", "thinking_text_binding",
+			"sse_chunk_integrity", "canary_range_hijack", "tool_range_hijack",
+			"system_passthrough", "structured_output", "effort_scaling",
+			"context_management", "pdf_billing", "thinking_binding", "context_compact",
 		} {
 			check := findCheck(v.Checks, name)
 			if !check.Skipped || check.Pass {

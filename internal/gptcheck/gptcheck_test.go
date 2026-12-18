@@ -860,6 +860,7 @@ func TestRunTransient429And503AndRateLimit400Skip(t *testing.T) {
 		{name: "503_outage", status: http.StatusServiceUnavailable, body: `service unavailable`},
 		{name: "408_timeout", status: http.StatusRequestTimeout, body: `request timeout`},
 		{name: "401_unauthorized", status: http.StatusUnauthorized, body: `{"error":{"message":"invalid api key"}}`},
+		{name: "402_payment_required", status: http.StatusPaymentRequired, body: `{"error":{"message":"Insufficient balance. Please top up and retry."}}`},
 		{name: "400_rate_limit_text", status: http.StatusBadRequest, body: `{"error":{"message":"Too many concurrent requests, please slow down"}}`},
 	}
 

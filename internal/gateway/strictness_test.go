@@ -364,8 +364,8 @@ func TestStrictnessPrefillCoverageResponseFieldsAndAuthSkips(t *testing.T) {
 		t.Fatalf("official input_transformations should pass response_fields: %+v", rfCheck)
 	}
 
-	// 401/403/470 skip ALL checks (including count_tokens).
-	for _, code := range []int{401, 403, 470} {
+	// 401/402/403/470 skip ALL checks (including count_tokens).
+	for _, code := range []int{401, 402, 403, 470} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(code)
 			fmt.Fprint(w, `{"error":{"message":"restricted"}}`)

@@ -64,6 +64,7 @@ func TestDeepSeekSearchUnsupportedAndEmpty(t *testing.T) {
 		want   string
 	}{
 		{"unsupported", http.StatusNotFound, `{}`, "unsupported"},
+		{"payment_required", http.StatusPaymentRequired, `{"error":{"message":"Insufficient Balance"}}`, "unknown"},
 		{"empty", http.StatusOK, `{"results":[]}`, "fail"},
 		{"malformed", http.StatusOK, `not-json`, "fail"},
 	} {
@@ -84,8 +85,8 @@ func TestDeepSeekSearchUnsupportedAndEmpty(t *testing.T) {
 			if res.Status != tc.want {
 				t.Fatalf("status %q want %q (%+v)", res.Status, tc.want, res)
 			}
-			if tc.want == "unsupported" && res.Pass != nil {
-				t.Fatalf("unsupported pass %+v", res.Pass)
+			if (tc.want == "unsupported" || tc.want == "unknown") && res.Pass != nil {
+				t.Fatalf("%s pass %+v", tc.want, res.Pass)
 			}
 		})
 	}

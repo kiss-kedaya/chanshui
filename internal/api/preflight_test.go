@@ -43,6 +43,35 @@ func TestPreflightAbortsOnAuthError(t *testing.T) {
 	}
 }
 
+func TestPreflightAbortsOnPaymentRequired(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusPaymentRequired)
+		fmt.Fprint(w, `{"error":{"type":"billing_error","message":"Insufficient balance. Please top up and retry."}}`)
+	}))
+	defer up.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	task := &Task{Source: "api", Status: "running", Verdict: Verdict{}, Probes: []Probe{{ID: "fingerprint", Status: "queued"}, {ID: "Q1", Status: "queued"}}, cancel: cancel}
+	s.run(ctx, task, Request{Model: "claude-opus-5-5", BaseURL: up.URL, Timeout: 10}, nil)
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
+	}
+	if task.Status != "partial" {
+		t.Fatalf("status = %s", task.Status)
+	}
+	for _, probe := range task.Probes {
+		if probe.Status != "error" || !strings.Contains(probe.Error, "整单失败") {
+			t.Fatalf("probe = %+v", probe)
+		}
+		if strings.Count(probe.Error, "已尝试") != 1 || strings.Count(probe.Error, "上游余额不足或账户计费不可用") != 1 {
+			t.Fatalf("preflight 402 error must not double-wrap FriendlyError: %q", probe.Error)
+		}
+	}
+}
+
 func TestPreflightAbortsOnUnknownModel(t *testing.T) {
 	s, _, _, _ := testSetup(t)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

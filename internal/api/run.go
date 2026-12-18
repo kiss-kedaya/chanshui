@@ -1672,7 +1672,7 @@ func (s *Server) preflight(ctx context.Context, g *gateway.Client, q Request) (m
 		preflightErr = gateway.FriendlyError(m.Status, "", m.Attempts)
 	}
 	switch {
-	case m.Status == 401 || m.Status == 403:
+	case m.Status == 401 || m.Status == 402 || m.Status == 403:
 		return "", "", "整单失败：" + preflightErr
 	case m.Status == 404 && strings.Contains(strings.ToLower(m.Err), "model"):
 		return "", "", "整单失败：" + preflightErr
