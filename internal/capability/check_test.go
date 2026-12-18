@@ -276,6 +276,85 @@ func TestToolsOmitsForcedChoiceOnClaude55AndKeepsOnHaiku55(t *testing.T) {
 		})
 	}
 }
+
+func TestToolsRoundtripTokenBoundaryMatching(t *testing.T) {
+	const tok = "ok-896c8a4eaeb0ab1296058809"
+	// Honest channels wrapping the exact 96-bit confirmation token in prose,
+	// markdown, CJK punctuation, or inline <think> blocks must pass.
+	for _, tc := range []struct {
+		name   string
+		answer string
+		want   bool
+	}{
+		{"bare_exact", tok, true},
+		{"english_prose_prefix", "Our request went through—here's the confirmation token:\n\n" + tok, true},
+		{"claude_preamble", "I'll verify that value now.\n\n" + tok, true},
+		{"deepseek_inline_think", "<think>\nReply with the confirmation token.\n</think>\n" + tok, true},
+		{"markdown_backticks_and_period", "Token: `" + tok + "`.", true},
+		{"cjk_wrapper", "工具返回的确认令牌是 " + tok + "，本次校验调用已完成。", true},
+		{"cjk_paren_adjacent", "（确认）" + tok, true},
+		// Genuine failures / corrupted or extended tokens must still fail.
+		{"empty_answer", "", false},
+		{"missing_token_prose", "I'll call the tool as requested.", false},
+		{"truncated_token", tok[:len(tok)-8], false},
+		{"newline_split_token", tok[:9] + "\n" + tok[9:], false},
+		{"extended_hex_suffix", tok + "b32862af", false},
+		{"extended_hyphen_suffix", tok + "-extra", false},
+		{"prefixed_token", "x-" + tok, false},
+		{"wrong_hex_digit", "ok-896c8a4eaeb0ab1296058808", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := containsExactToken(tc.answer, tok); got != tc.want {
+				t.Fatalf("containsExactToken(%q, %q) = %v, want %v", tc.answer, tok, got, tc.want)
+			}
+		})
+	}
+
+	// End-to-end Tools() verification: prose-wrapped exact token passes; extended hex fails.
+	for _, tc := range []struct {
+		name     string
+		wrap     func(token string) string
+		wantPass bool
+	}{
+		{"prose_wrapped_passes", func(token string) string { return "Here is the confirmation token:\n\n`" + token + "`" }, true},
+		{"corrupted_extended_fails", func(token string) string { return token + "deadbeef" }, false},
+	} {
+		t.Run("e2e_"+tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if e := json.NewDecoder(r.Body).Decode(&body); e != nil {
+					t.Fatal(e)
+				}
+				msgs, _ := body["messages"].([]any)
+				if len(msgs) >= 3 {
+					last := msgs[len(msgs)-1].(map[string]any)
+					b := last["content"].([]any)[0].(map[string]any)
+					token, _ := b["content"].(string)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"content": []any{map[string]any{"type": "text", "text": tc.wrap(token)}},
+						"usage":   map[string]int{"input_tokens": 10},
+					})
+					return
+				}
+				toolName, nonce, sum := extractToolNameAndArgs(t, body, "anthropic", false)
+				args := map[string]any{"nonce": nonce, "sum": sum}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"content": []any{map[string]any{"type": "tool_use", "id": "call_test", "name": toolName, "input": args}},
+					"usage":   map[string]int{"input_tokens": 10},
+				})
+			}))
+			defer s.Close()
+			res, err := Tools(context.Background(), gateway.Client{BaseURL: s.URL, Mode: "anthropic"}, "claude-opus-5-5", 10)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			gotPass := res.Pass != nil && *res.Pass
+			if gotPass != tc.wantPass {
+				t.Fatalf("e2e %s: got pass=%v (status=%s, reason=%q), want %v", tc.name, gotPass, res.Status, res.Reason, tc.wantPass)
+			}
+		})
+	}
+}
 func respondToolRoundtrip(t *testing.T, w http.ResponseWriter, body map[string]any, mode string) bool {
 	var items []any
 	if mode == "openai" {

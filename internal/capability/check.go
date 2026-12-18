@@ -99,7 +99,7 @@ func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Re
 		r.Reason = "工具调用已触发，但结果回传请求失败，未能完成第二轮验证。"
 		return r, fmt.Errorf("%s", follow.Err)
 	}
-	roundtrip := strings.TrimSpace(follow.Answer) == token && len(follow.ToolCalls) == 0
+	roundtrip := containsExactToken(follow.Answer, token) && len(follow.ToolCalls) == 0
 	r.Pass = &roundtrip
 	r.Evidence = map[string]any{"calls": m.ToolCalls, "roundtrip": roundtrip, "confirmation_received": follow.Answer}
 	if roundtrip {
@@ -110,6 +110,35 @@ func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Re
 		r.Reason = "工具调用格式正确，但对应结果回传未完成，不能算完整通过。"
 	}
 	return r, nil
+}
+
+// containsExactToken reports whether answer contains the 96-bit random
+// confirmation token as an intact, non-extended token. Models cannot guess a
+// 24-hex-char random token without genuine tool_result roundtrip delivery, so
+// polite prose wrappers, markdown backticks, or inline <think> blocks must not
+// false-fail honest channels, while truncated/split/extended tokens still fail.
+func containsExactToken(answer, token string) bool {
+	if token == "" {
+		return false
+	}
+	isTokenChar := func(b byte) bool {
+		return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_'
+	}
+	for offset := 0; offset < len(answer); {
+		idx := strings.Index(answer[offset:], token)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(token)
+		leftOK := start == 0 || !isTokenChar(answer[start-1])
+		rightOK := end == len(answer) || !isTokenChar(answer[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
 }
 func Web(ctx context.Context, c gateway.Client, model string, timeout int) (Result, error) {
 	r := Result{Status: "unknown", Protocol: c.ProtocolFor(model)}
