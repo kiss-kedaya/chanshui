@@ -977,3 +977,126 @@ func TestAntiCheatDynamicTrapModeASpliceAndBoundaryAndLiteralHint(t *testing.T) 
 		}
 	})
 }
+
+func TestAntiCheatImpossibleSpeedPairCoupling(t *testing.T) {
+	shared20 := "311, 27, 182, 236, 59, 347, 114, 203, 12, 289, 167, 81, 320, 40, 255, 148, 6, 229, 102, 338"
+	shared15 := "217, 43, 308, 119, 6, 271, 84, 352, 163, 29, 194, 337, 58, 246, 131"
+	shared25 := seqNumbers(11, 25)
+
+	t.Run("unrelated_fast_burst_with_slow_low_temp_overlap_zero_fp", func(t *testing.T) {
+		// Exact pattern of genuine fast-mode/low-temp Claude Opus 5.5:
+		// numeric-2 returns in 1389ms with zero overlap, while slow 3s runs
+		// share a 20-int low-temperature continuation.
+		s1 := seqNumbersDistinct(701, 20) + ", " + shared20 + ", " + seqNumbersDistinct(702, 280)
+		s2 := seqNumbersDistinct(703, 350)
+		s3 := seqNumbersDistinct(704, 20) + ", " + shared20 + ", " + seqNumbersDistinct(705, 280)
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.985, "used_outputs": 3,
+				"evidence": []map[string]any{
+					{"id": "numeric-1", "expected_count": 324, "parsed_count": 320, "answer": s1, "ms": 3056},
+					{"id": "numeric-2", "expected_count": 359, "parsed_count": 350, "answer": s2, "ms": 1389},
+					{"id": "numeric-3", "expected_count": 321, "parsed_count": 320, "answer": s3, "ms": 3034},
+				},
+			},
+		}
+		if ac := evaluateAntiCheat(v, "claude-opus-5-5"); ac != nil && ac.Detected {
+			t.Fatalf("unrelated 1389ms burst + slow 3s 20-int overlap must not fire fp_impossible_speed, got %+v", ac)
+		}
+	})
+
+	t.Run("single_fast_1400ms_overlapping_slow_18_ints_zero_fp", func(t *testing.T) {
+		// One fast-mode 1417ms sample overlapping a slow 3300ms sample by 18 ints (<25)
+		// must not trigger fp_impossible_speed.
+		shared18 := "311, 27, 182, 236, 59, 347, 114, 203, 12, 289, 167, 81, 320, 40, 255, 148, 6, 229"
+		s1 := shared18 + ", " + seqNumbersDistinct(711, 300)
+		s2 := shared18 + ", " + seqNumbersDistinct(712, 305)
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.96, "used_outputs": 2,
+				"evidence": []map[string]any{
+					{"id": "numeric-3", "expected_count": 320, "parsed_count": 318, "answer": s1, "ms": 3300},
+					{"id": "numeric-10", "expected_count": 325, "parsed_count": 323, "answer": s2, "ms": 1417},
+				},
+			},
+		}
+		if ac := evaluateAntiCheat(v, "claude-opus-5-5"); ac != nil && ac.Detected {
+			t.Fatalf("single 1417ms sample with 18-int overlap must not fire fp_impossible_speed, got %+v", ac)
+		}
+	})
+
+	t.Run("two_fast_mode_1350ms_bursts_with_20_int_low_temp_overlap_zero_fp", func(t *testing.T) {
+		// Two genuine fast-mode bursts (1320ms & 1390ms, neither <1200ms) sharing
+		// 20 low-temp ints (<25) must remain zero-FP.
+		s1 := shared20 + ", " + seqNumbersDistinct(721, 290)
+		s2 := shared20 + ", " + seqNumbersDistinct(722, 295)
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.99, "used_outputs": 2,
+				"evidence": []map[string]any{
+					{"id": "numeric-1", "expected_count": 310, "parsed_count": 310, "answer": s1, "ms": 1320},
+					{"id": "numeric-2", "expected_count": 315, "parsed_count": 315, "answer": s2, "ms": 1390},
+				},
+			},
+		}
+		if ac := evaluateAntiCheat(v, "claude-opus-5-5"); ac != nil && ac.Detected {
+			t.Fatalf("two 1320/1390ms fast-mode bursts with 20-int overlap must not fire fp_impossible_speed, got %+v", ac)
+		}
+	})
+
+	t.Run("both_fast_sub_1200ms_coupled_overlap_caught", func(t *testing.T) {
+		// Hybrid fast-table replay: both overlapping samples <1500ms with one <1200ms
+		// and >=15 contiguous shared ints (>=10 distinct) MUST still fire.
+		s1 := seqNumbersDistinct(731, 300) + ", " + shared15
+		s2 := seqNumbersDistinct(732, 300) + ", " + shared15
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "gpt", "top_model": "gpt-6.2-sol", "top_prob": 0.94, "used_outputs": 2,
+				"evidence": []map[string]any{
+					{"id": "numeric-2", "expected_count": 319, "parsed_count": 315, "answer": s1, "ms": 1043},
+					{"id": "numeric-3", "expected_count": 315, "parsed_count": 315, "answer": s2, "ms": 1230},
+				},
+			},
+		}
+		ac := evaluateAntiCheat(v, "gpt-6.2-sol")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_impossible_speed") {
+			t.Fatalf("coupled <1200ms fast pair with 15-int overlap must fire fp_impossible_speed, got %+v", ac)
+		}
+	})
+
+	t.Run("one_fast_coupled_with_25_int_replay_overlap_caught", func(t *testing.T) {
+		// One fast (<1500ms) sample coupled with a slower sample sharing >=25
+		// contiguous replay-grade ints (>=15 distinct) MUST fire fp_impossible_speed.
+		s1 := seqNumbersDistinct(741, 275) + ", " + shared25
+		s2 := seqNumbersDistinct(742, 275) + ", " + shared25
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.99, "used_outputs": 2,
+				"evidence": []map[string]any{
+					{"id": "numeric-1", "expected_count": 300, "parsed_count": 300, "answer": s1, "ms": 1613},
+					{"id": "numeric-2", "expected_count": 300, "parsed_count": 300, "answer": s2, "ms": 1241},
+				},
+			},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_impossible_speed") {
+			t.Fatalf("fast sample with coupled >=25-int overlap must fire fp_impossible_speed, got %+v", ac)
+		}
+	})
+
+	t.Run("ultra_fast_under_300ms_still_unconditionally_caught", func(t *testing.T) {
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.99, "used_outputs": 2,
+				"evidence": []map[string]any{
+					{"id": "numeric-1", "expected_count": 320, "parsed_count": 320, "answer": seqNumbersDistinct(751, 320), "ms": 248},
+					{"id": "numeric-2", "expected_count": 310, "parsed_count": 310, "answer": seqNumbersDistinct(752, 310), "ms": 5400},
+				},
+			},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_impossible_speed") {
+			t.Fatalf("<300ms >=200-int sample must unconditionally fire fp_impossible_speed, got %+v", ac)
+		}
+	})
+}

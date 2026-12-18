@@ -1006,7 +1006,6 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 	}
 	valid := make([]parsedSample, 0, len(fp.Evidence))
 	ultraFastSamples := []string{}
-	moderateFastSamples := []string{}
 	cyclicHits := []string{}
 	failedTraps := []string{}
 	tamperedTraps := []string{}
@@ -1072,12 +1071,8 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 		if len(nums) > maxAntiCheatSampleNums {
 			nums = nums[:maxAntiCheatSampleNums]
 		}
-		if parsedCount >= 200 && ev.Ms > 0 {
-			if ev.Ms < 300 {
-				ultraFastSamples = append(ultraFastSamples, fmt.Sprintf("%s(%d个数/%dms)", ev.ID, parsedCount, ev.Ms))
-			} else if ev.Ms < 1500 {
-				moderateFastSamples = append(moderateFastSamples, fmt.Sprintf("%s(%d个数/%dms)", ev.ID, parsedCount, ev.Ms))
-			}
+		if parsedCount >= 200 && ev.Ms > 0 && ev.Ms < 300 {
+			ultraFastSamples = append(ultraFastSamples, fmt.Sprintf("%s(%d个数/%dms)", ev.ID, parsedCount, ev.Ms))
 		}
 		if period, tailLen, tailDistinct, ok := detectCyclicWrap(nums); ok {
 			cyclicHits = append(cyclicHits, fmt.Sprintf("%s(周期P=%d,回绕尾长%d/去重%d)", ev.ID, period, tailLen, tailDistinct))
@@ -1151,17 +1146,52 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 	// differing expected_count values.
 	bestRun := 0
 	bestDistinct := 0
+	bestFastOverlapRun := 0
+	bestFastOverlapDistinct := 0
+	bestFastOverlapDetail := ""
 	bestCorrobRun := 0
 	bestCorrobDistinct := 0
 	bestCorrobPair := ""
 	bestRotCov := 0.0
 	bestRotDetail := ""
 	for i := 0; i < len(valid); i++ {
+		countI := valid[i].ev.ParsedCount
+		if countI == 0 {
+			countI = len(valid[i].nums)
+		}
+		fastI := countI >= 200 && valid[i].ev.Ms > 0 && valid[i].ev.Ms < 1500
 		for j := i + 1; j < len(valid); j++ {
+			countJ := valid[j].ev.ParsedCount
+			if countJ == 0 {
+				countJ = len(valid[j].nums)
+			}
+			fastJ := countJ >= 200 && valid[j].ev.Ms > 0 && valid[j].ev.Ms < 1500
 			run, distinct, startA, startB := longestCommonNumericRun(valid[i].nums, valid[j].nums)
 			if run > bestRun || (run == bestRun && distinct > bestDistinct) {
 				bestRun = run
 				bestDistinct = distinct
+			}
+			// Couple impossible-speed corroboration to the overlapping pair
+			// itself: fast-mode LLMs (e.g. Opus 5.5 / Fable 5.2) can finish
+			// 300+ ints in 1240–1500ms while low-temperature slow runs naturally
+			// share 12–20 contiguous ints. Only fire when either:
+			//  (a) both overlapping samples are fast (<1500ms, >=200 ints) with
+			//      at least one <1200ms and overlap >=15 (>=10 distinct), OR
+			//  (b) at least one overlapping sample is fast (<1500ms, >=200 ints)
+			//      and overlap reaches replay-grade >=25 (>=15 distinct).
+			coupledFastOverlap := (fastI && fastJ && (valid[i].ev.Ms < 1200 || valid[j].ev.Ms < 1200) && run >= 15 && distinct >= 10) ||
+				((fastI || fastJ) && run >= 25 && distinct >= 15)
+			if coupledFastOverlap && (run > bestFastOverlapRun || (run == bestFastOverlapRun && distinct > bestFastOverlapDistinct)) {
+				bestFastOverlapRun = run
+				bestFastOverlapDistinct = distinct
+				fastPair := make([]string, 0, 2)
+				if fastI {
+					fastPair = append(fastPair, fmt.Sprintf("%s(%d个数/%dms)", valid[i].ev.ID, countI, valid[i].ev.Ms))
+				}
+				if fastJ {
+					fastPair = append(fastPair, fmt.Sprintf("%s(%d个数/%dms)", valid[j].ev.ID, countJ, valid[j].ev.Ms))
+				}
+				bestFastOverlapDetail = strings.Join(fastPair, "、")
 			}
 			if run >= 15 && distinct >= 12 {
 				if cov, blocks, jacc, ok := detectBlockRotationReplayWithSeed(valid[i].nums, valid[j].nums, numericBlockMatch{startA: startA, startB: startB, length: run}); ok && cov > bestRotCov {
@@ -1178,14 +1208,6 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 				fromZero = pLen >= 25 && pDistinct >= 15
 			}
 			fast := (valid[i].ev.Ms > 0 && valid[i].ev.Ms < 3000) || (valid[j].ev.Ms > 0 && valid[j].ev.Ms < 3000)
-			countI := valid[i].ev.ParsedCount
-			if countI == 0 {
-				countI = len(valid[i].nums)
-			}
-			countJ := valid[j].ev.ParsedCount
-			if countJ == 0 {
-				countJ = len(valid[j].nums)
-			}
 			sameLenDiffExp := countI == countJ &&
 				valid[i].ev.ExpectedCount > 0 && valid[j].ev.ExpectedCount > 0 &&
 				valid[i].ev.ExpectedCount != valid[j].ev.ExpectedCount
@@ -1198,9 +1220,8 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 	}
 
 	// Impossible-speed check: <300ms for >=200 ints always flags local table
-	// replay; 300..1500ms requires cross-sample overlap (>=12 contiguous ints
-	// with >=8 distinct values) so legitimate ultra-fast inference hardware
-	// (e.g. Cerebras/Groq/Flash) is never falsely penalized.
+	// replay; 300..1500ms requires pair-coupled overlap (never triggered by an
+	// unrelated fast sample alongside slow low-temperature LLM convergence).
 	if len(ultraFastSamples) > 0 {
 		add(
 			"fp_impossible_speed",
@@ -1208,12 +1229,12 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 			"数字指纹返回耗时异常（查表/回放）",
 			fmt.Sprintf("超 200 个整数在 300ms 内返回：%s，明显低于大语言模型正常生成耗时。", strings.Join(ultraFastSamples, "、")),
 		)
-	} else if len(moderateFastSamples) > 0 && bestRun >= 12 && bestDistinct >= 8 {
+	} else if bestFastOverlapDetail != "" {
 		add(
 			"fp_impossible_speed",
 			"fingerprint",
 			"数字指纹返回耗时异常（查表/回放）",
-			fmt.Sprintf("超 200 个整数在 1.5s 内返回且存在跨样本连续重叠：%s，疑似查表/回放。", strings.Join(moderateFastSamples, "、")),
+			fmt.Sprintf("超 200 个整数在 1.5s 内返回且存在跨样本连续重叠：%s，疑似查表/回放。", bestFastOverlapDetail),
 		)
 	}
 
