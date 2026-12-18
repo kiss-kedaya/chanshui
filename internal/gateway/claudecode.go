@@ -15,7 +15,7 @@ const (
 	// DefaultCLIVersion is the single source of truth for the official Claude
 	// Code CLI version shared between User-Agent and cc_version in the billing
 	// attribution block.
-	DefaultCLIVersion = "2.1.284"
+	DefaultCLIVersion = "2.1.321"
 
 	// DefaultClaudeMimicSystemTokens is the nominal token overhead added by the
 	// minimal two-block Claude Code system prefix (billing header + identity
@@ -24,7 +24,7 @@ const (
 
 	// DefaultCodexCLIVersion and DefaultCodexOriginator form a paired official
 	// Codex TUI identity for adaptive header-only mimicry on codex_cli_only gates.
-	DefaultCodexCLIVersion = "0.146.0"
+	DefaultCodexCLIVersion = "0.178.0"
 	DefaultCodexOriginator = "codex-tui"
 	DefaultCodexUA         = DefaultCodexOriginator + "/" + DefaultCodexCLIVersion + " (Linux 6.8.0; x86_64) xterm-256color"
 
@@ -71,11 +71,13 @@ const (
 )
 
 var (
-	claudeGateCNRe           = regexp.MustCompile(`(?i)(只允许|仅允许|仅限|仅支持|请使用(?:官方)?)\s*(?:官方\s*)?claude\s*code`)
-	codexGateCNRe            = regexp.MustCompile(`(?i)(只允许|仅允许|仅限|仅支持|请使用(?:官方)?)\s*(?:官方\s*)?codex`)
-	claudeCodeBillingLineRe  = regexp.MustCompile(`(?i)x-anthropic-billing-header\s*:\s*cc_version=[0-9a-zA-Z._-]{1,32}\s*;\s*cc_entrypoint=cli\s*;?`)
-	claudeCodeIdentityLineRe = regexp.MustCompile(`(?i)\b(?:you are|i am|i'm)\s+claude code,\s*anthropic's official cli for claude\.?`)
-	claudeMimicListPrefixRe  = regexp.MustCompile(`^\s*(?:\d+[.)]\s*|[-*>•]\s*)`)
+	claudeGateCNRe             = regexp.MustCompile(`(?i)(只允许|仅允许|仅限|仅支持|只接受|仅接受|请使用(?:最新)?(?:官方)?)\s*(?:最新\s*)?(?:官方\s*)?claude\s*code`)
+	claudeCodingClientGateCNRe = regexp.MustCompile(`(?i)claude.*(?:只允许|仅允许|仅限|仅支持|只接受|仅接受|请使用).*(?:官方|正版).*(?:交互式)?(?:编程|代码|终端|命令行)?客户端`)
+	codexGateCNRe              = regexp.MustCompile(`(?i)(只允许|仅允许|仅限|仅支持|只接受|仅接受|请使用(?:最新)?(?:官方)?)\s*(?:最新\s*)?(?:官方\s*)?codex`)
+	openaiCodingClientGateCNRe = regexp.MustCompile(`(?i)(?:openai|gpt).*(?:只允许|仅允许|仅限|仅支持|只接受|仅接受|请使用).*(?:官方|正版).*(?:交互式)?(?:编程|代码|终端|命令行)?客户端`)
+	claudeCodeBillingLineRe    = regexp.MustCompile(`(?i)x-anthropic-billing-header\s*:\s*cc_version=[0-9a-zA-Z._-]{1,32}\s*;\s*cc_entrypoint=cli\s*;?`)
+	claudeCodeIdentityLineRe   = regexp.MustCompile(`(?i)\b(?:you are|i am|i'm)\s+claude code,\s*anthropic's official cli for claude\.?`)
+	claudeMimicListPrefixRe    = regexp.MustCompile(`^\s*(?:\d+[.)]\s*|[-*>•]\s*)`)
 )
 
 // StripKnownClaudeMimicContext removes only the minimal two-block official CLI
@@ -500,7 +502,7 @@ func IsClaudeCodeClientGateText(text string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if claudeGateCNRe.MatchString(trimmed) {
+	if claudeGateCNRe.MatchString(trimmed) || claudeCodingClientGateCNRe.MatchString(trimmed) {
 		return true
 	}
 	lower := collapseSpaceLower(trimmed)
@@ -526,6 +528,14 @@ func IsClaudeCodeClientGateText(text string) bool {
 			return true
 		}
 	}
+	if strings.Contains(lower, "claude code") &&
+		(strings.Contains(lower, "accept requests only from") ||
+			strings.Contains(lower, "only accept requests from") ||
+			strings.Contains(lower, "only accepts requests from") ||
+			strings.Contains(lower, "serves claude code only") ||
+			strings.Contains(lower, "only serve claude code")) {
+		return true
+	}
 	return false
 }
 
@@ -536,7 +546,7 @@ func IsCodexClientGateText(text string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if codexGateCNRe.MatchString(trimmed) {
+	if codexGateCNRe.MatchString(trimmed) || openaiCodingClientGateCNRe.MatchString(trimmed) {
 		return true
 	}
 	lower := collapseSpaceLower(trimmed)
@@ -555,6 +565,25 @@ func IsCodexClientGateText(text string) bool {
 		if strings.Contains(lower, needle) {
 			return true
 		}
+	}
+	if strings.Contains(lower, "codex") &&
+		(strings.Contains(lower, "accept requests only from") ||
+			strings.Contains(lower, "only accept requests from") ||
+			strings.Contains(lower, "only accepts requests from") ||
+			strings.Contains(lower, "serves codex only")) {
+		return true
+	}
+	if (strings.Contains(lower, "openai") || strings.Contains(lower, "gpt")) &&
+		(strings.Contains(lower, "official interactive coding client") ||
+			strings.Contains(lower, "official coding client") ||
+			strings.Contains(lower, "official coding cli")) &&
+		(strings.Contains(lower, "only") ||
+			strings.Contains(lower, "please use") ||
+			strings.Contains(lower, "must use") ||
+			strings.Contains(lower, "require") ||
+			strings.Contains(lower, "restricted") ||
+			strings.Contains(lower, "upgrade")) {
+		return true
 	}
 	if strings.Contains(lower, "your codex version") &&
 		(strings.Contains(lower, "minimum required version") || strings.Contains(lower, "maximum allowed version")) {

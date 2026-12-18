@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kiss-kedaya/chanshui/internal/gateway"
 	"github.com/kiss-kedaya/chanshui/internal/history"
 )
 
@@ -299,6 +300,39 @@ func TestPreflightCodexOfficialClientGateMimicAndAbort(t *testing.T) {
 		}
 	})
 
+	t.Run("adaptive_codex_headers_succeed_on_cn_coding_client_gate", func(t *testing.T) {
+		s, _, _, _ := testSetup(t)
+		var calls atomic.Int32
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			ua := r.Header.Get("User-Agent")
+			ver := r.Header.Get("version")
+			if !strings.HasPrefix(ua, "codex-tui/0.178.") || ver != gateway.DefaultCodexCLIVersion || r.Header.Get("originator") != gateway.DefaultCodexOriginator || r.Header.Get("X-Codex-Window-ID") == "" {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":{"type":"permission_error","message":"本站 OpenAI 模型仅支持最新官方交互式编程客户端使用，请升级客户端至最新版本后重试"}}`)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"id":"resp_ok","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":10,"output_tokens":2}}`)
+		}))
+		defer up.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		task := &Task{
+			Source: "web", Status: "running",
+			Verdict: Verdict{Sections: []string{"iq"}},
+			Probes:  []Probe{{ID: "Q1", Status: "queued"}},
+			cancel:  cancel,
+			answers: map[string]QuestionResult{},
+		}
+		s.run(ctx, task, Request{Model: "gpt-6.3-astra", BaseURL: up.URL, Timeout: 10}, map[string]bool{"iq": true})
+		if task.Verdict.ClientMimic != "codex_cli" || calls.Load() != 2 {
+			t.Fatalf("ClientMimic=%q calls=%d", task.Verdict.ClientMimic, calls.Load())
+		}
+	})
+
 	t.Run("codex_version_gate_still_rejected_aborts", func(t *testing.T) {
 		s, _, _, _ := testSetup(t)
 		var calls atomic.Int32
@@ -306,7 +340,7 @@ func TestPreflightCodexOfficialClientGateMimicAndAbort(t *testing.T) {
 			calls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, `{"error":{"type":"forbidden","message":"Your Codex version (0.146.0) is below the minimum required version (0.200.0). Please update Codex."}}`)
+			fmt.Fprint(w, `{"error":{"type":"forbidden","message":"Your Codex version (0.178.0) is below the minimum required version (0.200.0). Please update Codex."}}`)
 		}))
 		defer up.Close()
 

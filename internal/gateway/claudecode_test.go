@@ -336,15 +336,44 @@ func TestClientGateClassificationAndFriendlyError(t *testing.T) {
 	if got := ClassifyClientGate(mCodexVer); got != ClientGateCodex {
 		t.Fatalf("codex version gate = %q, want %q", got, ClientGateCodex)
 	}
-	// Negative: ordinary Claude answer mentioning Claude Code with real tokens.
+	// Chinese OpenAI official interactive coding client gate without literal "Codex" (Issue #9).
+	mOpenAICodingCN := Metrics{Status: 403, Err: "HTTP 403 permission_error 本站 OpenAI 模型仅支持最新官方交互式编程客户端使用，请升级客户端至最新版本后重试"}
+	if got := ClassifyClientGate(mOpenAICodingCN); got != ClientGateCodex {
+		t.Fatalf("openai coding client CN gate = %q, want %q", got, ClientGateCodex)
+	}
+	if IsClaudeCodeClientGateText(mOpenAICodingCN.Err) {
+		t.Fatalf("openai coding client CN gate must not match Claude Code")
+	}
+	// English OpenAI official interactive coding client gate.
+	mOpenAICodingEN := Metrics{Status: 403, Err: "HTTP 403 permission_error OpenAI models only support the latest official interactive coding client"}
+	if got := ClassifyClientGate(mOpenAICodingEN); got != ClientGateCodex {
+		t.Fatalf("openai coding client EN gate = %q, want %q", got, ClientGateCodex)
+	}
+	// Bilingual Claude Code gate using "只接受" / "accept requests only from".
+	mClaudeAcceptOnly := Metrics{Status: 403, Err: "HTTP 403 已拦截（Key 有效，无需重新登录）：Claude 模型目前只接受 Claude Code 这类客户端发来的请求。 | Blocked: Claude models currently accept requests only from clients such as Claude Code."}
+	if got := ClassifyClientGate(mClaudeAcceptOnly); got != ClientGateClaudeCode {
+		t.Fatalf("claude accept-only gate = %q, want %q", got, ClientGateClaudeCode)
+	}
+	if IsCodexClientGateText(mClaudeAcceptOnly.Err) {
+		t.Fatalf("claude accept-only gate must not match Codex")
+	}
+	// Negative: ordinary Claude/OpenAI descriptive answers mentioning CLI tools must not trigger gate.
 	normal := Metrics{Status: 200, InputTokens: 15, OutputTokens: 30, Answer: "I am Claude, and Claude Code is Anthropic's official CLI tool."}
 	if got := ClassifyClientGate(normal); got != ClientGateNone {
 		t.Fatalf("normal reply misclassified as gate: %q", got)
 	}
-	// Negative: ordinary 403 IP block.
-	ipBlock := Metrics{Status: 403, Err: "HTTP 403 IP not allowed"}
-	if got := ClassifyClientGate(ipBlock); got != ClientGateNone {
-		t.Fatalf("IP block misclassified as gate: %q", got)
+	if IsCodexClientGateText("OpenAI provides an official coding CLI for developers.") {
+		t.Fatalf("descriptive OpenAI coding CLI sentence misclassified as Codex gate")
+	}
+	// Negative: ordinary 403 IP / key / balance errors must not trigger mimic.
+	for _, benign := range []string{
+		"HTTP 403 IP not allowed",
+		"HTTP 403 permission_error Insufficient account balance",
+		"HTTP 403 invalid_api_key OpenAI API key rejected; please check your client credentials",
+	} {
+		if got := ClassifyClientGate(Metrics{Status: 403, Err: benign}); got != ClientGateNone {
+			t.Fatalf("benign 403 %q misclassified as gate: %q", benign, got)
+		}
 	}
 	// FriendlyError distinguishes both gates.
 	if fe := FriendlyError(400, m566.Err, 1); !strings.Contains(fe, "仅允许官方 Claude Code 客户端") {
@@ -352,6 +381,12 @@ func TestClientGateClassificationAndFriendlyError(t *testing.T) {
 	}
 	if fe := FriendlyError(403, mCodex.Err, 1); !strings.Contains(fe, "仅允许官方 Codex 客户端") {
 		t.Fatalf("FriendlyError(codex gate) = %q", fe)
+	}
+	if fe := FriendlyError(403, mOpenAICodingCN.Err, 1); !strings.Contains(fe, "仅允许官方 Codex 客户端") {
+		t.Fatalf("FriendlyError(openai coding gate) = %q", fe)
+	}
+	if fe := FriendlyError(403, mClaudeAcceptOnly.Err, 1); !strings.Contains(fe, "仅允许官方 Claude Code 客户端") {
+		t.Fatalf("FriendlyError(claude accept-only gate) = %q", fe)
 	}
 }
 
