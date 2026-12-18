@@ -170,12 +170,21 @@ func TestResponsesWebEvidenceFromActionAndSSE(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			var sawInclude []any
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if inc, ok := body["include"].([]any); ok {
+					sawInclude = inc
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = fmt.Fprint(w, tc.sse)
 			}))
 			defer s.Close()
 			res, err := Web(context.Background(), gateway.Client{BaseURL: s.URL, Mode: "openai"}, "gpt-6.3-astra", 10)
+			if len(sawInclude) != 1 || sawInclude[0] != "web_search_call.action.sources" {
+				t.Fatalf("case %s: request include = %#v, want [web_search_call.action.sources]", tc.name, sawInclude)
+			}
 			got := res.Pass != nil && *res.Pass
 			if err != nil || got != tc.pass {
 				t.Fatalf("case %s: got pass=%v status=%s err=%v evidence=%#v", tc.name, got, res.Status, err, res.Evidence)

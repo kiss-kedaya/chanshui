@@ -52,6 +52,9 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 		if q.PromptCacheKey != "" {
 			body["prompt_cache_key"] = q.PromptCacheKey
 		}
+		if q.WebSearch && !q.suppressWebSearchInclude {
+			body["include"] = []string{"web_search_call.action.sources"}
+		}
 	} else {
 		body["messages"] = messages
 		body["max_tokens"] = q.MaxTokens

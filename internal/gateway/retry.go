@@ -254,6 +254,13 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 			q.PromptCacheKey = ""
 			adapted = true
 		}
+		// Drop include=["web_search_call.action.sources"] on /v1/responses if a
+		// proxy or restricted endpoint explicitly rejects the include parameter,
+		// keeping the probe on native /v1/responses instead of downgrading to chat.
+		if !adapted && isParamErr && protocol == "responses" && q.WebSearch && !q.suppressWebSearchInclude && isWebSearchIncludeRejectionError(lowerErr) {
+			q.suppressWebSearchInclude = true
+			adapted = true
+		}
 		// Drop Effort on the current protocol when the 400/422 explicitly
 		// rejects effort/reasoning/output_config, preserving ForceTool and
 		// keeping /v1/messages or /v1/responses models on their native path.
@@ -282,6 +289,16 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 		forceWasSet := q.ForceTool != ""
 		if !adapted && isParamErr && forceWasSet {
 			q.ForceTool = ""
+			adapted = true
+		}
+		// If a /v1/responses proxy rejects a streaming web_search probe with a
+		// generic/redacted 400 (without explicitly rejecting tools/web_search),
+		// drop optional include=["web_search_call.action.sources"] once before
+		// downgrading to chat.
+		if !adapted && isParamErr && protocol == "responses" && q.Stream && q.WebSearch && !q.suppressWebSearchInclude &&
+			!strings.Contains(lowerErr, "tools") && !strings.Contains(lowerErr, "tool_choice") &&
+			(!strings.Contains(lowerErr, "web_search") || strings.Contains(lowerErr, "web_search_call")) {
+			q.suppressWebSearchInclude = true
 			adapted = true
 		}
 		if !adapted && (c.Mode == "" || c.Mode == "auto") && q.protocolOverride == "" {
@@ -368,7 +385,29 @@ func isPromptCacheKeyRejectionError(lower string) bool {
 			!strings.Contains(lower, "effort") &&
 			!strings.Contains(lower, "reasoning") &&
 			!strings.Contains(lower, "output_config") &&
-			!strings.Contains(lower, "thinking")
+			!strings.Contains(lower, "thinking") &&
+			!strings.Contains(lower, "include") &&
+			!strings.Contains(lower, "action.sources")
+	}
+	return false
+}
+
+// isWebSearchIncludeRejectionError reports whether a 400/422 error explicitly
+// rejects include=["web_search_call.action.sources"] on /v1/responses.
+func isWebSearchIncludeRejectionError(lower string) bool {
+	if strings.Contains(lower, "web_search_call.action.sources") || strings.Contains(lower, "action.sources") {
+		return true
+	}
+	if strings.Contains(lower, "include") {
+		for _, kw := range []string{
+			"invalid", "unsupported", "not supported", "does not support",
+			"unknown", "unrecognized", "not allowed", "disallowed",
+			"forbidden", "unexpected", "additional",
+		} {
+			if strings.Contains(lower, kw) {
+				return true
+			}
+		}
 	}
 	return false
 }

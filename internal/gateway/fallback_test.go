@@ -838,3 +838,127 @@ func TestMessagesStreamPreservesSSEErrorDetail(t *testing.T) {
 		t.Fatalf("expected bare upstream SSE error fallback, got err=%v", err)
 	}
 }
+
+func TestResponsesWebSearchRequestsActionSourcesIncludeAndFallsBackCleanly(t *testing.T) {
+	t.Run("sends_include_only_for_web_search", func(t *testing.T) {
+		var sawIncludes []any
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sawIncludes = append(sawIncludes, body["include"])
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"sources\":[{\"type\":\"url\",\"url\":\"https://go.dev/doc/devel/release\"}]}},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n"))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "openai", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", Prompt: "search", WebSearch: true, Stream: true, MaxTokens: 64})
+		if err != nil || m.Err != "" || !m.WebSearchCompleted || len(m.SearchURLs) != 1 || m.Attempts != 1 {
+			t.Fatalf("web search call failed: m=%+v err=%v", m, err)
+		}
+		_, err = c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", Prompt: "hi", Stream: true, MaxTokens: 32})
+		if err != nil {
+			t.Fatalf("plain call failed: %v", err)
+		}
+		if len(sawIncludes) != 2 {
+			t.Fatalf("sawIncludes=%#v", sawIncludes)
+		}
+		inc, ok := sawIncludes[0].([]any)
+		if !ok || len(inc) != 1 || inc[0] != "web_search_call.action.sources" {
+			t.Fatalf("web search include = %#v, want [web_search_call.action.sources]", sawIncludes[0])
+		}
+		if sawIncludes[1] != nil {
+			t.Fatalf("non-web-search call unexpectedly sent include = %#v", sawIncludes[1])
+		}
+	})
+
+	t.Run("explicit_include_400_retries_on_responses_without_chat_downgrade", func(t *testing.T) {
+		var responses, chat int
+		var sawIncludeFlags []bool
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if r.URL.Path != "/v1/responses" {
+				chat++
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			responses++
+			_, hasInc := body["include"]
+			sawIncludeFlags = append(sawIncludeFlags, hasInc)
+			if hasInc {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Invalid value: 'web_search_call.action.sources' in include[0]"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"query\":\"golang\"}},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"done\",\"annotations\":[{\"type\":\"url_citation\",\"url\":\"https://go.dev\"}]}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n"))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", Prompt: "search", WebSearch: true, Stream: true, MaxTokens: 64})
+		if err != nil || m.Err != "" || m.Protocol != "responses" || !m.WebSearchCompleted || len(m.SearchURLs) != 1 || responses != 2 || chat != 0 {
+			t.Fatalf("m=%+v err=%v responses=%d chat=%d sawIncludeFlags=%v", m, err, responses, chat, sawIncludeFlags)
+		}
+		if len(sawIncludeFlags) != 2 || !sawIncludeFlags[0] || sawIncludeFlags[1] {
+			t.Fatalf("sawIncludeFlags=%v want [true false]", sawIncludeFlags)
+		}
+	})
+
+	t.Run("redacted_400_on_streaming_web_search_drops_include_before_chat", func(t *testing.T) {
+		var responses, chat int
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if r.URL.Path != "/v1/responses" {
+				chat++
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			responses++
+			if _, hasInc := body["include"]; hasInc {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"请求被拒绝"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{\"type\":\"open_page\",\"url\":\"https://go.dev\"}},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"done\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n"))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", Prompt: "search", WebSearch: true, Stream: true, MaxTokens: 64})
+		if err != nil || m.Err != "" || m.Protocol != "responses" || !m.WebSearchCompleted || len(m.SearchURLs) != 1 || responses != 2 || chat != 0 {
+			t.Fatalf("m=%+v err=%v responses=%d chat=%d", m, err, responses, chat)
+		}
+	})
+
+	t.Run("explicit_web_search_unsupported_does_not_waste_include_retry", func(t *testing.T) {
+		var responses, chat int
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/responses":
+				responses++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Tool type 'web_search' is not supported"}}`))
+			case "/v1/chat/completions":
+				chat++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"no web"},"finish_reason":"stop"}]}`))
+			default:
+				t.Fatalf("unexpected path %s", r.URL.Path)
+			}
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", Prompt: "search", WebSearch: true, Stream: true, MaxTokens: 64})
+		if err != nil || m.Err != "" || m.Protocol != "chat" || responses != 1 || chat != 1 {
+			t.Fatalf("m=%+v err=%v responses=%d chat=%d", m, err, responses, chat)
+		}
+	})
+}

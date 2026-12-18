@@ -47,12 +47,13 @@ type TextBlock struct {
 
 type CallRequest struct {
 	Validate         func(Metrics) error
-	ToolReply        *ToolReply
-	Tools            []ToolDefinition
-	ForceTool        string
-	WebSearch        bool
-	protocolOverride string
-	Effort           string
+	ToolReply                *ToolReply
+	Tools                    []ToolDefinition
+	ForceTool                string
+	WebSearch                bool
+	suppressWebSearchInclude bool
+	protocolOverride         string
+	Effort                   string
 	// SuppressDefaultEffort keeps the client-wide default out of this request.
 	// Fingerprint sampling must not add a reasoning level of its own.
 	SuppressDefaultEffort  bool
