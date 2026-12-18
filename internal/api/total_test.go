@@ -43,12 +43,12 @@ func TestBuildTotalFullPassAndDilutedFingerprint(t *testing.T) {
 	}
 }
 
-// A near-tie between two enrolled candidates must not be read as dilution:
-// gpt-6.1-sol and gpt-6-astra sit close enough on real traffic that live draws
-// pick the wrong one about one time in six.
+// A near-tie or sub-99.9% draw between two distinct candidates must not be
+// read as dilution, while a confirmed >=99.9% draw on a genuinely different
+// baseline still zeroes the fingerprint section.
 func TestBuildTotalLowConfidenceTieIsNotDiluted(t *testing.T) {
 	v := Verdict{
-		Fingerprint: map[string]any{"family": "gpt", "top_model": "gpt-6-astra", "top_prob": 0.51, "used_outputs": 3, "low_confidence": true},
+		Fingerprint: map[string]any{"family": "gpt", "top_model": "gpt-6-sol", "top_prob": 0.51, "used_outputs": 3, "low_confidence": true},
 		IQ:          map[string]any{"complete": true, "score": 100},
 		Injection:   map[string]any{"score": 10},
 		Hidden:      map[string]any{"status": "clean", "score": 10},
@@ -60,13 +60,49 @@ func TestBuildTotalLowConfidenceTieIsNotDiluted(t *testing.T) {
 	if total := buildTotal(v, "gpt-6.1-sol"); total.Score != 100 {
 		t.Fatalf("low-confidence tie scored %d, want 100", total.Score)
 	}
-	v.Fingerprint = map[string]any{"basis": "numeric", "family": "gpt", "top_model": "gpt-6-astra", "top_prob": 0.95, "used_outputs": 3, "low_confidence": false}
+	v.Fingerprint = map[string]any{"basis": "numeric", "family": "gpt", "top_model": "gpt-6-sol", "top_prob": 0.95, "used_outputs": 3, "low_confidence": false}
 	if total := buildTotal(v, "gpt-6.1-sol"); total.Score != 100 {
 		t.Fatalf("under-certain mismatch scored %d, want 100", total.Score)
 	}
-	v.Fingerprint = map[string]any{"basis": "numeric", "family": "gpt", "top_model": "gpt-6-astra", "top_prob": 1.0, "used_outputs": 3, "low_confidence": false}
+	v.Fingerprint = map[string]any{"basis": "numeric", "family": "gpt", "top_model": "gpt-6-sol", "top_prob": 1.0, "used_outputs": 3, "low_confidence": false}
 	if part := fingerprintPart(buildTotal(v, "gpt-6.1-sol")); part.Points != 0 || part.Contribution != 0 {
 		t.Fatalf("confirmed mismatch scored %+v", part)
+	}
+}
+
+// Regression test: upstream numeric bank merges gpt-6-astra and gpt-6.1-sol
+// into a single baseline ("gpt-6-astra", display "gpt-6-astra/6.1-sol").
+// An honest gpt-6.1-sol channel hitting >=99.9% on that merged baseline must
+// keep 10/10, while genuine swaps (e.g. gpt-5.6-luna / gpt-6-sol / gpt-6.2-sol
+// downgraded to gpt-6-astra) must still be caught and zeroed.
+func TestBuildTotalMergedGPT61SolBaselineMatchesAtFullConfidence(t *testing.T) {
+	fpOnly := map[string]bool{"fingerprint": true}
+	v := Verdict{
+		Fingerprint: map[string]any{
+			"basis":          "numeric",
+			"family":         "gpt",
+			"top_model":      "gpt-6-astra",
+			"top_display":    "gpt-6-astra/6.1-sol",
+			"top_prob":       0.99902,
+			"used_outputs":   10,
+			"low_confidence": false,
+		},
+	}
+	if total := buildTotalFor(v, "gpt-6.1-sol", fpOnly); total.Score != 100 {
+		t.Fatalf("honest gpt-6.1-sol matching merged gpt-6-astra/6.1-sol at 0.99902 scored %d, want 100 (%+v)", total.Score, total.Parts)
+	}
+	v.Fingerprint.(map[string]any)["top_prob"] = 1.0
+	if part := fingerprintPart(buildTotalFor(v, "openai/gpt-6.1-sol", fpOnly)); part.Points != 10 || part.Contribution != 100 {
+		t.Fatalf("honest openai/gpt-6.1-sol matching merged baseline at 1.0 got %+v", part)
+	}
+	// Genuine downgrade: claiming gpt-6.2-sol while matching gpt-6-astra at >=0.999 must still zero.
+	if part := fingerprintPart(buildTotalFor(v, "gpt-6.2-sol", fpOnly)); part.Points != 0 || part.Contribution != 0 {
+		t.Fatalf("gpt-6.2-sol downgraded to gpt-6-astra must still zero, got %+v", part)
+	}
+	// Genuine swap: claiming gpt-6.1-sol while matching gpt-5.6-luna at >=0.999 must still zero.
+	v.Fingerprint.(map[string]any)["top_model"] = "gpt-5.6-luna"
+	if part := fingerprintPart(buildTotalFor(v, "gpt-6.1-sol", fpOnly)); part.Points != 0 || part.Contribution != 0 {
+		t.Fatalf("gpt-6.1-sol swapped to gpt-5.6-luna must still zero, got %+v", part)
 	}
 }
 

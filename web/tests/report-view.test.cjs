@@ -28,7 +28,12 @@ test("hide displayed 0.0 percent without changing nonzero probabilities",()=>{
 
 test("fingerprint state separates confirmed swaps from suspicion",()=>{
   assert.equal(fingerprintState("openai/gpt-6.1-sol","gpt","gpt-6.1-sol"), "match");
+  assert.equal(fingerprintState("gpt-6.1-sol","gpt","gpt-6-astra",{prob:0.99902}), "match");
+  assert.equal(fingerprintState("openai/gpt-6.1-sol","gpt","gpt-6-astra",{prob:1}), "match");
   assert.equal(fingerprintState("openai/gpt-6.1-sol","gpt","gpt-6-sol"), "suspicious");
+  assert.equal(fingerprintState("openai/gpt-6.1-sol","gpt","gpt-6-sol",{prob:1}), "fake");
+  assert.equal(fingerprintState("gpt-6.1-sol","gpt","gpt-5.6-luna",{prob:1}), "fake");
+  assert.equal(fingerprintState("gpt-6.2-sol","gpt","gpt-6-astra",{prob:1}), "fake");
   assert.equal(fingerprintState("anthropic/claude-fable-5","claude","claude-fable-5"), "match");
   assert.equal(fingerprintState("deepseek-ai/DeepSeek-V4.1-Flash-1214","deepseek","DeepSeek-V4.1-Flash-1214",{prob:1}), "match");
   assert.equal(fingerprintState("deepseek-v4.1-flash-1214","deepseek","deepseek-flash"), "match");

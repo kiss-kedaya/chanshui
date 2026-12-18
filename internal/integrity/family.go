@@ -199,6 +199,12 @@ func FingerprintState(requested, family, topModel string) string {
 		if claimed == "deepseekv41flash" && strings.HasPrefix(actual, "deepseekv41flash") {
 			return FingerprintMatch
 		}
+		// Upstream numeric bank merges gpt-6-astra and gpt-6.1-sol into one
+		// baseline ("gpt-6-astra", display "gpt-6-astra/6.1-sol") because their
+		// number distributions are indistinguishable across endpoints.
+		if claimed == "gpt61sol" && actual == "gpt6astra" {
+			return FingerprintMatch
+		}
 		if want == "claude" {
 			if strings.HasPrefix(claimed, actual) && isEightDigitDate(claimed[len(actual):]) {
 				return FingerprintMatch

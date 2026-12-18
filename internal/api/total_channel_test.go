@@ -173,7 +173,7 @@ func TestConfirmedSwapCannotLookDecent(t *testing.T) {
 		t.Fatalf("swapped Claude run with everything else perfect scored %d, want at most 75", got)
 	}
 	g := Verdict{
-		Fingerprint: map[string]any{"basis": "numeric", "top_prob": 1.0, "family": "gpt", "top_model": "gpt-6-astra", "used_outputs": 3},
+		Fingerprint: map[string]any{"basis": "numeric", "top_prob": 1.0, "family": "gpt", "top_model": "gpt-5.6-luna", "used_outputs": 3},
 		IQ:          map[string]any{"complete": true, "score": 100},
 		Vision:      map[string]any{"score": 100},
 		Injection:   map[string]any{"score": 10},
@@ -183,10 +183,10 @@ func TestConfirmedSwapCannotLookDecent(t *testing.T) {
 	if got := buildTotal(g, "gpt-6.1-sol").Score; got > 70 {
 		t.Fatalf("swapped GPT run with everything else perfect scored %d, want at most 70", got)
 	}
-	// And a clean run is still a full 100: nothing was capped or shifted.
-	g.Fingerprint = map[string]any{"basis": "numeric", "top_prob": 1.0, "family": "gpt", "top_model": "gpt-6.1-sol", "used_outputs": 3}
+	// Matching the merged gpt-6-astra/6.1-sol baseline is still a full 100.
+	g.Fingerprint = map[string]any{"basis": "numeric", "top_prob": 1.0, "family": "gpt", "top_model": "gpt-6-astra", "used_outputs": 3}
 	if got := buildTotal(g, "gpt-6.1-sol").Score; got != 100 {
-		t.Fatalf("clean GPT run scored %d, want 100", got)
+		t.Fatalf("clean GPT run on merged baseline scored %d, want 100", got)
 	}
 }
 

@@ -285,6 +285,9 @@ function claimDiffers(requested: string, family: string, topModel: string): bool
     // A non-dated version claim is compatible with any dated baseline of the
     // same version; the report still shows which date matched.
     if (claimed === "deepseekv41flash" && actual.startsWith("deepseekv41flash")) return false;
+    // Upstream numeric bank merges gpt-6-astra and gpt-6.1-sol into one
+    // baseline ("gpt-6-astra", display "gpt-6-astra/6.1-sol").
+    if (claimed === "gpt61sol" && actual === "gpt6astra") return false;
     if (want === "claude") {
       if (claimed.startsWith(actual) && /^20\d{6}$/.test(claimed.slice(actual.length))) return false;
       if (actual.startsWith(claimed) && /^20\d{6}$/.test(actual.slice(claimed.length))) return false;

@@ -249,5 +249,16 @@ func (b *Bank) NumericModel(id string) *ModelDef {
 			}
 		}
 	}
+	// Upstream numeric bank merges gpt-6-astra and gpt-6.1-sol into one
+	// baseline ("gpt-6-astra", display "gpt-6-astra/6.1-sol"). Recognize
+	// gpt-6.1-sol only while that merged entry is active.
+	if want == "gpt-6-1-sol" {
+		for i := range b.Numeric.Models {
+			m := &b.Numeric.Models[i]
+			if normNumericModelID(m.ID) == "gpt-6-astra" && strings.Contains(strings.ToLower(m.DisplayName), "6.1-sol") {
+				return m
+			}
+		}
+	}
 	return nil
 }
