@@ -217,15 +217,26 @@ func signatureAnatomy(signature string, now time.Time) (sigAnatomy, string) {
 			}
 		}
 	}
-	// Genuine Anthropic v0 (e.g. claude-opus-4-8, proto3 omits outer f1=0) and
+	// Genuine Anthropic v0 (e.g. claude-opus-4-6/4-8, proto3 omits outer f1=0) and
 	// v2 (e.g. claude-opus-5 / AWS Bedrock, outer f1=2) envelopes combine a
 	// structured channel header (64B SHA-512 f5, role f8, UUID/account f11, and
 	// optional Unix timestamp f21 on Aug-2026+ key versions) with standard AEAD
 	// fields (12B + 12B nonces, 48B MAC, ciphertext). Hand-crafted synthetic
 	// envelopes miss these wire types/sizes.
-	validLegacyEnvelope := (a.Version == 0 || a.Version == 2) &&
+	//
+	// Live Anthropic v0 key versions #12/#13/#14/#15 (observed on claude-opus-4-6
+	// and claude-sonnet-4-6) legitimately omit f11 (UUID) — and #12/#13 also omit
+	// f8 ("thinking") — while still carrying channel key version f1, f3, 64B f5,
+	// valid 12B/12B/48B AEAD fields, and high-entropy ciphertext.
+	keyVer, hasKeyVer := channelKeyVersion(fields)
+	validLegacyWithF11 := (a.Version == 0 || a.Version == 2) &&
 		followedChannel && middleHasValidAEAD && headerHasRole &&
 		hasBytesLen(fields, 5, 64) && hasBytesMinLen(fields, 11, 8)
+	validLegacyV0Compact := a.Version == 0 &&
+		followedChannel && middleHasValidAEAD && hasPlausibleCiphertext(lastBytes(middle, 5)) &&
+		hasKeyVer && hasIntField(fields, 3) && hasBytesLen(fields, 5, 64) &&
+		(((keyVer == 14 || keyVer == 15) && headerHasRole) || keyVer == 12 || keyVer == 13)
+	validLegacyEnvelope := validLegacyWithF11 || validLegacyV0Compact
 
 	// Genuine AWS Bedrock encrypted thinking envelopes carry mid.f1 == 3 with
 	// five 16-byte metadata/key fields and a ciphertext payload.
@@ -380,6 +391,15 @@ func hasIntField(fields []protoField, num int) bool {
 		}
 	}
 	return false
+}
+
+func channelKeyVersion(fields []protoField) (uint64, bool) {
+	for _, field := range fields {
+		if field.Num == 1 && field.Wire == 0 {
+			return field.Int, true
+		}
+	}
+	return 0, false
 }
 
 func hasAnyIntField(fields []protoField) bool {

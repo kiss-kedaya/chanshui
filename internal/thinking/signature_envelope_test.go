@@ -84,6 +84,72 @@ func TestLegacyEnvelopeWithoutTimestampIsAuthentic(t *testing.T) {
 	}
 }
 
+func TestLegacyV0CompactEnvelopesWithoutF11AreAuthentic(t *testing.T) {
+	now := time.Now()
+	highEntropy := make([]byte, 320)
+	for i := range highEntropy {
+		highEntropy[i] = byte((i*73 + 19) & 0xff)
+	}
+	buildCompactV0 := func(keyVer uint64, model string, withRole bool, cipher []byte) string {
+		ch := []byte{}
+		ch = append(ch, pbInt(1, keyVer)...)
+		ch = append(ch, pbInt(3, 2)...)
+		ch = append(ch, pbBytes(5, make([]byte, 64))...)
+		ch = append(ch, pbBytes(6, []byte(model))...)
+		ch = append(ch, pbInt(7, 0)...)
+		if withRole {
+			ch = append(ch, pbBytes(8, []byte("thinking"))...)
+		}
+		container := pbBytes(1, ch)
+		container = append(container, pbBytes(2, make([]byte, 12))...)
+		container = append(container, pbBytes(3, make([]byte, 12))...)
+		container = append(container, pbBytes(4, make([]byte, 48))...)
+		container = append(container, pbBytes(5, cipher)...)
+		outer := append(pbBytes(2, container), pbInt(3, 1)...)
+		return base64.StdEncoding.EncodeToString(outer)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		keyVer   uint64
+		model    string
+		withRole bool
+	}{
+		{"v0_k12_no_f8_no_f11", 12, "claude-opus-4-6", false},
+		{"v0_k13_no_f8_no_f11", 13, "claude-sonnet-4-6", false},
+		{"v0_k14_no_f11", 14, "claude-opus-4-6", true},
+		{"v0_k15_no_f11", 15, "claude-opus-4-6", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sig := buildCompactV0(tc.keyVer, tc.model, tc.withRole, highEntropy)
+			info := InspectSignature(sig, now)
+			if info.Forged || !info.Authentic || info.HasTimestamp {
+				t.Fatalf("%s must be authentic without forgery: %+v", tc.name, info)
+			}
+			if !strings.HasPrefix(info.Class, "标准信封") {
+				t.Fatalf("%s class = %q, want 标准信封...", tc.name, info.Class)
+			}
+		})
+	}
+
+	// Negative guards: v0 #14 without role f8, v0 #16 without f11, or all-zero ciphertext must still be rejected as forged.
+	for _, tc := range []struct {
+		name string
+		sig  string
+	}{
+		{"v0_k14_missing_role", buildCompactV0(14, "claude-opus-4-6", false, highEntropy)},
+		{"v0_k16_missing_f11", buildCompactV0(16, "claude-opus-4-6", true, highEntropy)},
+		{"v0_k14_all_zero_cipher", buildCompactV0(14, "claude-opus-4-6", true, make([]byte, 320))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := InspectSignature(tc.sig, now)
+			if !info.Forged || info.Authentic {
+				t.Fatalf("%s must remain rejected as forged: %+v", tc.name, info)
+			}
+		})
+	}
+}
+
 func TestBedrockMidF1ThreeEnvelopeIsAuthentic(t *testing.T) {
 	mid := pbInt(1, 3)
 	for f := 2; f <= 6; f++ {
