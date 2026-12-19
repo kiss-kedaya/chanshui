@@ -327,6 +327,9 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 		if !strings.Contains(strings.ToLower(ac.Signals[0].Detail), "gpt-4o") {
 			t.Fatalf("expected exposed model name in detail, got %q", ac.Signals[0].Detail)
 		}
+		if !strings.Contains(ac.Signals[0].Detail, "常规 1..355 采样匹配声称型号") {
+			t.Fatalf("expected normal-match wording when normal sampling matched, got %q", ac.Signals[0].Detail)
+		}
 	})
 
 	t.Run("honest_model_obeys_dynamic_anchor_zero_fp_and_no_extra_retry", func(t *testing.T) {
@@ -655,6 +658,12 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 		ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "claude-opus-5")
 		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_dynamic_trap_mismatch") {
 			t.Fatalf("expected fp_dynamic_trap_mismatch on LowConfidence mixed pool, got %+v", ac)
+		}
+		if strings.Contains(ac.Signals[0].Detail, "常规 1..355 采样匹配声称型号") {
+			t.Fatalf("LowConfidence mixed pool must not claim normal sampling matched: %q", ac.Signals[0].Detail)
+		}
+		if !strings.Contains(ac.Signals[0].Detail, "与声称型号不符") {
+			t.Fatalf("expected non-matching normal wording, got %q", ac.Signals[0].Detail)
 		}
 	})
 

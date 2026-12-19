@@ -151,7 +151,7 @@ func audit(ctx context.Context, c Caller, model, source, priorUser string, m Met
 			v.SignatureScore = 2
 		}
 		v.SignedModel = signatureModel(m.Signature)
-		if v.SignedModel != "" {
+		if isPublicVersionedClaudeModel(v.SignedModel) {
 			match := signatureModelMatches(model, v.SignedModel)
 			v.SignedModelMatch = &match
 		}
@@ -580,12 +580,15 @@ func signatureModel(signature string) string {
 	var found []string
 	collectSignatureStrings(raw, &found, 0)
 	best := ""
+	bestPublic := false
 	for _, s := range found {
 		if !signatureModelName(s) {
 			continue
 		}
-		if best == "" || len(s) > len(best) {
+		pub := isPublicVersionedClaudeModel(s)
+		if best == "" || (pub && !bestPublic) || (pub == bestPublic && len(s) > len(best)) {
 			best = s
+			bestPublic = pub
 		}
 	}
 	return best
@@ -777,6 +780,23 @@ func signatureModelName(s string) bool {
 		return false
 	}
 	return true
+}
+
+// isPublicVersionedClaudeModel reports whether s is a public versioned Claude
+// model identifier (e.g. claude-opus-4-8, claude-sonnet-5, claude-3-7-sonnet)
+// rather than an opaque internal cloud codename such as AWS Bedrock's
+// "claude-quince". Only public versioned IDs can be compared against the
+// requested model name without false-penalizing internal codenames.
+func isPublicVersionedClaudeModel(s string) bool {
+	if !signatureModelName(s) {
+		return false
+	}
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 func clipText(s string, n int) string {

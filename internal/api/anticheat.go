@@ -11,6 +11,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
 	"github.com/kiss-kedaya/chanshui/internal/history"
 	"github.com/kiss-kedaya/chanshui/internal/identity"
+	"github.com/kiss-kedaya/chanshui/internal/integrity"
 	"github.com/kiss-kedaya/chanshui/internal/pelican"
 	"github.com/kiss-kedaya/chanshui/internal/stealthsession"
 	"github.com/kiss-kedaya/chanshui/internal/thinking"
@@ -72,6 +73,9 @@ type acDynamicTrapExposed struct {
 
 type acFingerprint struct {
 	Basis              string                  `json:"basis"`
+	Family             string                  `json:"family"`
+	TopModel           string                  `json:"top_model"`
+	LowConfidence      bool                    `json:"low_confidence"`
 	Evidence           []acFingerprintEvidence `json:"evidence"`
 	DynamicTrapExposed *acDynamicTrapExposed   `json:"dynamic_trap_exposed,omitempty"`
 }
@@ -242,7 +246,7 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 
 	// 1. Fingerprint anti-replay checks (intra-report + dynamic trap + cross-report pool).
 	if fp, ok := decodeInto[acFingerprint](v.Fingerprint); ok && len(fp.Evidence) > 0 {
-		checkFingerprintAntiCheat(fp, add)
+		checkFingerprintAntiCheat(model, fp, add)
 		if opts.legacySingleTrap {
 			checkLegacySingleTrap(fp, add)
 		}
@@ -999,7 +1003,7 @@ func evalDynamicTrapSample(answer, anchor string, want int, ruleKind, literalHin
 	}
 }
 
-func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, detail string)) {
+func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, section, title, detail string)) {
 	type parsedSample struct {
 		ev   acFingerprintEvidence
 		nums []int
@@ -1120,11 +1124,17 @@ func checkFingerprintAntiCheat(fp acFingerprint, add func(code, section, title, 
 		if exp.FamilyProb > conf {
 			conf = exp.FamilyProb
 		}
+		normalMatched := !fp.LowConfidence &&
+			integrity.FingerprintState(model, fp.Family, fp.TopModel) == integrity.FingerprintMatch
+		detail := fmt.Sprintf("%d 次带动态锚点规则的 1..355 挑战归因指向 %s（置信度 %.1f%%），与声称型号不符，确认底层模型被替换或混池回落。", exp.Samples, name, conf*100)
+		if normalMatched {
+			detail = fmt.Sprintf("常规 1..355 采样匹配声称型号，但 %d 次带动态锚点规则的 1..355 挑战归因指向 %s（置信度 %.1f%%），疑似常规指纹被回放或定向路由。", exp.Samples, name, conf*100)
+		}
 		add(
 			"fp_dynamic_trap_mismatch",
 			"fingerprint",
 			"动态防重放探针暴露真实底层模型",
-			fmt.Sprintf("常规 1..355 采样匹配声称型号，但 %d 次带动态锚点规则的 1..355 挑战归因指向 %s（置信度 %.1f%%），疑似常规指纹被回放或定向路由。", exp.Samples, name, conf*100),
+			detail,
 		)
 	}
 

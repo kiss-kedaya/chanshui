@@ -11127,4 +11127,12 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "부리 주머니에서 흔들리는 물고기 꼬리",
     "Шевелящийся рыбий хвост в клюве",
   ],
+  [
+    "{n} 次带动态锚点规则的 1..355 挑战归因指向 {model}（置信度 {pct}%），与声称型号不符，确认底层模型被替换或混池回落。",
+    "{n} dynamic-anchor 1..355 challenge(s) attributed to {model} ({pct}% confidence), conflicting with the claimed model — confirming underlying substitution or mixed-pool failover.",
+    "{n} 次帶動態錨點規則的 1..355 挑戰歸因指向 {model}（置信度 {pct}%），與聲稱型號不符，確認底層模型被替換或混池回落。",
+    "動的アンカー付き 1..355 チャレンジ {n} 回が {model}（信頼度 {pct}%）に帰属し、申告モデルと矛盾するため置換または混合プールフォールバックと確定しました。",
+    "동적 앵커 1..355 챌린지 {n}회가 {model}(신뢰도 {pct}%)로 귀속되어 주장 모델과 불일치하며 하위 모델 교체 또는 혼합 풀 폴백으로 확정되었습니다.",
+    "{n} тест(ов) 1..355 с динамическим якорем указали на {model} (уверенность {pct}%), что противоречит заявленной модели — подтверждена подмена или фолбэк в смешанном пуле.",
+  ],
 ];

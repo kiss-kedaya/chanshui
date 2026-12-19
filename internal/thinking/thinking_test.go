@@ -271,6 +271,46 @@ func TestCheckSignedModelMatchKeepsFullScore(t *testing.T) {
 	}
 }
 
+func TestCheckSignedModelOpaqueCodenameNoFalsePenalty(t *testing.T) {
+	if !isPublicVersionedClaudeModel("claude-opus-4-8") || !isPublicVersionedClaudeModel("claude-3-7-sonnet") {
+		t.Fatal("public versioned Claude model IDs must be recognized")
+	}
+	if isPublicVersionedClaudeModel("claude-quince") || isPublicVersionedClaudeModel("claude-thinking") {
+		t.Fatal("opaque unversioned internal codenames must not be treated as public versioned IDs")
+	}
+
+	original := protoSignature("claude-quince")
+	replay := func(req CallRequest) (Metrics, error) {
+		if req.Temperature != nil {
+			return Metrics{Status: 400, Err: "`temperature` is deprecated for this model."}, nil
+		}
+		if req.Replay != nil && req.Replay.Signature == original {
+			return Metrics{Status: 200, Answer: "I'm Claude."}, nil
+		}
+		return Metrics{Status: 400, Err: "ValidationException: Invalid signature in thinking block"}, nil
+	}
+	fc := &fakeCaller{
+		first:  Metrics{Status: 200, ThinkLen: 10, SigLen: len(original), ThinkingText: "x", Signature: original},
+		replay: replay,
+	}
+	v, err := Check(context.Background(), fc, "claude-opus-4-8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.SignedModel != "claude-quince" {
+		t.Fatalf("SignedModel = %q, want claude-quince", v.SignedModel)
+	}
+	if v.SignedModelMatch != nil {
+		t.Fatalf("SignedModelMatch = %v, want nil for opaque cloud codename", *v.SignedModelMatch)
+	}
+	if v.Score != 10 || v.MaxScore != 10 || !v.Pass {
+		t.Fatalf("score = %d/%d pass=%v, want 10/10 true", v.Score, v.MaxScore, v.Pass)
+	}
+	if strings.Contains(v.Reason, "与请求不符") {
+		t.Fatalf("unexpected mismatch wording in reason: %q", v.Reason)
+	}
+}
+
 func TestCheckWithSeedReusesQuestionSignature(t *testing.T) {
 	fc := &fakeCaller{replay: validReplay}
 	v, err := CheckWithSeed(context.Background(), fc, "claude-opus-5-5", Seed{

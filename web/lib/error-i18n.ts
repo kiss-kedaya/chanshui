@@ -740,6 +740,15 @@ export function translateError(text: string, tr: Translator): string {
     });
   }
 
+  const fpTrapMismatchNonMatch = trimmed.match(/^(\d+) 次带动态锚点规则的 1\.\.355 挑战归因指向 (.+)（置信度 ([0-9.]+)%），与声称型号不符，确认底层模型被替换或混池回落。$/);
+  if (fpTrapMismatchNonMatch) {
+    return tr("{n} 次带动态锚点规则的 1..355 挑战归因指向 {model}（置信度 {pct}%），与声称型号不符，确认底层模型被替换或混池回落。", {
+      n: fpTrapMismatchNonMatch[1],
+      model: fpTrapMismatchNonMatch[2],
+      pct: fpTrapMismatchNonMatch[3],
+    });
+  }
+
   const pelStaticReplay = trimmed.match(/^鹈鹕画图在异常耗时\/零 Token 条件下（(\d+) 字节\/(\d+)ms）忽略动态 K 线总和或命中克隆模板，确认为本地预置静态回放。$/);
   if (pelStaticReplay) {
     return tr("鹈鹕画图在异常耗时/零 Token 条件下（{bytes} 字节/{ms}ms）忽略动态 K 线总和或命中克隆模板，确认为本地预置静态回放。", {
