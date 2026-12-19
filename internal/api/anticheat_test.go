@@ -504,6 +504,76 @@ func TestAntiCheatCatchesCyclicWrapAndBlockRotationAndZeroOfficialFP(t *testing.
 	}
 }
 
+func TestAntiCheatCyclicWrapSkipsAutoregressiveRunaway(t *testing.T) {
+	makeSeries := func(period, total int) string {
+		base := make([]int, period)
+		for i := range base {
+			base[i] = 1 + ((i*97 + 31) % 355)
+		}
+		parts := make([]string, total)
+		for i := 0; i < total; i++ {
+			parts[i] = fmt.Sprintf("%d", base[i%period])
+		}
+		return strings.Join(parts, ", ")
+	}
+	mkVerdict := func(family, model string, ev map[string]any) Verdict {
+		return Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": family, "top_model": model, "top_prob": 0.954, "used_outputs": 1,
+				"evidence": []map[string]any{ev},
+			},
+			Injection: map[string]any{"score": 8, "reliable": true},
+			Tools:     map[string]any{"pass": true},
+		}
+	}
+
+	// 1. Honest DeepSeek autoregressive prefix-copy runaway (727/345 = 2.11x, P=327).
+	dsRunaway := mkVerdict("deepseek", "deepseek-v4.1-flash-1214", map[string]any{
+		"id": "numeric-5", "expected_count": 345, "parsed_count": 727,
+		"answer": makeSeries(327, 727), "ms": 38215,
+	})
+	if ac := evaluateAntiCheat(dsRunaway, "deepseek-v4.1-flash-1214"); ac != nil && ac.Detected {
+		t.Fatalf("honest runaway copy-loop (727/345) must not trigger fp_cyclic_wrap, got %+v", ac.Signals)
+	}
+
+	// 2. Honest Hunyuan full-duplication runaway (528/354 = 1.49x, P=264) even when
+	// parsed_count is omitted (relies on raw len(nums) before 512 truncation).
+	hyRunaway := mkVerdict("hunyuan", "hy4", map[string]any{
+		"id": "numeric-2", "expected_count": 354, "parsed_count": 0,
+		"answer": makeSeries(264, 528), "ms": 16865,
+	})
+	if ac := evaluateAntiCheat(hyRunaway, "hy4"); ac != nil && ac.Detected {
+		t.Fatalf("honest runaway duplication (528/354, parsed_count=0) must not trigger fp_cyclic_wrap, got %+v", ac.Signals)
+	}
+
+	// 3. Real static ring-buffer replay sized to expected_count (353/353 = 1.00x, P=340).
+	exactCheater := mkVerdict("claude", "claude-opus-5.5", map[string]any{
+		"id": "numeric-2", "expected_count": 353, "parsed_count": 353,
+		"answer": makeSeries(340, 353), "ms": 22400,
+	})
+	if ac := evaluateAntiCheat(exactCheater, "claude-opus-5-5"); ac == nil || !hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("exact-length ring-buffer replay (353/353) must still trigger fp_cyclic_wrap, got %+v", ac)
+	}
+
+	// 4. Slight-overshoot ring-buffer replay within 1.10x (360/345 = 1.04x, P=333).
+	nearCheater := mkVerdict("openai", "gpt-6.2-sol", map[string]any{
+		"id": "numeric-3", "expected_count": 345, "parsed_count": 360,
+		"answer": makeSeries(333, 360), "ms": 19100,
+	})
+	if ac := evaluateAntiCheat(nearCheater, "gpt-6.2-sol"); ac == nil || !hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("near-expected ring-buffer replay (360/345) must still trigger fp_cyclic_wrap, got %+v", ac)
+	}
+
+	// 5. Legacy evidence without expected_count (expected_count=0) stays fail-safe.
+	legacyCheater := mkVerdict("claude", "claude-opus-5.5", map[string]any{
+		"id": "numeric-1", "expected_count": 0, "parsed_count": 339,
+		"answer": makeSeries(295, 339), "ms": 31000,
+	})
+	if ac := evaluateAntiCheat(legacyCheater, "claude-opus-5-5"); ac == nil || !hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("legacy cyclic wrap (expected_count=0) must still trigger fp_cyclic_wrap, got %+v", ac)
+	}
+}
+
 func TestAntiCheatPenalizesMultiLayerClaudeCounterfeit(t *testing.T) {
 	baseVerdict := func(checks []map[string]any) Verdict {
 		return Verdict{

@@ -1044,6 +1044,10 @@ func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, se
 		if parsedCount == 0 {
 			parsedCount = len(nums)
 		}
+		fullParsedCount := parsedCount
+		if len(nums) > fullParsedCount {
+			fullParsedCount = len(nums)
+		}
 		if ev.Trap && ev.Anchor != "" {
 			if te.Failed {
 				switch {
@@ -1078,8 +1082,10 @@ func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, se
 		if parsedCount >= 200 && ev.Ms > 0 && ev.Ms < 300 {
 			ultraFastSamples = append(ultraFastSamples, fmt.Sprintf("%s(%d个数/%dms)", ev.ID, parsedCount, ev.Ms))
 		}
-		if period, tailLen, tailDistinct, ok := detectCyclicWrap(nums); ok {
-			cyclicHits = append(cyclicHits, fmt.Sprintf("%s(周期P=%d,回绕尾长%d/去重%d)", ev.ID, period, tailLen, tailDistinct))
+		if !isCyclicWrapRunaway(fullParsedCount, ev.ExpectedCount) {
+			if period, tailLen, tailDistinct, ok := detectCyclicWrap(nums); ok {
+				cyclicHits = append(cyclicHits, fmt.Sprintf("%s(周期P=%d,回绕尾长%d/去重%d)", ev.ID, period, tailLen, tailDistinct))
+			}
 		}
 		if len(nums) >= 80 {
 			valid = append(valid, parsedSample{ev: ev, nums: nums})
@@ -1353,6 +1359,15 @@ func hasSignalCode(signals []AntiCheatSignal, code string) bool {
 		}
 	}
 	return false
+}
+
+// isCyclicWrapRunaway reports whether a numeric sample ran well past the
+// requested expected_count (> 1.10x, e.g. 528/354 or 727/345). Honest
+// autoregressive LLMs that lock onto their own prefix via induction heads keep
+// repeating until max_tokens or full reply duplication, whereas static
+// ring-buffer cheaters wrap arr[i%P] specifically to match expected_count.
+func isCyclicWrapRunaway(parsedCount, expectedCount int) bool {
+	return expectedCount > 0 && parsedCount*10 > expectedCount*11
 }
 
 // detectCyclicWrap detects exact modular wraparound a[i] == a[i%P] where a
