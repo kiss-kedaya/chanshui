@@ -16,6 +16,7 @@ import (
 
 const (
 	cacheSlack                = 64
+	implicitBlockJitterSlack  = 128
 	promptCacheMissBlockSlack = 256 + cacheSlack
 	cacheTurns                = 6
 	longReadOnlyMinTurns      = 10
@@ -168,18 +169,31 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 		promptCacheMissChain = true
 	}
 	var link *Transition
+	peakWarmRead := 0
 	for i := 0; i+1 < len(r.Samples); i++ {
 		a, b := r.Samples[i], r.Samples[i+1]
+		if a.Error == "" && a.ReadReported && a.Read > peakWarmRead {
+			peakWarmRead = a.Read
+		}
 		tr := Transition{From: i + 1, To: i + 2, Expected: a.Read + a.Write, Actual: b.Read, Delta: b.Read - a.Read - a.Write}
 		if a.Error == "" && b.Error == "" && a.ReadReported && a.WriteReported && b.ReadReported && tr.Expected > 0 {
 			pass := absInt(tr.Delta) <= cacheSlack
 			// Implicit-caching providers (e.g. OpenAI Responses reporting
-			// cache_write_tokens: 0) step cached_tokens up in 128-token
+			// cache_write_tokens: 0) step cached_tokens in 128-token
 			// increments as turns accumulate, without reporting cache writes.
 			// Forward growth within the prior turn's total prompt is valid cache
-			// progression, while drops below -64 or fabricated reads above prior
-			// total still fail.
+			// progression; on Responses, a single-block (-128) tail-boundary
+			// jitter that stays within one block of peak warm read and retains
+			// >=90% of the cached prefix is also valid, while larger drops,
+			// multi-block erosion, or fabricated reads above prior total still fail.
 			if !pass && implicitZeroWrite && tr.Delta > 0 && a.Total > 0 && b.Read <= a.Total+cacheSlack && (b.Total == 0 || b.Read <= b.Total+cacheSlack) {
+				pass = true
+			}
+			if !pass && implicitZeroWrite && protocol == "responses" &&
+				tr.Delta < 0 && tr.Delta >= -implicitBlockJitterSlack &&
+				b.Read > 0 && b.Read*10 >= tr.Expected*9 &&
+				(peakWarmRead == 0 || (b.Read >= peakWarmRead-implicitBlockJitterSlack && b.Read*10 >= peakWarmRead*9)) &&
+				(b.Total == 0 || b.Read <= b.Total+cacheSlack) {
 				pass = true
 			}
 			// DeepSeek-style implicit block-paged KV caches report uncached tail
@@ -276,6 +290,8 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 		r.Status = "pass"
 		if implicitZeroWrite && link.Delta > cacheSlack {
 			r.Reason = "上游未报缓存写入（隐式缓存）；末轮缓存读取向前增长且未超前轮总输入，验证通过。"
+		} else if implicitZeroWrite && protocol == "responses" && link.Delta < -cacheSlack {
+			r.Reason = "上游未报缓存写入（隐式缓存）；末轮缓存读取在单块（128 token）粒度内轻微回落且保留率 ≥90%，验证通过。"
 		} else if promptCacheMissChain && link.Delta < -cacheSlack {
 			r.Reason = "上游按块对齐隐式缓存（prompt_cache_miss_tokens）；末轮缓存读取单调衔接且未命中尾块在单块粒度内，验证通过。"
 		} else {

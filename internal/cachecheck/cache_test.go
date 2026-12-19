@@ -668,13 +668,72 @@ func TestImplicitZeroWriteResponsesCacheStepUp(t *testing.T) {
 		}
 	})
 
-	t.Run("negative_drop_below_slack_still_fails", func(t *testing.T) {
+	t.Run("final_turn_single_block_128_jitter_passes", func(t *testing.T) {
 		m := makeImplicit([][2]int{
 			{0, 6524}, {5888, 658}, {5888, 680}, {5888, 702}, {5888, 724}, {5760, 874},
 		})
 		r := FromMetrics(m, "prefix", "responses", false)
+		if r.Status != "pass" || r.Pass == nil || !*r.Pass || r.Delta != -128 {
+			t.Fatalf("expected pass on single-block -128 implicit jitter, got status=%s pass=%v delta=%d reason=%s", r.Status, r.Pass, r.Delta, r.Reason)
+		}
+		if !strings.Contains(r.Reason, "128 token") {
+			t.Fatalf("expected 128-token jitter reason, got %q", r.Reason)
+		}
+	})
+
+	t.Run("oscillating_codex_chain_ending_in_single_block_jitter_passes", func(t *testing.T) {
+		// Real official Responses implicit-cache shape: peak 5888, last 5760 (97.83% retained).
+		m := makeImplicit([][2]int{
+			{0, 6337}, {5888, 471}, {5632, 749}, {5760, 643}, {5888, 537}, {5760, 687},
+		})
+		r := FromMetrics(m, "prefix", "responses", false)
+		if r.Status != "pass" || r.Pass == nil || !*r.Pass || r.Delta != -128 {
+			t.Fatalf("expected pass on oscillating implicit chain ending in -128, got status=%s pass=%v delta=%d reason=%s", r.Status, r.Pass, r.Delta, r.Reason)
+		}
+	})
+
+	t.Run("negative_two_block_256_drop_still_fails", func(t *testing.T) {
+		m := makeImplicit([][2]int{
+			{0, 6524}, {5888, 658}, {5888, 680}, {5888, 702}, {5888, 724}, {5632, 1002},
+		})
+		r := FromMetrics(m, "prefix", "responses", false)
 		if r.Status != "mismatch" || r.Pass == nil || *r.Pass {
-			t.Fatalf("expected mismatch on -128 cache drop, got status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
+			t.Fatalf("expected mismatch on -256 two-block cache drop, got status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
+		}
+	})
+
+	t.Run("negative_cumulative_multi_turn_bleed_fails", func(t *testing.T) {
+		// -128 every turn bleeds 512 tokens below peak 5888 -> must fail.
+		m := makeImplicit([][2]int{
+			{0, 6524}, {5888, 658}, {5760, 808}, {5632, 958}, {5504, 1108}, {5376, 1258},
+		})
+		r := FromMetrics(m, "prefix", "responses", false)
+		if r.Status != "mismatch" || r.Pass == nil || *r.Pass {
+			t.Fatalf("expected mismatch on cumulative multi-turn bleed, got status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
+		}
+	})
+
+	t.Run("negative_small_prompt_low_retention_128_drop_fails", func(t *testing.T) {
+		// 1024 -> 896 is -128 but only 87.5% retained (<90%) -> must fail.
+		m := makeImplicit([][2]int{
+			{0, 1200}, {1024, 200}, {1024, 222}, {1024, 244}, {1024, 266}, {896, 416},
+		})
+		r := FromMetrics(m, "prefix", "responses", false)
+		if r.Status != "mismatch" || r.Pass == nil || *r.Pass {
+			t.Fatalf("expected mismatch on <90%% retention drop, got status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
+		}
+	})
+
+	t.Run("negative_messages_protocol_128_drop_still_fails", func(t *testing.T) {
+		m := makeImplicit([][2]int{
+			{0, 6524}, {5888, 658}, {5888, 680}, {5888, 702}, {5888, 724}, {5760, 874},
+		})
+		for i := range m {
+			m[i].Protocol = "messages"
+		}
+		r := FromMetrics(m, "prefix", "messages", false)
+		if r.Status != "mismatch" || r.Pass == nil || *r.Pass {
+			t.Fatalf("expected mismatch on messages protocol -128 drop, got status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
 		}
 	})
 

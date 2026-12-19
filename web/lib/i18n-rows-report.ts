@@ -9680,6 +9680,14 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "Апстрим не отдаёт запись кеша (неявное кеширование); чтение последнего хода выросло в пределах входа пред. хода, пройдено.",
   ],
   [
+    "上游未报缓存写入（隐式缓存）；末轮缓存读取在单块（128 token）粒度内轻微回落且保留率 ≥90%，验证通过。",
+    "Upstream does not report cache writes (implicit caching); last-turn cache read stayed within one 128-token block (≥90% retained), verified.",
+    "上游未報緩存寫入（隱式緩存）；末輪緩存讀取在單塊（128 token）粒度內輕微回落且保留率 ≥90%，驗證通過。",
+    "上流はキャッシュ書込を返しません（暗黙キャッシュ）。最終読取の変動が1ブロック（128 token）以内かつ保持率90%以上で検証通過。",
+    "업스트림이 캐시 쓰기를 보고하지 않음(암묵적 캐시); 마지막 캐시 읽기 변동이 1블록(128토큰) 이내이고 유지율 90% 이상으로 통과.",
+    "Апстрим не отдаёт запись кеша (неявное кеширование); снижение чтения на последнем ходе в пределах одного блока (128 токенов, ≥90% сохранено), пройдено.",
+  ],
+  [
     "上游按块对齐隐式缓存（prompt_cache_miss_tokens）；末轮缓存读取单调衔接且未命中尾块在单块粒度内，验证通过。",
     "Upstream uses block-aligned implicit caching (prompt_cache_miss_tokens); cache reads advanced monotonically with the uncached tail within one KV page, verified.",
     "上游按塊對齊隱式緩存（prompt_cache_miss_tokens）；末輪緩存讀取單調銜接且未命中尾塊在單塊粒度內，驗證通過。",
