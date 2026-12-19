@@ -112,10 +112,12 @@ type tokenizerAdapter struct {
 func (a tokenizerAdapter) ProbeTokenizerInput(ctx context.Context, model, prompt string, timeoutSeconds int) (tokenizer.ProbeReply, error) {
 	c := a.g
 	c.NoRetry = true
+	c.AllowAdaptation = true
 	m, err := c.CallMessages(ctx, gateway.CallRequest{
 		Model:                 model,
 		Prompt:                prompt,
 		MaxTokens:             16,
+		Stream:                c.ProtocolFor(model) == "responses",
 		SuppressDefaultEffort: true,
 		TimeoutSeconds:        timeoutSeconds,
 	})

@@ -179,8 +179,13 @@ type Client struct {
 	Mode string
 	// DefaultEffort is used when a request does not set one. Detection runs at
 	// "medium"; a rejected effort falls back to sending nothing.
-	DefaultEffort   string
-	NoRetry         bool
+	DefaultEffort string
+	NoRetry       bool
+	// AllowAdaptation lets CallMessages still run bounded deterministic
+	// compatibility adaptations (e.g. stream:true on stream-only endpoints or
+	// 404 /responses -> /chat/completions fallback) when NoRetry disables
+	// transient 5xx/429 backoff retries.
+	AllowAdaptation bool
 	RetryDelay      time.Duration
 	BaseURL         string
 	Key             string

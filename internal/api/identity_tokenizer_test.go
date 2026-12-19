@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kiss-kedaya/chanshui/internal/gateway"
 )
 
 func TestTokenizerAndIdentitySignalsRunCleanlyInFastAuditWithoutPartialOnSkip(t *testing.T) {
@@ -96,4 +98,125 @@ func TestTokenizerAndIdentitySignalsRunCleanlyInFastAuditWithoutPartialOnSkip(t 
 	if parsed.IdentitySignals.Family != "claude" || parsed.IdentitySignals.Status != "consistent" || !strings.Contains(parsed.IdentitySignals.NamedModel, "claude-opus-5.5") {
 		t.Fatalf("expected consistent claude identity_signals, got %+v", parsed.IdentitySignals)
 	}
+}
+
+func TestTokenizerAdapterResponsesStreamAndAdaptation(t *testing.T) {
+	t.Run("responses_defaults_to_stream_true_on_first_try", func(t *testing.T) {
+		for _, mode := range []string{"openai", "auto"} {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.URL.Path != "/v1/responses" {
+					t.Errorf("mode=%s unexpected path %s", mode, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if body["stream"] != true {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"请求被拒绝"}}`))
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"OK\"}]}],\"usage\":{\"input_tokens\":137,\"output_tokens\":2}}}\n\n"))
+			}))
+			ad := tokenizerAdapter{g: gateway.Client{BaseURL: srv.URL, Key: "k", Mode: mode, HTTP: srv.Client()}}
+			rep, err := ad.ProbeTokenizerInput(context.Background(), "gpt-6.3-astra", "hello probe", 10)
+			srv.Close()
+			if err != nil || calls != 1 || !rep.HasUsage || rep.InputTokens != 137 {
+				t.Fatalf("mode=%s want first-try stream success: calls=%d rep=%+v err=%v", mode, calls, rep, err)
+			}
+		}
+	})
+
+	t.Run("auto_responses_404_adapts_to_chat", func(t *testing.T) {
+		var respCalls, chatCalls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/responses":
+				respCalls++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":{"type":"not_found_error","message":"not found"}}`))
+			case "/v1/chat/completions":
+				chatCalls++
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":88,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n"))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		ad := tokenizerAdapter{g: gateway.Client{BaseURL: srv.URL, Key: "k", Mode: "auto", HTTP: srv.Client()}}
+		rep, err := ad.ProbeTokenizerInput(context.Background(), "gpt-6.3-astra", "hello probe", 10)
+		if err != nil || respCalls != 1 || chatCalls != 1 || !rep.HasUsage || rep.InputTokens != 88 {
+			t.Fatalf("want responses->chat adaptation: resp=%d chat=%d rep=%+v err=%v", respCalls, chatCalls, rep, err)
+		}
+	})
+
+	t.Run("chat_defaults_non_stream_and_adapts_on_stream_only", func(t *testing.T) {
+		var sawStreams []bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			isStream, _ := body["stream"].(bool)
+			sawStreams = append(sawStreams, isStream)
+			if !isStream {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"只接受流式输出，请设置 stream=true"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":64,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n"))
+		}))
+		defer srv.Close()
+
+		ad := tokenizerAdapter{g: gateway.Client{BaseURL: srv.URL, Key: "k", Mode: "auto", HTTP: srv.Client()}}
+		rep, err := ad.ProbeTokenizerInput(context.Background(), "deepseek-v4.1-flash", "hello probe", 10)
+		if err != nil || !rep.HasUsage || rep.InputTokens != 64 || len(sawStreams) != 2 || sawStreams[0] || !sawStreams[1] {
+			t.Fatalf("want [false true] chat adaptation: saw=%v rep=%+v err=%v", sawStreams, rep, err)
+		}
+	})
+
+	t.Run("messages_keeps_non_stream_and_sums_cache_tokens", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["stream"] == true {
+				t.Errorf("messages probe must keep stream=false by default")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"msg_1","stop_reason":"end_turn","content":[{"type":"text","text":"OK"}],"usage":{"input_tokens":12,"cache_creation_input_tokens":512,"cache_read_input_tokens":0,"output_tokens":2}}`))
+		}))
+		defer srv.Close()
+
+		ad := tokenizerAdapter{g: gateway.Client{BaseURL: srv.URL, Key: "k", Mode: "anthropic", HTTP: srv.Client()}}
+		rep, err := ad.ProbeTokenizerInput(context.Background(), "claude-opus-5-5", "hello probe", 10)
+		if err != nil || calls != 1 || !rep.HasUsage || rep.InputTokens != 524 {
+			t.Fatalf("want messages non-stream 524: calls=%d rep=%+v err=%v", calls, rep, err)
+		}
+	})
+
+	t.Run("transient_503_remains_single_shot", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"type":"overloaded_error","message":"busy"}}`))
+		}))
+		defer srv.Close()
+
+		ad := tokenizerAdapter{g: gateway.Client{BaseURL: srv.URL, Key: "k", Mode: "openai", HTTP: srv.Client(), RetryDelay: time.Millisecond}}
+		rep, err := ad.ProbeTokenizerInput(context.Background(), "gpt-6.3-astra", "hello probe", 10)
+		if err == nil || calls != 1 || rep.Status != http.StatusServiceUnavailable {
+			t.Fatalf("want single-shot 503 failure: calls=%d rep=%+v err=%v", calls, rep, err)
+		}
+	})
 }

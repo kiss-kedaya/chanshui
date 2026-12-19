@@ -962,3 +962,71 @@ func TestResponsesWebSearchRequestsActionSourcesIncludeAndFallsBackCleanly(t *te
 		}
 	})
 }
+
+func TestAllowAdaptationWithNoRetry(t *testing.T) {
+	t.Run("stream_only_responses_redacted_400_adapts_once", func(t *testing.T) {
+		calls := 0
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["stream"] != true {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"请求被拒绝"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"OK\"}]}],\"usage\":{\"input_tokens\":42,\"output_tokens\":2}}}\n\n"))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "openai", NoRetry: true, AllowAdaptation: true, RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", Prompt: "hi", MaxTokens: 16, Stream: false, SuppressDefaultEffort: true})
+		if err != nil || m.Err != "" || calls != 2 || m.Attempts != 2 || m.RawInputTokens != 42 || !m.UsagePresent {
+			t.Fatalf("expected single stream adaptation: calls=%d m=%+v err=%v", calls, m, err)
+		}
+	})
+
+	t.Run("requires_stream_chinese_accept_phrase_adapts_once", func(t *testing.T) {
+		calls := 0
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["stream"] != true {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"仅接受流式输出，请在客户端把 stream 设为 true 后再试。"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":64,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n"))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", NoRetry: true, AllowAdaptation: true, RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "deepseek-v4.1-flash", Prompt: "hi", MaxTokens: 16, Stream: false, SuppressDefaultEffort: true})
+		if err != nil || m.Err != "" || calls != 2 || m.RawInputTokens != 64 || !m.UsagePresent {
+			t.Fatalf("expected requiresStream adaptation: calls=%d m=%+v err=%v", calls, m, err)
+		}
+	})
+
+	t.Run("transient_503_and_429_still_do_not_retry", func(t *testing.T) {
+		for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+			calls := 0
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":{"type":"overloaded_error","message":"busy"}}`))
+			}))
+			c := Client{BaseURL: s.URL, Mode: "openai", NoRetry: true, AllowAdaptation: true, RetryDelay: time.Millisecond}
+			m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", Prompt: "hi", MaxTokens: 16, Stream: true, SuppressDefaultEffort: true})
+			s.Close()
+			if err != nil || m.Err == "" || calls != 1 || m.Attempts != 1 {
+				t.Fatalf("status=%d must not retry transient errors: calls=%d m=%+v err=%v", status, calls, m, err)
+			}
+		}
+	})
+}

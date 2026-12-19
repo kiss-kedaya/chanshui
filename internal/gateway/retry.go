@@ -329,7 +329,7 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 		// strict cap) rather than discarding it when transient retries already
 		// reached c.retries().
 		if adapted {
-			if c.NoRetry || adaptations >= maxAdaptations {
+			if (c.NoRetry && !c.AllowAdaptation) || adaptations >= maxAdaptations {
 				break
 			}
 			adaptations++
@@ -366,7 +366,9 @@ func PermanentRequestError(status int) bool {
 
 func requiresStream(reason string) bool {
 	lower := strings.ToLower(reason)
-	if strings.Contains(reason, "只支持流式") || strings.Contains(reason, "仅支持流式") || strings.Contains(reason, "开启流式") {
+	if strings.Contains(reason, "只支持流式") || strings.Contains(reason, "仅支持流式") ||
+		strings.Contains(reason, "只接受流式") || strings.Contains(reason, "仅接受流式") ||
+		strings.Contains(reason, "开启流式") {
 		return true
 	}
 	return strings.Contains(lower, "stream") && (strings.Contains(lower, "streaming is required") ||
