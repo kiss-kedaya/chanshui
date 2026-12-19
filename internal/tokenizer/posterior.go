@@ -775,7 +775,15 @@ func SummarizeVerdict(bank *Bank, post *PosteriorResult, model string) SummaryVe
 		case prob >= 0.9:
 			claim.Status = "consistent"
 		case prob <= 0.1:
-			claim.Status = "inconsistent"
+			// An uninformative/collapsed posterior (e.g. every probe hit
+			// residualFloor after a mid-run overhead jump, leaving all classes
+			// at the uniform prior ~0.8/62 and post.Unknown at ~0.20) must never
+			// emit an active mismatch ("inconsistent").
+			if kind == "unknown" && post.Unknown < 0.5 {
+				claim.Status = "uncertain"
+			} else {
+				claim.Status = "inconsistent"
+			}
 		default:
 			claim.Status = "uncertain"
 		}

@@ -159,3 +159,156 @@ type noUsageCaller struct{}
 func (noUsageCaller) ProbeTokenizerInput(ctx context.Context, model, prompt string, timeoutSeconds int) (ProbeReply, error) {
 	return ProbeReply{Status: 200, HasUsage: false}, nil
 }
+
+type splitOverheadCaller struct {
+	baseOverhead  int
+	probeOverhead int
+	counts        map[string]int
+}
+
+func (s splitOverheadCaller) ProbeTokenizerInput(ctx context.Context, model, prompt string, timeoutSeconds int) (ProbeReply, error) {
+	inner := strings.TrimPrefix(prompt, "Reply with OK.\n<<<\n")
+	inner = strings.TrimSuffix(inner, "\n>>>")
+	if inner == "" {
+		return ProbeReply{InputTokens: s.baseOverhead, HasUsage: true, Status: 200}, nil
+	}
+	return ProbeReply{InputTokens: s.probeOverhead + s.counts[inner], HasUsage: true, Status: 200}, nil
+}
+
+func TestTokenizerUniformPriorCollapseDoesNotFalseAlarm(t *testing.T) {
+	b, err := LoadBank()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o200k := classTextCounts(b, "o200k")
+
+	// Direction 1: baselines hit 3469-token Codex prompt account while probes hit
+	// 57-token account (identical start/end baselines -> negative delta & uniform prior).
+	vNeg := Run(context.Background(), splitOverheadCaller{
+		baseOverhead:  3469,
+		probeOverhead: 57,
+		counts:        o200k,
+	}, b, "gpt-6.3-astra", Options{Concurrency: 4, MaxProbes: 12})
+	if vNeg.Status != "uncertain" {
+		t.Fatalf("negative-delta uniform-prior collapse must be uncertain, got %+v", vNeg)
+	}
+	if !vNeg.BaselineDrift {
+		t.Fatalf("expected BaselineDrift=true on impossible negative delta, got %+v", vNeg)
+	}
+	if strings.Contains(vNeg.Reason, "baichuan") || strings.Contains(vNeg.Reason, "百川") {
+		t.Fatalf("collapsed unknown reason must not blame alphabetical class 0: %q", vNeg.Reason)
+	}
+
+	// Direction 2: baselines hit 57-token account while probes hit 3469-token account
+	// (+3400 jump -> every class hits residualFloor -> exact uniform prior 0.8/62, unknown=0.20).
+	vPos := Run(context.Background(), splitOverheadCaller{
+		baseOverhead:  57,
+		probeOverhead: 3469,
+		counts:        o200k,
+	}, b, "gpt-6.3-astra", Options{Concurrency: 4, MaxProbes: 12})
+	if vPos.Status != "uncertain" {
+		t.Fatalf("positive-jump uniform-prior collapse must be uncertain, got %+v", vPos)
+	}
+	if vPos.Kind != "unknown" || vPos.UnknownProb >= 0.5 {
+		t.Fatalf("expected collapsed unknown posterior (<0.5), got kind=%s unk=%.4f", vPos.Kind, vPos.UnknownProb)
+	}
+	if strings.Contains(vPos.Reason, "baichuan") || strings.Contains(vPos.Reason, "百川") {
+		t.Fatalf("collapsed unknown reason must not blame alphabetical class 0: %q", vPos.Reason)
+	}
+}
+
+type failingAfterCaller struct {
+	mu           sync.Mutex
+	overhead     int
+	counts       map[string]int
+	maxProbesOK  int
+	nonBaseCalls int
+}
+
+func (f *failingAfterCaller) ProbeTokenizerInput(ctx context.Context, model, prompt string, timeoutSeconds int) (ProbeReply, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	inner := strings.TrimPrefix(prompt, "Reply with OK.\n<<<\n")
+	inner = strings.TrimSuffix(inner, "\n>>>")
+	if inner == "" {
+		return ProbeReply{InputTokens: f.overhead, HasUsage: true, Status: 200}, nil
+	}
+	f.nonBaseCalls++
+	if f.nonBaseCalls > f.maxProbesOK {
+		return ProbeReply{Status: 503, Err: "HTTP 503"}, context.DeadlineExceeded
+	}
+	return ProbeReply{InputTokens: f.overhead + f.counts[inner], HasUsage: true, Status: 200}, nil
+}
+
+func TestTokenizerThinAbortedSampleDoesNotFalseAlarm(t *testing.T) {
+	b, err := LoadBank()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only 2 probes succeed with mismatched counts before 503 aborts probing:
+	// must downgrade to uncertain instead of firing inconsistent on < DefaultMinProbes.
+	vThinMismatch := Run(context.Background(), &failingAfterCaller{
+		overhead:    14,
+		counts:      classTextCounts(b, "deepseek-v3"),
+		maxProbesOK: 2,
+	}, b, "gpt-6.3-astra", Options{Concurrency: 4, MaxProbes: 12})
+	if vThinMismatch.Answered != 2 || vThinMismatch.Status != "uncertain" {
+		t.Fatalf("2-probe aborted mismatch must be uncertain, got answered=%d status=%s reason=%q", vThinMismatch.Answered, vThinMismatch.Status, vThinMismatch.Reason)
+	}
+	if !strings.Contains(vThinMismatch.Reason, "不足 4 题") {
+		t.Fatalf("expected thin-sample note in reason, got %q", vThinMismatch.Reason)
+	}
+
+	// Genuine 2-probe o200k match that still exceeds 0.90 posterior remains consistent.
+	vThinMatch := Run(context.Background(), &failingAfterCaller{
+		overhead:    14,
+		counts:      classTextCounts(b, "o200k"),
+		maxProbesOK: 2,
+	}, b, "gpt-6.3-astra", Options{Concurrency: 4, MaxProbes: 12})
+	if vThinMatch.Status == "inconsistent" {
+		t.Fatalf("genuine 2-probe o200k match must never be inconsistent, got %+v", vThinMatch)
+	}
+}
+
+func TestTokenizerUnknownAndRelatedMismatchReasons(t *testing.T) {
+	b, err := LoadBank()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Alien/proprietary counts returned for GPT (expects o200k): must remain
+	// inconsistent with high UnknownProb, and reason must NOT falsely claim
+	// "实测命中 <arbitrary TopClass>".
+	alienCounts := map[string]int{}
+	for j, pr := range b.Probes {
+		alienCounts[pr.Text] = 197 + (j*13)%47
+	}
+	vAlienGPT := Run(context.Background(), &stubCaller{overhead: 14, counts: alienCounts}, b, "gpt-6.3-astra", Options{Concurrency: 4, MaxProbes: 12})
+	if vAlienGPT.Status != "inconsistent" || vAlienGPT.Kind != "unknown" || vAlienGPT.UnknownProb < 0.9 {
+		t.Fatalf("expected inconsistent unknown for alien GPT usage, got %+v", vAlienGPT)
+	}
+	if strings.Contains(vAlienGPT.Reason, "实测命中") || !strings.Contains(vAlienGPT.Reason, "未命中 62 类开源分词器") {
+		t.Fatalf("unknown mismatch reason must not claim matching a bank class: %q", vAlienGPT.Reason)
+	}
+
+	// 2. Local heuristic utf8/3 estimator (resembles rwkv-world as related/exact):
+	// must still be caught as inconsistent for GPT (expects o200k).
+	heurCounts := map[string]int{}
+	for _, pr := range b.Probes {
+		heurCounts[pr.Text] = len(pr.Text) / 3
+	}
+	vHeurGPT := Run(context.Background(), &stubCaller{overhead: 4219, counts: heurCounts}, b, "gpt-6.2-astra", Options{Concurrency: 4, MaxProbes: 12})
+	if vHeurGPT.Status != "inconsistent" {
+		t.Fatalf("local heuristic estimator for GPT must still be caught as inconsistent, got %+v", vHeurGPT)
+	}
+
+	// 3. Exact cross-tokenizer spoof (GPT running deepseek-v3): must remain
+	// inconsistent exact match naming deepseek-v3.
+	vSpoofGPT := Run(context.Background(), &stubCaller{overhead: 14, counts: classTextCounts(b, "deepseek-v3")}, b, "gpt-6.3-astra", Options{Concurrency: 4, MaxProbes: 12})
+	if vSpoofGPT.Status != "inconsistent" || vSpoofGPT.Kind != "exact" || vSpoofGPT.TopClass != "deepseek-v3" {
+		t.Fatalf("expected inconsistent exact deepseek-v3 for spoofed GPT, got %+v", vSpoofGPT)
+	}
+	if !strings.Contains(vSpoofGPT.Reason, "实测命中") || !strings.Contains(vSpoofGPT.Reason, "deepseek-v3") {
+		t.Fatalf("exact mismatch reason should cite matched class: %q", vSpoofGPT.Reason)
+	}
+}

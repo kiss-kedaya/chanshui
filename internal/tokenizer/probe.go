@@ -217,7 +217,8 @@ func Run(ctx context.Context, caller Caller, bank *Bank, model string, opts Opti
 		return v
 	}
 
-	// Detect baseline drift across repeated baselines.
+	// Detect baseline drift across repeated baselines or impossible negative probe
+	// deltas (adding non-empty probe text inside <<<...>>> cannot shrink tokens by >5).
 	firstBase := -1
 	for _, o := range obs {
 		if o.Probe == "" {
@@ -225,6 +226,14 @@ func Run(ctx context.Context, caller Caller, bank *Bank, model string, opts Opti
 				firstBase = o.Tokens
 			} else if o.Tokens != firstBase {
 				v.BaselineDrift = true
+			}
+		}
+	}
+	if firstBase >= 0 && !v.BaselineDrift {
+		for _, o := range obs {
+			if o.Probe != "" && o.Tokens < firstBase-5 {
+				v.BaselineDrift = true
+				break
 			}
 		}
 	}
@@ -260,9 +269,10 @@ func Run(ctx context.Context, caller Caller, bank *Bank, model string, opts Opti
 		v.FirstParty = sum.Claim.FirstParty
 		v.ClaimProbability = sum.Claim.Probability
 		v.ClaimStatus = sum.Claim.Status
-		// If hidden overhead drifted mid-run, downgrade strong inconsistency to uncertain
-		// so a dynamic-prompt relay never causes a false mismatch claim.
-		if v.BaselineDrift && v.ClaimStatus == "inconsistent" {
+		// If hidden overhead drifted mid-run or upstream errors cut probing short
+		// before DefaultMinProbes, downgrade strong mismatch to uncertain so dynamic
+		// prompt relays or thin aborted samples never cause false mismatch claims.
+		if (v.BaselineDrift || post.Answered < DefaultMinProbes) && v.ClaimStatus == "inconsistent" {
 			v.ClaimStatus = "uncertain"
 		}
 		v.Status = v.ClaimStatus
@@ -282,28 +292,49 @@ func buildTokenizerReason(v Verdict) string {
 	if label == "" {
 		label = v.TopClass
 	}
-	driftNote := ""
+	var notes []string
 	if v.BaselineDrift {
-		driftNote = "（两次基线输入 token 存在漂移，置信度按保守处理）"
+		notes = append(notes, "基线输入 token 存在漂移，置信度按保守处理")
+	}
+	if v.Status == "uncertain" && v.Answered > 0 && v.Answered < DefaultMinProbes {
+		notes = append(notes, fmt.Sprintf("有效探针不足 %d 题，按保守处理", DefaultMinProbes))
+	}
+	extraNote := ""
+	if len(notes) > 0 {
+		extraNote = "（" + strings.Join(notes, "；") + "）"
+	}
+	bankClasses := v.BankClasses
+	if bankClasses <= 0 {
+		bankClasses = 62
 	}
 	switch v.Status {
 	case "consistent":
 		if len(v.ExpectedClasses) == 0 && v.ExpectedVendor != "" {
-			return fmt.Sprintf("实测分词器为未公开专有分词器（P=%.1f%%），与 %s 闭源分词器特征一致（已测 %d 题，固定开销 %d tok）%s。", v.UnknownProb*100, v.ExpectedVendor, v.Answered, v.Overhead, driftNote)
+			return fmt.Sprintf("实测分词器为未公开专有分词器（P=%.1f%%），与 %s 闭源分词器特征一致（已测 %d 题，固定开销 %d tok）%s。", v.UnknownProb*100, v.ExpectedVendor, v.Answered, v.Overhead, extraNote)
 		}
-		return fmt.Sprintf("实测分词器命中 %s（%s，置信度 %.1f%%，%d/%d 精确对齐），与声称型号预期一致%s。", label, v.TopClass, v.Confidence*100, v.Matched, v.Compared, driftNote)
+		return fmt.Sprintf("实测分词器命中 %s（%s，置信度 %.1f%%，%d/%d 精确对齐），与声称型号预期一致%s。", label, v.TopClass, v.Confidence*100, v.Matched, v.Compared, extraNote)
 	case "inconsistent":
 		if len(v.ExpectedClasses) == 0 && v.ExpectedVendor != "" {
 			return fmt.Sprintf("声称 %s 闭源分词器模型，但实测输入 token 差分精确命中开源分词器 %s（%s，置信度 %.1f%%，%d/%d 对齐），疑似跨家族换壳或本地估算 usage。", v.ExpectedVendor, label, v.TopClass, v.Confidence*100, v.Matched, v.Compared)
 		}
-		return fmt.Sprintf("声称型号预期分词器为 %s，但实测命中 %s（%s，置信度 %.1f%%，兼容概率 %.1f%%），存在明显分词器差异。", strings.Join(v.ExpectedClasses, "/"), label, v.TopClass, v.Confidence*100, v.ClaimProbability*100)
+		switch v.Kind {
+		case "unknown":
+			return fmt.Sprintf("声称型号预期分词器为 %s，但实测未命中 %d 类开源分词器（未收录概率 %.1f%%，预期兼容概率 %.1f%%），存在明显分词器差异（疑似本地估算 usage 或跨家族换壳）。", strings.Join(v.ExpectedClasses, "/"), bankClasses, v.UnknownProb*100, v.ClaimProbability*100)
+		case "related":
+			return fmt.Sprintf("声称型号预期分词器为 %s，但实测差分偏离预期（最接近 %s/%s，相关概率 %.1f%%，%d/%d 对齐，预期兼容概率 %.1f%%），疑似本地估算 usage 或非预期分词器。", strings.Join(v.ExpectedClasses, "/"), label, v.TopClass, v.Confidence*100, v.Matched, v.Compared, v.ClaimProbability*100)
+		default:
+			return fmt.Sprintf("声称型号预期分词器为 %s，但实测命中 %s（%s，置信度 %.1f%%，兼容概率 %.1f%%），存在明显分词器差异。", strings.Join(v.ExpectedClasses, "/"), label, v.TopClass, v.Confidence*100, v.ClaimProbability*100)
+		}
 	case "uncertain":
-		return fmt.Sprintf("已测 %d 题差分样本（最接近 %s，兼容概率 %.1f%%），暂不足以确证是否一致%s。", v.Answered, label, v.ClaimProbability*100, driftNote)
+		if v.Kind == "unknown" {
+			return fmt.Sprintf("已测 %d 题差分样本，但输入 token 差分未收敛到已知分词器（未收录概率 %.1f%%，预期兼容概率 %.1f%%），暂不足以确证是否一致%s。", v.Answered, v.UnknownProb*100, v.ClaimProbability*100, extraNote)
+		}
+		return fmt.Sprintf("已测 %d 题差分样本（最接近 %s，兼容概率 %.1f%%），暂不足以确证是否一致%s。", v.Answered, label, v.ClaimProbability*100, extraNote)
 	default:
 		if v.Kind == "unknown" {
-			return fmt.Sprintf("已测 %d 题，未命中 62 类开源分词器（未收录概率 %.1f%%），推测为闭源或新型专有分词器%s。", v.Answered, v.UnknownProb*100, driftNote)
+			return fmt.Sprintf("已测 %d 题，未命中 %d 类开源分词器（未收录概率 %.1f%%），推测为闭源或新型专有分词器%s。", v.Answered, bankClasses, v.UnknownProb*100, extraNote)
 		}
-		return fmt.Sprintf("已测 %d 题，最接近开源分词器 %s（%s，置信度 %.1f%%，%d/%d 对齐）%s。", v.Answered, label, v.TopClass, v.Confidence*100, v.Matched, v.Compared, driftNote)
+		return fmt.Sprintf("已测 %d 题，最接近开源分词器 %s（%s，置信度 %.1f%%，%d/%d 对齐）%s。", v.Answered, label, v.TopClass, v.Confidence*100, v.Matched, v.Compared, extraNote)
 	}
 }
 
