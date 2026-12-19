@@ -418,12 +418,36 @@ export function translateError(text: string, tr: Translator): string {
     return tr("有效核心 KVV 样本不足（{n} 项），上游限流或超时，暂无法判定。", { n: kvvUnk[1] });
   }
 
+  const translateStrictNotes = (raw: string): string =>
+    raw
+      .replace(/含官方request_id/g, tr("含官方request_id"))
+      .replace(/不定\(/g, `${tr("探针不定")}(`)
+      .replace(/；/g, tr("；"));
+
   const dsStrictRewritten = trimmed.match(/^严格拒绝非法参数（(\d+)\/(\d+) 返回 400，报错文本经网关改写）：([\s\S]+)$/);
   if (dsStrictRewritten) {
     return tr("严格拒绝非法参数（{ok}/{total} 返回 400，报错文本经网关改写）：{detail}", {
       ok: dsStrictRewritten[1],
       total: dsStrictRewritten[2],
-      detail: dsStrictRewritten[3],
+      detail: translateStrictNotes(dsStrictRewritten[3]),
+    });
+  }
+
+  const dsStrictThin = trimmed.match(/^非法参数有效探针不足（(\d+)\/(\d+) 返回严格 400，其余受限流或超时影响），标不定：([\s\S]+)$/);
+  if (dsStrictThin) {
+    return tr("非法参数有效探针不足（{ok}/{total} 返回严格 400，其余受限流或超时影响），标不定：{detail}", {
+      ok: dsStrictThin[1],
+      total: dsStrictThin[2],
+      detail: translateStrictNotes(dsStrictThin[3]),
+    });
+  }
+
+  const kimiRejectThin = trimmed.match(/^异常工具请求有效探针不足（(\d+)\/(\d+) 返回严格 400，其余受限流或超时影响），标不定：([\s\S]+)$/);
+  if (kimiRejectThin) {
+    return tr("异常工具请求有效探针不足（{ok}/{total} 返回严格 400，其余受限流或超时影响），标不定：{detail}", {
+      ok: kimiRejectThin[1],
+      total: kimiRejectThin[2],
+      detail: translateStrictNotes(kimiRejectThin[3]),
     });
   }
 

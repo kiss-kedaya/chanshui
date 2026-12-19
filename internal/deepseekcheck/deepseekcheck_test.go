@@ -533,3 +533,90 @@ func TestAntiSpoofingHardening(t *testing.T) {
 		t.Fatalf("legitimate official relay with request_id + stripped SSE logprobs must remain official, got %+v", vLegit)
 	}
 }
+
+func TestParamStrictnessSkipsThinStrict400UnderRateLimits(t *testing.T) {
+	// 1. Official channel where 1/4 invalid-param probe returns official 400 and 3/4 hit HTTP 429:
+	// param_strictness must be Skipped (inconclusive), NOT hard-failed, so the official channel stays official.
+	rateLimitedOfficial := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if path == "/tools/search" {
+			return RawResponse{Status: 404, Body: []byte(`not found`)}, nil
+		}
+		if temp, ok := body["temperature"].(int); ok && temp > 2 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid temperature value [0, 2] (request_id: 11111111-1111-1111-1111-111111111111)"}}`)}, nil
+		}
+		if tp, ok := body["top_p"].(int); ok && tp > 1 {
+			return RawResponse{Status: 429, Body: []byte(`{"error":{"message":"rate limit"}}`)}, nil
+		}
+		if n, ok := body["n"].(int); ok && n > 1 {
+			return RawResponse{Status: 429, Body: []byte(`{"error":{"message":"rate limit"}}`)}, nil
+		}
+		if mt, ok := body["max_tokens"].(int); ok && mt == 0 {
+			return RawResponse{Status: 429, Body: []byte(`{"error":{"message":"rate limit"}}`)}, nil
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			return RawResponse{
+				Status: 200,
+				SSEData: []string{
+					`{"id":"1","object":"chat.completion.chunk","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":"323"},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":2,"total_tokens":22,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":20}}`,
+					`[DONE]`,
+				},
+			}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{
+			"id": "1", "system_fingerprint": "73542ed2c8053d571c85d712aa4ac397",
+			"choices": []any{map[string]any{
+				"message":  map[string]any{"content": "42"},
+				"logprobs": map[string]any{"content": []any{map[string]any{"token": "42", "logprob": -0.001, "bytes": []int{52, 50}, "top_logprobs": []any{map[string]any{"token": "42", "logprob": -0.001}}}}},
+			}},
+			"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 1, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 20},
+		})}, nil
+	}}
+	vOfficial := Run(context.Background(), rateLimitedOfficial, "deepseek-v4.1-flash", Options{ToolCallID: "call_00_AbCdEfGh12345678"}, 20)
+	if vOfficial.Status != "official" || vOfficial.Official == nil || !*vOfficial.Official || vOfficial.HardPassed != 5 || vOfficial.HardTotal != 5 {
+		t.Fatalf("official channel with 1/4 strict 400 + 3/4 HTTP 429 must skip param_strictness and stay official (5/5), got %+v", vOfficial)
+	}
+	for _, ck := range vOfficial.Checks {
+		if ck.Name == "param_strictness" && (!ck.Skipped || ck.Pass) {
+			t.Fatalf("param_strictness should be skipped on 1/1 strict 400 + 3x429, got %+v", ck)
+		}
+	}
+
+	// 2. Gateway-rewritten 400 on 2/4 probes + 2/4 HTTP 429 must also skip rather than hard-fail.
+	rewrittenTwo := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if temp, ok := body["temperature"].(int); ok && temp > 2 {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"bad request"}}`)}, nil
+		}
+		if mt, ok := body["max_tokens"].(int); ok && mt == 0 {
+			return RawResponse{Status: 422, Body: []byte(`{"error":{"message":"unprocessable"}}`)}, nil
+		}
+		return RawResponse{Status: 429, Body: []byte(`{"error":{"message":"too many requests"}}`)}, nil
+	}}
+	ck2, soft2, _ := runParamStrictness(context.Background(), rewrittenTwo, "deepseek-v4.1-flash", 10)
+	if !ck2.Skipped || ck2.Pass || soft2 {
+		t.Fatalf("2/2 rewritten 400/422 + 2x429 must skip without softland, got ck=%+v soft=%v", ck2, soft2)
+	}
+
+	// 3. Negative guard A: 1/4 HTTP 200 softland + 3/4 HTTP 429 must STILL hard-fail!
+	softlandOne := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if temp, ok := body["temperature"].(int); ok && temp > 2 {
+			return RawResponse{Status: 200, Body: []byte(`{"choices":[{"message":{"content":"ok"}}]}`)}, nil
+		}
+		return RawResponse{Status: 429, Body: []byte(`{"error":{"message":"too many requests"}}`)}, nil
+	}}
+	ck200, _, _ := runParamStrictness(context.Background(), softlandOne, "deepseek-v4.1-flash", 10)
+	if ck200.Skipped || ck200.Pass || ck200.Status != 200 {
+		t.Fatalf("1/1 HTTP 200 + 3x429 must hard-fail, got %+v", ck200)
+	}
+
+	// 4. Negative guard B: 1/4 HTTP 500 + 3/4 HTTP 429 must STILL hard-fail!
+	err500One := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		if temp, ok := body["temperature"].(int); ok && temp > 2 {
+			return RawResponse{Status: 500, Body: []byte(`{"error":{"message":"internal error"}}`)}, nil
+		}
+		return RawResponse{Status: 429, Body: []byte(`{"error":{"message":"too many requests"}}`)}, nil
+	}}
+	ck500, _, _ := runParamStrictness(context.Background(), err500One, "deepseek-v4.1-flash", 10)
+	if ck500.Skipped || ck500.Pass || ck500.Status != 500 {
+		t.Fatalf("1/1 HTTP 500 + 3x429 must hard-fail, got %+v", ck500)
+	}
+}

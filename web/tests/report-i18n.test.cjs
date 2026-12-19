@@ -242,6 +242,8 @@ test("backend static and template report strings translate across all non-zh loc
     "2400 字节动画 HTML 在 120ms 内返回，明显低于大模型正常流式生成耗时。",
     "生成完整动画 HTML 但上游上报 output_tokens=0，疑似本地预置回放。",
     "检测到模型输出含外部 URL 资源，已按安全策略自动剥离。",
+    "非法参数有效探针不足（1/4 返回严格 400，其余受限流或超时影响），标不定：temp=68:400(含官方request_id)；top_p=5:不定(429)；n=3:不定(429)；max_tokens=0:不定(429)",
+    "异常工具请求有效探针不足（1/3 返回严格 400，其余受限流或超时影响），标不定：missing_fn_name:不定(429)；required_empty_tools:不定(429)；bogus_tool_choice:400",
   ];
   for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
     const tr = (src, vars) => translate(lang, src, vars);

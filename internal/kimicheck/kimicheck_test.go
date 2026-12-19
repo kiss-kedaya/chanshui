@@ -380,3 +380,31 @@ func TestRunAuthAndBillingErrorsSkipAllChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestToolCallRejectSkipsSingleStrict400UnderRateLimits(t *testing.T) {
+	sem := make(chan struct{}, 2)
+
+	// 1/3 strict 400 + 2/3 HTTP 429 must be Skipped (inconclusive), not hard-failed.
+	thin429 := stubClient{fn: func(body map[string]any) (RawResponse, error) {
+		if tc, _ := body["tool_choice"].(string); tc == "bogus" {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"invalid tool_choice"}}`)}, nil
+		}
+		return RawResponse{Status: 429, Body: []byte(`{"error":{"message":"rate limit"}}`)}, nil
+	}}
+	ck := runToolCallReject(context.Background(), thin429, sem, "kimi-k3", 10)
+	if !ck.Skipped || ck.Pass {
+		t.Fatalf("1/1 strict 400 + 2x429 must skip toolcall_reject, got %+v", ck)
+	}
+
+	// Negative guard: 1/3 HTTP 200 + 2/3 HTTP 429 must STILL hard-fail.
+	bad200 := stubClient{fn: func(body map[string]any) (RawResponse, error) {
+		if tc, _ := body["tool_choice"].(string); tc == "bogus" {
+			return RawResponse{Status: 200, Body: []byte(`{"choices":[{"message":{"content":"ok"}}]}`)}, nil
+		}
+		return RawResponse{Status: 429, Body: []byte(`{"error":{"message":"rate limit"}}`)}, nil
+	}}
+	ckFail := runToolCallReject(context.Background(), bad200, sem, "kimi-k3", 10)
+	if ckFail.Skipped || ckFail.Pass || ckFail.Status != 200 {
+		t.Fatalf("1/1 HTTP 200 + 2x429 must hard-fail toolcall_reject, got %+v", ckFail)
+	}
+}

@@ -765,6 +765,11 @@ func runToolCallReject(ctx context.Context, client Client, sem chan struct{}, mo
 		c.Detail = fmt.Sprintf("严格拒绝畸形 tool_call 与非法 tool_choice（%d/%d）：%s", strictOK, answered, strings.Join(notes, "；"))
 		return c
 	}
+	if bad200 == 0 && err500 == 0 && strictOK == answered {
+		c.Skipped = true
+		c.Detail = fmt.Sprintf("异常工具请求有效探针不足（%d/%d 返回严格 400，其余受限流或超时影响），标不定：%s", strictOK, len(probes), strings.Join(notes, "；"))
+		return c
+	}
 	if bad200 > 0 {
 		c.Status = 200
 	} else if err500 > 0 {

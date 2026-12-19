@@ -815,6 +815,11 @@ func runParamStrictness(ctx context.Context, client Client, model string, timeou
 		c.Detail = fmt.Sprintf("严格拒绝非法参数（%d/%d 返回 400，报错文本经网关改写）：%s", strictOK, answered, strings.Join(notes, "；"))
 		return c, false, reqIDHits > 0
 	}
+	if strictOK == answered && err500Count == 0 {
+		c.Skipped = true
+		c.Detail = fmt.Sprintf("非法参数有效探针不足（%d/%d 返回严格 400，其余受限流或超时影响），标不定：%s", strictOK, len(specs), strings.Join(notes, "；"))
+		return c, false, reqIDHits > 0
+	}
 	c.Status = 400
 	if err500Count > 0 {
 		c.Status = 500
