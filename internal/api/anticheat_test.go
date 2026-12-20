@@ -232,6 +232,36 @@ func TestAntiCheatStaticReplayStillCaughtWithCorroboration(t *testing.T) {
 	if ac := evaluateAntiCheat(sameLen, "claude-opus-5-5"); ac == nil || !ac.Detected {
 		t.Fatalf("same-length differing expected_count replay must still be caught: %+v", ac)
 	}
+
+	// 4. Slow exact-length 39-int index-0 prefix attractor (<60 ints) -> NOT penalized.
+	shortPrefix := seqNumbersDistinct(889, 39)
+	slowShortPrefix := Verdict{
+		Fingerprint: map[string]any{
+			"basis": "numeric", "evidence": []map[string]any{
+				{"id": "numeric-1", "expected_count": 304, "parsed_count": 304, "answer": shortPrefix + ", " + seqNumbersDistinct(3, 265), "ms": 16000},
+				{"id": "numeric-2", "expected_count": 318, "parsed_count": 318, "answer": shortPrefix + ", " + seqNumbersDistinct(4, 279), "ms": 18000},
+			},
+		},
+	}
+	if ac := evaluateAntiCheat(slowShortPrefix, "claude-opus-5-5"); ac != nil && ac.Detected {
+		t.Fatalf("slow 39-int index-0 prefix attractor (<60) must not trigger fp_static_replay: %+v", ac)
+	}
+
+	// 5. Slow 60-int index-0 prefix accompanied by an even longer mid-stream run
+	// exercises the commonNumericPrefix fallback when startA > 0 -> caught.
+	prefix60 := seqNumbersDistinct(890, 60)
+	mid80 := seqNumbersDistinct(891, 80)
+	prefixPlusLongerMid := Verdict{
+		Fingerprint: map[string]any{
+			"basis": "numeric", "evidence": []map[string]any{
+				{"id": "numeric-1", "expected_count": 304, "parsed_count": 304, "answer": prefix60 + ", " + seqNumbersDistinct(5, 20) + ", " + mid80 + ", " + seqNumbersDistinct(6, 144), "ms": 16000},
+				{"id": "numeric-2", "expected_count": 318, "parsed_count": 318, "answer": prefix60 + ", " + seqNumbersDistinct(7, 25) + ", " + mid80 + ", " + seqNumbersDistinct(8, 153), "ms": 18000},
+			},
+		},
+	}
+	if ac := evaluateAntiCheat(prefixPlusLongerMid, "claude-opus-5-5"); ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_static_replay") {
+		t.Fatalf("60-int index-0 prefix alongside longer mid-stream run must still fire fp_static_replay: %+v", ac)
+	}
 }
 
 type countingFailTransport struct {
@@ -1134,23 +1164,129 @@ func TestAntiCheatImpossibleSpeedPairCoupling(t *testing.T) {
 		}
 	})
 
-	t.Run("one_fast_coupled_with_25_int_replay_overlap_caught", func(t *testing.T) {
-		// One fast (<1500ms) sample coupled with a slower sample sharing >=25
-		// contiguous replay-grade ints (>=15 distinct) MUST fire fp_impossible_speed.
+	t.Run("fast_mode_1332ms_39_int_low_temp_prefix_zero_fp", func(t *testing.T) {
+		// Exact pattern of genuine Anthropic 1P fast-mode Claude Opus 5.5:
+		// two samples (1986ms and 1332ms) match differing expected_count
+		// exactly (332 and 355), share a 39-int low-entropy @(0,0) prefix
+		// attractor, then diverge for the remaining 290+ integers. Must NOT
+		// trigger fp_impossible_speed or fp_static_replay.
+		shared39 := seqNumbersDistinct(740, 39)
+		s1 := shared39 + ", " + seqNumbersDistinct(741, 293)
+		s2 := shared39 + ", " + seqNumbersDistinct(742, 316)
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.999, "used_outputs": 2,
+				"evidence": []map[string]any{
+					{"id": "numeric-4", "expected_count": 332, "parsed_count": 332, "answer": s1, "ms": 1986},
+					{"id": "numeric-6", "expected_count": 355, "parsed_count": 355, "answer": s2, "ms": 1332},
+				},
+			},
+		}
+		if ac := evaluateAntiCheat(v, "claude-opus-5-5"); ac != nil && ac.Detected {
+			t.Fatalf("fast-mode 1332/1986ms 39-int prefix attractor must not fire anticheat, got %+v", ac)
+		}
+	})
+
+	t.Run("fast_mode_1600ms_39_int_early_mid_attractor_zero_fp", func(t *testing.T) {
+		// Genuine fast-mode Claude Opus 5.5 sharing a 39-int early-stream
+		// attractor at @(37,37) with exact expected_count == parsed_count
+		// and >=1200ms latency must also remain zero-FP.
+		shared39 := seqNumbersDistinct(743, 39)
+		s1 := seqNumbersDistinct(744, 37) + ", " + shared39 + ", " + seqNumbersDistinct(745, 240)
+		s2 := seqNumbersDistinct(746, 37) + ", " + shared39 + ", " + seqNumbersDistinct(747, 255)
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.999, "used_outputs": 2,
+				"evidence": []map[string]any{
+					{"id": "numeric-1", "expected_count": 316, "parsed_count": 316, "answer": s1, "ms": 1653},
+					{"id": "numeric-2", "expected_count": 331, "parsed_count": 331, "answer": s2, "ms": 1602},
+				},
+			},
+		}
+		if ac := evaluateAntiCheat(v, "claude-opus-5-5"); ac != nil && ac.Detected {
+			t.Fatalf("fast-mode 1602/1653ms 39-int early attractor must not fire anticheat, got %+v", ac)
+		}
+	})
+
+	t.Run("fast_mode_1241ms_60_int_long_replay_caught", func(t *testing.T) {
+		// A fast (<1500ms) sample coupled with a >=60-int (>=35 distinct)
+		// replay overlap MUST fire both fp_impossible_speed and fp_static_replay.
+		shared60 := seqNumbersDistinct(748, 60)
+		s1 := shared60 + ", " + seqNumbersDistinct(741, 240)
+		s2 := shared60 + ", " + seqNumbersDistinct(742, 255)
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.99, "used_outputs": 2,
+				"evidence": []map[string]any{
+					{"id": "numeric-1", "expected_count": 300, "parsed_count": 300, "answer": s1, "ms": 1613},
+					{"id": "numeric-2", "expected_count": 315, "parsed_count": 315, "answer": s2, "ms": 1241},
+				},
+			},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_impossible_speed") || !hasSignalCode(ac.Signals, "fp_static_replay") {
+			t.Fatalf("fast sample with >=60-int replay overlap must fire fp_impossible_speed and fp_static_replay, got %+v", ac)
+		}
+	})
+
+	t.Run("fast_mode_1241ms_25_int_same_len_diff_exp_caught", func(t *testing.T) {
+		// A fast (<1500ms) sample sharing >=25 ints (>=15 distinct) with identical
+		// parsed_count across differing expected_count MUST fire both signals.
 		s1 := seqNumbersDistinct(741, 275) + ", " + shared25
 		s2 := seqNumbersDistinct(742, 275) + ", " + shared25
 		v := Verdict{
 			Fingerprint: map[string]any{
 				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.99, "used_outputs": 2,
 				"evidence": []map[string]any{
-					{"id": "numeric-1", "expected_count": 300, "parsed_count": 300, "answer": s1, "ms": 1613},
-					{"id": "numeric-2", "expected_count": 300, "parsed_count": 300, "answer": s2, "ms": 1241},
+					{"id": "numeric-1", "expected_count": 313, "parsed_count": 300, "answer": s1, "ms": 1613},
+					{"id": "numeric-2", "expected_count": 303, "parsed_count": 300, "answer": s2, "ms": 1241},
 				},
 			},
 		}
 		ac := evaluateAntiCheat(v, "claude-opus-5-5")
-		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_impossible_speed") {
-			t.Fatalf("fast sample with coupled >=25-int overlap must fire fp_impossible_speed, got %+v", ac)
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_impossible_speed") || !hasSignalCode(ac.Signals, "fp_static_replay") {
+			t.Fatalf("fast sample with 25-int overlap + sameLenDiffExp must fire fp_impossible_speed and fp_static_replay, got %+v", ac)
+		}
+	})
+
+	t.Run("sub_1200ms_single_fast_25_int_overlap_caught", func(t *testing.T) {
+		// A single sub-1200ms (<fast-mode floor) sample sharing >=25 ints
+		// (>=15 distinct) with a slow sample MUST fire both signals.
+		s1 := seqNumbersDistinct(741, 275) + ", " + shared25
+		s2 := seqNumbersDistinct(742, 285) + ", " + shared25
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.99, "used_outputs": 2,
+				"evidence": []map[string]any{
+					{"id": "numeric-1", "expected_count": 300, "parsed_count": 300, "answer": s1, "ms": 1150},
+					{"id": "numeric-2", "expected_count": 310, "parsed_count": 310, "answer": s2, "ms": 5400},
+				},
+			},
+		}
+		ac := evaluateAntiCheat(v, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_impossible_speed") || !hasSignalCode(ac.Signals, "fp_static_replay") {
+			t.Fatalf("sub-1200ms fast sample with 25-int overlap must fire fp_impossible_speed and fp_static_replay, got %+v", ac)
+		}
+	})
+
+	t.Run("short_90_int_sub_1200ms_truncated_sample_does_not_corroborate_zero_fp", func(t *testing.T) {
+		// A truncated 90-int sample legitimately finishes in <1200ms and must NOT
+		// count as sub-fast-mode (>=200 ints) latency when overlapping a fast-mode
+		// 1350ms sample by 30 prefix ints.
+		shared30 := seqNumbersDistinct(749, 30)
+		s1 := shared30 + ", " + seqNumbersDistinct(750, 60)
+		s2 := shared30 + ", " + seqNumbersDistinct(753, 290)
+		v := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.99, "used_outputs": 2,
+				"evidence": []map[string]any{
+					{"id": "numeric-1", "expected_count": 310, "parsed_count": 90, "answer": s1, "ms": 820},
+					{"id": "numeric-2", "expected_count": 320, "parsed_count": 320, "answer": s2, "ms": 1350},
+				},
+			},
+		}
+		if ac := evaluateAntiCheat(v, "claude-opus-5-5"); ac != nil && ac.Detected {
+			t.Fatalf("short 90-int <1200ms sample must not trigger fp_impossible_speed/fp_static_replay, got %+v", ac)
 		}
 	})
 

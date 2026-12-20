@@ -1156,10 +1156,14 @@ func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, se
 	// Cross-sample consecutive identical integer sequence check (>= 25 contiguous
 	// integers with >= 15 distinct values). Models with deprecated temperature
 	// (e.g. opus-5-5 / fable-5-2) can naturally lock onto a shared low-entropy
-	// continuation mid-stream during genuine slow runs, so require corroborating
-	// replay evidence before zeroing the fingerprint score: identical from index
-	// 0, abnormally fast (<3s) latency, or identical output length across
-	// differing expected_count values.
+	// trajectory both from index 0 (up to ~39 ints in fast mode 1.27–2.9s before
+	// diverging for the remaining 250+ ints) and mid-stream during slow runs, so
+	// require unambiguous corroborating replay evidence before zeroing the
+	// fingerprint score:
+	//  - identical from index 0 for >= 60 ints (>= 35 distinct),
+	//  - sub-fast-mode latency (< 1200ms) with >= 25 ints (>= 15 distinct),
+	//  - moderate fast latency (< 3000ms) with >= 60 ints (>= 35 distinct), or
+	//  - identical output length across differing expected_count values (>= 25 ints).
 	bestRun := 0
 	bestDistinct := 0
 	bestFastOverlapRun := 0
@@ -1176,27 +1180,37 @@ func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, se
 			countI = len(valid[i].nums)
 		}
 		fastI := countI >= 200 && valid[i].ev.Ms > 0 && valid[i].ev.Ms < 1500
+		subFastI := countI >= 200 && valid[i].ev.Ms > 0 && valid[i].ev.Ms < 1200
 		for j := i + 1; j < len(valid); j++ {
 			countJ := valid[j].ev.ParsedCount
 			if countJ == 0 {
 				countJ = len(valid[j].nums)
 			}
 			fastJ := countJ >= 200 && valid[j].ev.Ms > 0 && valid[j].ev.Ms < 1500
+			subFastJ := countJ >= 200 && valid[j].ev.Ms > 0 && valid[j].ev.Ms < 1200
 			run, distinct, startA, startB := longestCommonNumericRun(valid[i].nums, valid[j].nums)
 			if run > bestRun || (run == bestRun && distinct > bestDistinct) {
 				bestRun = run
 				bestDistinct = distinct
 			}
+			subFastModeMs := subFastI || subFastJ
+			longReplayRun := run >= 60 && distinct >= 35
+			sameLenDiffExp := countI == countJ &&
+				valid[i].ev.ExpectedCount > 0 && valid[j].ev.ExpectedCount > 0 &&
+				valid[i].ev.ExpectedCount != valid[j].ev.ExpectedCount
 			// Couple impossible-speed corroboration to the overlapping pair
-			// itself: fast-mode LLMs (e.g. Opus 5.5 / Fable 5.2) can finish
-			// 300+ ints in 1240–1500ms while low-temperature slow runs naturally
-			// share 12–20 contiguous ints. Only fire when either:
+			// itself: fast-mode LLMs (e.g. Opus 5.5 / Fable 5.2) legitimately
+			// finish 300+ ints in 1270–1500ms while low-entropy decoding can
+			// share an aligned ~20–39 int prefix attractor before diverging.
+			// Only fire when either:
 			//  (a) both overlapping samples are fast (<1500ms, >=200 ints) with
 			//      at least one <1200ms and overlap >=15 (>=10 distinct), OR
 			//  (b) at least one overlapping sample is fast (<1500ms, >=200 ints)
-			//      and overlap reaches replay-grade >=25 (>=15 distinct).
-			coupledFastOverlap := (fastI && fastJ && (valid[i].ev.Ms < 1200 || valid[j].ev.Ms < 1200) && run >= 15 && distinct >= 10) ||
-				((fastI || fastJ) && run >= 25 && distinct >= 15)
+			//      coupled with a long replay run (>=60 ints, >=35 distinct),
+			//      or >=25 ints (>=15 distinct) corroborated by sub-1200ms
+			//      latency or identical parsed_count across differing expected_count.
+			coupledFastOverlap := (fastI && fastJ && subFastModeMs && run >= 15 && distinct >= 10) ||
+				((fastI || fastJ) && (longReplayRun || ((subFastModeMs || sameLenDiffExp) && run >= 25 && distinct >= 15)))
 			if coupledFastOverlap && (run > bestFastOverlapRun || (run == bestFastOverlapRun && distinct > bestFastOverlapDistinct)) {
 				bestFastOverlapRun = run
 				bestFastOverlapDistinct = distinct
@@ -1218,16 +1232,14 @@ func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, se
 			if run < 25 || distinct < 15 {
 				continue
 			}
-			fromZero := startA == 0 && startB == 0
-			if !fromZero {
+			fromZero := startA == 0 && startB == 0 && longReplayRun
+			if !fromZero && !(startA == 0 && startB == 0) {
 				pLen, pDistinct := commonNumericPrefix(valid[i].nums, valid[j].nums)
-				fromZero = pLen >= 25 && pDistinct >= 15
+				fromZero = pLen >= 60 && pDistinct >= 35
 			}
-			fast := (valid[i].ev.Ms > 0 && valid[i].ev.Ms < 3000) || (valid[j].ev.Ms > 0 && valid[j].ev.Ms < 3000)
-			sameLenDiffExp := countI == countJ &&
-				valid[i].ev.ExpectedCount > 0 && valid[j].ev.ExpectedCount > 0 &&
-				valid[i].ev.ExpectedCount != valid[j].ev.ExpectedCount
-			if (fromZero || fast || sameLenDiffExp) && (run > bestCorrobRun || (run == bestCorrobRun && distinct > bestCorrobDistinct)) {
+			moderateFast := (valid[i].ev.Ms > 0 && valid[i].ev.Ms < 3000) || (valid[j].ev.Ms > 0 && valid[j].ev.Ms < 3000)
+			fastCorrob := subFastModeMs || (moderateFast && longReplayRun)
+			if (fromZero || fastCorrob || sameLenDiffExp) && (run > bestCorrobRun || (run == bestCorrobRun && distinct > bestCorrobDistinct)) {
 				bestCorrobRun = run
 				bestCorrobDistinct = distinct
 				bestCorrobPair = valid[i].ev.ID + " 与 " + valid[j].ev.ID
