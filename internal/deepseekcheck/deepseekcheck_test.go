@@ -619,4 +619,14 @@ func TestParamStrictnessSkipsThinStrict400UnderRateLimits(t *testing.T) {
 	if ck500.Skipped || ck500.Pass || ck500.Status != 500 {
 		t.Fatalf("1/1 HTTP 500 + 3x429 must hard-fail, got %+v", ck500)
 	}
+
+	// 5. Relay pool-exhaustion HTTP 400 ("No available accounts") must skip rather
+	// than falsely passing param_strictness as an official validation rejection.
+	noAccounts := stubClient{fn: func(path string, body map[string]any) (RawResponse, error) {
+		return RawResponse{Status: 400, Body: []byte(`{"error":{"type":"upstream_error","message":"No available accounts: no available accounts"}}`)}, nil
+	}}
+	ckPool, softPool, _ := runParamStrictness(context.Background(), noAccounts, "deepseek-v4.1-flash", 10)
+	if !ckPool.Skipped || ckPool.Pass || softPool {
+		t.Fatalf("pool exhaustion 400 must skip param_strictness instead of falsely passing, got ck=%+v soft=%v", ckPool, softPool)
+	}
 }

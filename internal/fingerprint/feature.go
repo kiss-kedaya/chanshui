@@ -288,10 +288,11 @@ func sharedUpperLetterCount(a, b string) int {
 }
 
 // LocateNearMissAnchor rescues honest minor derivation typos (e.g. KR8496 for
-// KR96, UQ3443 for UQ77, or JLPB for LJQB) when exact LocateAnchor failed. It
-// scans uppercase alphanumeric tokens (length 4..8) strictly inside the
-// requested interior window [max(3, want-8) .. want+12] with postCount >= 50,
-// never matching literalHint.
+// KR96, UQ3443 for UQ77, JLPB for LJQB, or HDVR for HDRV) when exact
+// LocateAnchor failed. It scans uppercase alphanumeric tokens (length 4..8)
+// using the same interior window as evalDynamicTrapSample ([max(3, want-8) ..
+// want+12] when total <= 500, or pre >= 3 when a runaway stream exceeds 500
+// numbers) with postCount >= 50, never matching literalHint.
 func LocateNearMissAnchor(text, anchor, ruleKind string, want int, literalHint string) (AnchorLocation, string) {
 	anchor = strings.ToUpper(strings.TrimSpace(anchor))
 	hint := strings.ToUpper(strings.TrimSpace(literalHint))
@@ -328,7 +329,10 @@ func LocateNearMissAnchor(text, anchor, ruleKind string, want int, literalHint s
 		}
 		pre, adjPre := parsePreAnchorNumbers(preRaw)
 		post := ParseNumbers(postRaw)
-		if len(pre) < minPre || len(pre) > maxPre || len(post) < 50 {
+		total := len(pre) + len(post)
+		inWindow := (total <= 500 && len(pre) >= minPre && len(pre) <= maxPre) ||
+			(total > 500 && len(pre) >= 3)
+		if !inWindow || len(post) < 50 {
 			continue
 		}
 		adjScore := 0

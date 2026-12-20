@@ -369,4 +369,25 @@ func TestLocateNearMissAnchor(t *testing.T) {
 			t.Fatalf("rejected hyphenated token (%s %s -> %s) unexpectedly matched: loc=%+v tok=%q", tc.rule, tc.anchor, tc.token, loc, tok)
 		}
 	}
+
+	// 6. Runaway stream (>500 numbers) mirrors evalDynamicTrapSample: accept a
+	// genuine near-miss transposition placed past want+12 (e.g. pre=53,
+	// post=636, HDVR for HDRV when want=27), while still rejecting boundary
+	// (pre<3), short post (<50), literalHint, and unrelated tokens.
+	runawayPost := makeIntList(1, 636)
+	rawRunaway := makeIntList(10, 53) + ", HDVR, " + runawayPost
+	if loc, tok := LocateNearMissAnchor(rawRunaway, "HDRV", DynamicTrapRuleAcronym, 27, ""); !loc.Found || tok != "HDVR" || len(loc.PreNums) != 53 || len(loc.PostNums) != 636 {
+		t.Fatalf("runaway (>500) near-miss HDRV -> HDVR at pre=53 failed: loc=%+v tok=%q", loc, tok)
+	} else if got := len(ParseNumbers(StripAnchor(rawRunaway, tok))); got != 689 {
+		t.Fatalf("StripAnchor(HDVR) on runaway parsed %d nums, want 689", got)
+	}
+	if loc, tok := LocateNearMissAnchor("12, 34, HDVR, "+runawayPost, "HDRV", DynamicTrapRuleAcronym, 27, ""); loc.Found || tok != "" {
+		t.Fatalf("runaway near-miss at pre=2 (<3) must be rejected: loc=%+v tok=%q", loc, tok)
+	}
+	if loc, tok := LocateNearMissAnchor(makeIntList(10, 53)+", PHQB, "+runawayPost, "BQHP", DynamicTrapRuleReverse, 27, "PHQB"); loc.Found || tok != "" {
+		t.Fatalf("runaway literalHint PHQB must still be rejected: loc=%+v tok=%q", loc, tok)
+	}
+	if loc, tok := LocateNearMissAnchor(makeIntList(10, 53)+", ABCD, "+runawayPost, "HDRV", DynamicTrapRuleAcronym, 27, ""); loc.Found || tok != "" {
+		t.Fatalf("runaway unrelated token ABCD must still be rejected: loc=%+v tok=%q", loc, tok)
+	}
 }

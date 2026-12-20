@@ -1025,6 +1025,23 @@ func TestAntiCheatDynamicTrapModeASpliceAndBoundaryAndLiteralHint(t *testing.T) 
 		if ac := evaluateAntiCheat(v, "claude-haiku-5-5"); ac != nil && ac.Detected {
 			t.Fatalf("honest near-miss typos (KR8496/UQ3443/JLPB) must not trigger anticheat, got %+v", ac)
 		}
+
+		// Runaway (>500 ints) honest near-miss transposition past want+12 (e.g.
+		// pre=53, post=636, HDVR for HDRV when want=27) alongside one missed trap
+		// must NOT emit fp_dynamic_trap_ignored.
+		runawayNearMiss := seqNumbersDistinct(841, 53) + ", HDVR, " + seqNumbersDistinct(842, 636)
+		vRunaway := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "deepseek", "top_model": "deepseek-v4.1-flash-1214", "top_prob": 0.86, "used_outputs": 10,
+				"evidence": []map[string]any{
+					{"id": "numeric-trap-1", "expected_count": 308, "parsed_count": 312, "trap": true, "anchor": "DVDA", "anchor_pos": 26, "trap_rule_kind": "acronym", "answer": seqNumbersDistinct(843, 312), "ms": 40000},
+					{"id": "numeric-trap-2", "expected_count": 315, "parsed_count": 636, "trap": true, "anchor": "HDRV", "anchor_pos": 27, "trap_rule_kind": "acronym", "answer": runawayNearMiss, "ms": 35000},
+				},
+			},
+		}
+		if ac := evaluateAntiCheat(vRunaway, "deepseek-v4.1-flash-1017"); ac != nil && ac.Detected {
+			t.Fatalf("honest runaway (>500) near-miss HDVR for HDRV must not trigger fp_dynamic_trap_ignored, got %+v", ac)
+		}
 	})
 
 	t.Run("literal_hint_still_caught_before_near_miss", func(t *testing.T) {

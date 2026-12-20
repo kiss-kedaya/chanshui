@@ -440,7 +440,9 @@ func isRateLimit400(status int, body []byte, errText string) bool {
 	for _, kw := range []string{
 		"rate limit", "rate_limit", "too many requests", "concurrency",
 		"concurrent", "quota", "overloaded", "server is busy",
-		"限流", "并发", "请求过于频繁", "配额",
+		"no available account", "no available channel", "no available upstream",
+		"no available provider", "no available node",
+		"限流", "并发", "请求过于频繁", "配额", "无可用账号", "无可用渠道", "暂无可用",
 	} {
 		if strings.Contains(lower, kw) {
 			return true

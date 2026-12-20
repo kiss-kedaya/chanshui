@@ -862,6 +862,8 @@ func TestRunTransient429And503AndRateLimit400Skip(t *testing.T) {
 		{name: "401_unauthorized", status: http.StatusUnauthorized, body: `{"error":{"message":"invalid api key"}}`},
 		{name: "402_payment_required", status: http.StatusPaymentRequired, body: `{"error":{"message":"Insufficient balance. Please top up and retry."}}`},
 		{name: "400_rate_limit_text", status: http.StatusBadRequest, body: `{"error":{"message":"Too many concurrent requests, please slow down"}}`},
+		{name: "400_no_available_accounts", status: http.StatusBadRequest, body: `{"error":{"type":"upstream_error","message":"No available accounts: no available accounts"}}`},
+		{name: "400_no_available_channel_zh", status: http.StatusBadRequest, body: `{"error":{"message":"当前分组无可用渠道，请稍后重试"}}`},
 	}
 
 	for _, tc := range cases {
