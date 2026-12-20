@@ -949,6 +949,21 @@ export function translateError(text: string, tr: Translator): string {
       detail: gptSSEStructReject[2],
     });
   }
+  const gptHTTP200StructReject = trimmed.match(/^HTTP 200 错误响应严格拒绝(.+?)（([\s\S]+)）$/);
+  if (gptHTTP200StructReject) {
+    return tr("HTTP 200 错误响应严格拒绝{probe}（{detail}）", {
+      probe: tr(gptHTTP200StructReject[1]),
+      detail: gptHTTP200StructReject[2],
+    });
+  }
+  const gptHTTP200WireFail = trimmed.match(/^HTTP 200 返回错误响应（([\s\S]+)）$/);
+  if (gptHTTP200WireFail) {
+    return tr("HTTP 200 返回错误响应（{detail}）", { detail: gptHTTP200WireFail[1] });
+  }
+  const gptHTTP200FluctStrict = trimmed.match(/^HTTP 200 上游波动\/限流（([\s\S]+)），标不定$/);
+  if (gptHTTP200FluctStrict) {
+    return tr("HTTP 200 上游波动/限流（{detail}），标不定", { detail: gptHTTP200FluctStrict[1] });
+  }
   const gptStructBadreq = trimmed.match(/^(.+)返回 HTTP 200 软着陆伪装标记（badreq）$/);
   if (gptStructBadreq) {
     return tr("{probe}返回 HTTP 200 软着陆伪装标记（badreq）", {
@@ -988,6 +1003,12 @@ export function translateError(text: string, tr: Translator): string {
       detail: gptSSEPassthrough1P[1],
     });
   }
+  const gptHTTP200Passthrough1P = trimmed.match(/^HTTP 200 错误响应拒收越界采样参数（1P API 直连特征：([\s\S]+)）$/);
+  if (gptHTTP200Passthrough1P) {
+    return tr("HTTP 200 错误响应拒收越界采样参数（1P API 直连特征：{detail}）", {
+      detail: gptHTTP200Passthrough1P[1],
+    });
+  }
   const gptStrictUnavailable = trimmed.match(/^HTTP (\d+)，上游不可用、鉴权受限或不支持端点，标不定$/);
   if (gptStrictUnavailable) {
     return tr("HTTP {status}，上游不可用、鉴权受限或不支持端点，标不定", { status: gptStrictUnavailable[1] });
@@ -1016,9 +1037,17 @@ export function translateError(text: string, tr: Translator): string {
   if (gptSSEFluctParam) {
     return tr("SSE 流式上游波动/限流（{detail}），跳过采样参数透传检查", { detail: gptSSEFluctParam[1] });
   }
+  const gptHTTP200FluctParam = trimmed.match(/^HTTP 200 上游波动\/限流（([\s\S]+)），跳过采样参数透传检查$/);
+  if (gptHTTP200FluctParam) {
+    return tr("HTTP 200 上游波动/限流（{detail}），跳过采样参数透传检查", { detail: gptHTTP200FluctParam[1] });
+  }
   const gptSSEFluctEnc = trimmed.match(/^SSE 流式上游波动\/限流（([\s\S]+)），跳过加密推理块检查$/);
   if (gptSSEFluctEnc) {
     return tr("SSE 流式上游波动/限流（{detail}），跳过加密推理块检查", { detail: gptSSEFluctEnc[1] });
+  }
+  const gptHTTP200FluctEnc = trimmed.match(/^HTTP 200 上游波动\/限流（([\s\S]+)），跳过加密推理块检查$/);
+  if (gptHTTP200FluctEnc) {
+    return tr("HTTP 200 上游波动/限流（{detail}），跳过加密推理块检查", { detail: gptHTTP200FluctEnc[1] });
   }
   const gptTimeoutParam = trimmed.match(/^请求超时或网络波动（([\s\S]+)），跳过采样参数透传检查$/);
   if (gptTimeoutParam) {
@@ -1066,6 +1095,10 @@ export function translateError(text: string, tr: Translator): string {
   const gptEffSSEFluct = trimmed.match(/^SSE 流式上游波动\/限流（([\s\S]+)），跳过推理档位实效检查$/);
   if (gptEffSSEFluct) {
     return tr("SSE 流式上游波动/限流（{detail}），跳过推理档位实效检查", { detail: gptEffSSEFluct[1] });
+  }
+  const gptEffHTTP200Fluct = trimmed.match(/^HTTP 200 上游波动\/限流（([\s\S]+)），跳过推理档位实效检查$/);
+  if (gptEffHTTP200Fluct) {
+    return tr("HTTP 200 上游波动/限流（{detail}），跳过推理档位实效检查", { detail: gptEffHTTP200Fluct[1] });
   }
   const gptEffSSEFail = trimmed.match(/^SSE 返回失败事件（([\s\S]+)），跳过推理档位实效检查$/);
   if (gptEffSSEFail) {

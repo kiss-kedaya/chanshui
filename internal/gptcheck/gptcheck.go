@@ -105,19 +105,20 @@ type responsesResult struct {
 	HeaderReasoningInc  string
 	HeaderCodexTurn     string
 
-	IsSSE              bool
-	HasCreated         bool
-	HasInProgress      bool
-	HasOutputItemAdded bool
-	HasOutputItemDone  bool
-	HasOutputTextDelta bool
-	HasCompleted       bool
-	HasIncomplete      bool
-	HasFailed          bool
-	SeqSeen            int
-	SeqMonotonic       bool
-	lastSeq            int
-	hasLastSeq         bool
+	IsSSE                  bool
+	HasCreated             bool
+	HasInProgress          bool
+	HasOutputItemAdded     bool
+	HasOutputItemDone      bool
+	HasOutputTextDelta     bool
+	HasCompleted           bool
+	HasIncomplete          bool
+	HasFailed              bool
+	HasNonKeepaliveSSEData bool
+	SeqSeen                int
+	SeqMonotonic           bool
+	lastSeq                int
+	hasLastSeq             bool
 
 	StreamErrType       string
 	StreamErrCode       string
@@ -459,11 +460,19 @@ func evalResponsesWire(res responsesResult, err error, mode string) (Check, bool
 	if res.HasFailed && !res.HasCompleted && !res.HasIncomplete {
 		if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
 			chk.Skipped = true
-			chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），标不定", clipRedact(formatStreamErrDetail(res), 90))
+			if res.IsSSE {
+				chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），标不定", clipRedact(formatStreamErrDetail(res), 90))
+			} else {
+				chk.Detail = fmt.Sprintf("HTTP 200 上游波动/限流（%s），标不定", clipRedact(formatStreamErrDetail(res), 90))
+			}
 			return chk, false
 		}
 		chk.Pass = false
-		chk.Detail = fmt.Sprintf("SSE 返回失败事件（%s）", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "response.failed"), 120))
+		if res.IsSSE {
+			chk.Detail = fmt.Sprintf("SSE 返回失败事件（%s）", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "response.failed"), 120))
+		} else {
+			chk.Detail = fmt.Sprintf("HTTP 200 返回错误响应（%s）", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 120))
+		}
 		return chk, false
 	}
 
@@ -547,7 +556,7 @@ func evalServiceTier(res responsesResult, err error, responsesUnsupported bool) 
 		chk.Detail = "上游未开放 /v1/responses 端点，跳过 service_tier 检查"
 		return chk, ""
 	}
-	if err != nil || res.Status != http.StatusOK {
+	if err != nil || res.Status != http.StatusOK || (res.HasFailed && !res.HasCompleted && !res.HasIncomplete) || isEmptyOrKeepaliveOnly200(res) {
 		chk.Skipped = true
 		chk.Detail = "未获取到有效 /v1/responses 200 响应，跳过 service_tier 检查"
 		return chk, ""
@@ -644,17 +653,30 @@ func evalStructuralRejection(chk Check, res responsesResult, err error, probeLab
 		if res.HasFailed && !res.HasCompleted && !res.HasIncomplete {
 			if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
 				chk.Skipped = true
-				chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），标不定", clipRedact(formatStreamErrDetail(res), 90))
+				if res.IsSSE {
+					chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），标不定", clipRedact(formatStreamErrDetail(res), 90))
+				} else {
+					chk.Detail = fmt.Sprintf("HTTP 200 上游波动/限流（%s），标不定", clipRedact(formatStreamErrDetail(res), 90))
+				}
 				return chk, false, false
 			}
-			// Non-transient SSE error/response.failed is a valid upstream rejection, not soft-landing.
+			// Non-transient SSE/JSON error or response.failed is a valid upstream rejection, not soft-landing.
 			chk.Pass = true
-			chk.Detail = fmt.Sprintf("SSE 流式错误事件严格拒绝%s（%s）", probeLabel, clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 100))
+			if res.IsSSE {
+				chk.Detail = fmt.Sprintf("SSE 流式错误事件严格拒绝%s（%s）", probeLabel, clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 100))
+			} else {
+				chk.Detail = fmt.Sprintf("HTTP 200 错误响应严格拒绝%s（%s）", probeLabel, clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 100))
+			}
 			return chk, false, false
 		}
 		if res.SSEErr != "" && !res.HasCompleted && !res.HasIncomplete {
 			chk.Skipped = true
 			chk.Detail = fmt.Sprintf("SSE 流解析中断（%s），标不定", clipRedact(res.SSEErr, 90))
+			return chk, false, false
+		}
+		if isEmptyOrKeepaliveOnly200(res) {
+			chk.Skipped = true
+			chk.Detail = "HTTP 200 空流或仅心跳中断（未返回响应事件或正文），标不定"
 			return chk, false, false
 		}
 		explicit := hasExplicitSoftlandMarker(res.Body)
@@ -716,16 +738,29 @@ func runParamPassthrough(ctx context.Context, c gateway.Client, sem chan struct{
 		if res.HasFailed && !res.HasCompleted && !res.HasIncomplete {
 			if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
 				chk.Skipped = true
-				chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过采样参数透传检查", clipRedact(formatStreamErrDetail(res), 90))
+				if res.IsSSE {
+					chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过采样参数透传检查", clipRedact(formatStreamErrDetail(res), 90))
+				} else {
+					chk.Detail = fmt.Sprintf("HTTP 200 上游波动/限流（%s），跳过采样参数透传检查", clipRedact(formatStreamErrDetail(res), 90))
+				}
 				return chk, paramUnknown
 			}
 			chk.Pass = true
-			chk.Detail = fmt.Sprintf("SSE 错误事件拒收越界采样参数（1P API 直连特征：%s）", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 90))
+			if res.IsSSE {
+				chk.Detail = fmt.Sprintf("SSE 错误事件拒收越界采样参数（1P API 直连特征：%s）", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 90))
+			} else {
+				chk.Detail = fmt.Sprintf("HTTP 200 错误响应拒收越界采样参数（1P API 直连特征：%s）", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 90))
+			}
 			return chk, paramRejected
 		}
 		if res.SSEErr != "" && !res.HasCompleted && !res.HasIncomplete {
 			chk.Skipped = true
 			chk.Detail = fmt.Sprintf("SSE 流解析中断（%s），跳过采样参数透传检查", clipRedact(res.SSEErr, 90))
+			return chk, paramUnknown
+		}
+		if isEmptyOrKeepaliveOnly200(res) {
+			chk.Skipped = true
+			chk.Detail = "HTTP 200 空流或仅心跳中断，跳过采样参数透传检查"
 			return chk, paramUnknown
 		}
 		chk.Pass = false
@@ -775,12 +810,21 @@ func runEncryptedReasoning(ctx context.Context, c gateway.Client, sem chan struc
 	}
 	if res.HasFailed && !res.HasCompleted && !res.HasIncomplete && isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
 		chk.Skipped = true
-		chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过加密推理块检查", clipRedact(formatStreamErrDetail(res), 90))
+		if res.IsSSE {
+			chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过加密推理块检查", clipRedact(formatStreamErrDetail(res), 90))
+		} else {
+			chk.Detail = fmt.Sprintf("HTTP 200 上游波动/限流（%s），跳过加密推理块检查", clipRedact(formatStreamErrDetail(res), 90))
+		}
 		return chk
 	}
 	if res.SSEErr != "" && !res.HasEncryptedContent && !res.HasReasoningItem && res.ReasoningTokens == 0 {
 		chk.Skipped = true
 		chk.Detail = fmt.Sprintf("SSE 流解析中断（%s），跳过加密推理块检查", clipRedact(res.SSEErr, 90))
+		return chk
+	}
+	if isEmptyOrKeepaliveOnly200(res) {
+		chk.Skipped = true
+		chk.Detail = "HTTP 200 空流或仅心跳中断，跳过加密推理块检查"
 		return chk
 	}
 	if res.HasEncryptedContent {
@@ -893,7 +937,10 @@ func evalEffortPair(lowRes responsesResult, lowErr error, highRes responsesResul
 		}
 		if res.HasFailed && !res.HasCompleted && !res.HasIncomplete {
 			if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
-				return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过推理档位实效检查", clipRedact(formatStreamErrDetail(res), 90))}
+				if res.IsSSE {
+					return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过推理档位实效检查", clipRedact(formatStreamErrDetail(res), 90))}
+				}
+				return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("HTTP 200 上游波动/限流（%s），跳过推理档位实效检查", clipRedact(formatStreamErrDetail(res), 90))}
 			}
 			return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("SSE 返回失败事件（%s），跳过推理档位实效检查", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "error"), 90))}
 		}
@@ -1371,12 +1418,20 @@ func parseResponsesSSE(payload []byte, out *responsesResult) error {
 			return
 		}
 		// Fallback for relays that emit back-to-back data: frames without blank separators.
+		anyParsed := false
 		for _, single := range linesCopy {
 			single = strings.TrimSpace(single)
 			if single == "" || single == "[DONE]" {
 				continue
 			}
-			applySSEJSON([]byte(single), evName, out)
+			if applySSEJSON([]byte(single), evName, out) {
+				anyParsed = true
+			} else {
+				out.HasNonKeepaliveSSEData = true
+			}
+		}
+		if !anyParsed && joined != "" && joined != "[DONE]" {
+			out.HasNonKeepaliveSSEData = true
 		}
 	}
 
@@ -1432,6 +1487,7 @@ func applySSEJSON(raw []byte, eventName string, out *responsesResult) bool {
 		}
 		out.SeqSeen++
 	}
+	failedEvent := false
 	switch evType {
 	case "response.created":
 		out.HasCreated = true
@@ -1452,6 +1508,7 @@ func applySSEJSON(raw []byte, eventName string, out *responsesResult) bool {
 		out.HasIncomplete = true
 	case "response.failed", "error":
 		out.HasFailed = true
+		failedEvent = true
 	}
 	if evType == "error" {
 		if ev.Code != "" {
@@ -1464,9 +1521,29 @@ func applySSEJSON(raw []byte, eventName string, out *responsesResult) bool {
 			out.StreamErrMsg = ev.Message
 		}
 	}
-	if ev.Error != nil {
+	if hasWireErrorObj(ev.Error) {
 		out.HasFailed = true
+		failedEvent = true
 		applyStreamError(ev.Error, out)
+	}
+	if !failedEvent && ev.Response == nil && ev.Item == nil && !strings.HasPrefix(evType, "response.") {
+		lowerType := strings.ToLower(evType)
+		if strings.HasSuffix(lowerType, "_error") || (strings.TrimSpace(ev.Code) != "" && strings.TrimSpace(ev.Message) != "" && isErrorLikeCode(ev.Code, ev.Message)) {
+			out.HasFailed = true
+			failedEvent = true
+			if evType != "" {
+				out.StreamErrType = evType
+			}
+			if ev.Code != "" {
+				out.StreamErrCode = ev.Code
+			}
+			if ev.Param != "" {
+				out.StreamErrParam = ev.Param
+			}
+			if ev.Message != "" {
+				out.StreamErrMsg = ev.Message
+			}
+		}
 	}
 	if ev.Item != nil {
 		authoritativeEnc := evType == "response.output_item.done"
@@ -1475,15 +1552,137 @@ func applySSEJSON(raw []byte, eventName string, out *responsesResult) bool {
 	if ev.Response != nil {
 		applyResponseObject(ev.Response, out)
 	}
+	if !failedEvent && !out.HasFailed && !isKeepaliveSSEFrame(raw, eventName, ev) {
+		out.HasNonKeepaliveSSEData = true
+	}
 	return true
+}
+
+func hasWireErrorObj(e *wireErrorObj) bool {
+	if e == nil {
+		return false
+	}
+	return strings.TrimSpace(e.Type) != "" ||
+		strings.TrimSpace(e.Code) != "" ||
+		strings.TrimSpace(e.Param) != "" ||
+		strings.TrimSpace(e.Message) != ""
+}
+
+func isErrorLikeCode(code, msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(code))
+	switch lower {
+	case "", "ok", "success", "0", "200":
+		return false
+	}
+	if isTransientStreamError("", code, msg) {
+		return true
+	}
+	for _, kw := range []string{
+		"err", "fail", "invalid", "limit", "denied", "unauth", "forbid",
+		"busy", "timeout", "overload", "quota", "unsup", "bad", "reject",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isKeepaliveSSEFrame(raw []byte, eventName string, ev wireSSEEvent) bool {
+	if ev.Response != nil || ev.Item != nil || hasWireErrorObj(ev.Error) || ev.Delta != "" || ev.Message != "" || ev.Code != "" {
+		return false
+	}
+	evType := strings.ToLower(strings.TrimSpace(firstNonEmpty(ev.Type, eventName)))
+	switch evType {
+	case "ping", "keepalive", "keep-alive", "heartbeat", "response.relay_ready", "codex.client.keepalive":
+		return true
+	case "":
+		return bytes.Equal(bytes.TrimSpace(raw), []byte("{}"))
+	default:
+		return false
+	}
+}
+
+// isEmptyOrKeepaliveOnly200 reports an HTTP 200 response that carried neither
+// an error nor any response payload/event (e.g. a 0-byte body or an SSE stream
+// closed after emitting only keepalive comments/ping frames under concurrency
+// backpressure). Such aborted streams must be skipped rather than convicted as
+// soft-landing.
+func isEmptyOrKeepaliveOnly200(res responsesResult) bool {
+	if res.Status != http.StatusOK || res.HasFailed || hasExplicitSoftlandMarker(res.Body) {
+		return false
+	}
+	if len(bytes.TrimSpace(res.Body)) == 0 {
+		return true
+	}
+	if !res.IsSSE {
+		return false
+	}
+	return !res.HasNonKeepaliveSSEData &&
+		!res.HasCreated &&
+		!res.HasInProgress &&
+		!res.HasOutputItemAdded &&
+		!res.HasOutputItemDone &&
+		!res.HasOutputTextDelta &&
+		!res.HasCompleted &&
+		!res.HasIncomplete &&
+		res.RespID == "" &&
+		res.OutputText == "" &&
+		!res.HasInputTokens &&
+		!res.HasOutputTokens
 }
 
 func parseResponsesJSON(payload []byte, out *responsesResult) {
 	var resp wireResponseObj
-	if json.Unmarshal(payload, &resp) != nil {
+	if json.Unmarshal(payload, &resp) == nil {
+		applyResponseObject(&resp, out)
+	}
+	if out.HasFailed || out.HasCompleted || out.HasIncomplete || out.RespID != "" || out.RespObject != "" || len(resp.Output) > 0 || resp.Usage != nil {
 		return
 	}
-	applyResponseObject(&resp, out)
+	var flat struct {
+		Error   json.RawMessage `json:"error"`
+		Type    string          `json:"type"`
+		Code    string          `json:"code"`
+		Param   string          `json:"param"`
+		Message string          `json:"message"`
+		Detail  string          `json:"detail"`
+	}
+	if json.Unmarshal(payload, &flat) != nil {
+		return
+	}
+	if rawErr := bytes.TrimSpace(flat.Error); len(rawErr) > 0 && !bytes.Equal(rawErr, []byte("null")) {
+		var errObj wireErrorObj
+		if json.Unmarshal(rawErr, &errObj) == nil && hasWireErrorObj(&errObj) {
+			out.HasFailed = true
+			applyStreamError(&errObj, out)
+			return
+		}
+		var errStr string
+		if json.Unmarshal(rawErr, &errStr) == nil && strings.TrimSpace(errStr) != "" {
+			out.HasFailed = true
+			out.StreamErrMsg = strings.TrimSpace(errStr)
+			return
+		}
+	}
+	evType := strings.TrimSpace(flat.Type)
+	lowerType := strings.ToLower(evType)
+	msg := firstNonEmpty(flat.Message, flat.Detail)
+	if lowerType == "error" || strings.HasSuffix(lowerType, "_error") || (strings.TrimSpace(flat.Code) != "" && msg != "" && isErrorLikeCode(flat.Code, msg)) {
+		out.HasFailed = true
+		if evType != "" {
+			out.StreamErrType = evType
+		}
+		if flat.Code != "" {
+			out.StreamErrCode = strings.TrimSpace(flat.Code)
+		}
+		if flat.Param != "" {
+			out.StreamErrParam = strings.TrimSpace(flat.Param)
+		}
+		if msg != "" {
+			out.StreamErrMsg = msg
+		}
+	}
 }
 
 func applyResponseObject(resp *wireResponseObj, out *responsesResult) {
@@ -1505,8 +1704,23 @@ func applyResponseObject(resp *wireResponseObj, out *responsesResult) {
 	if resp.IncompleteDetails != nil && strings.TrimSpace(resp.IncompleteDetails.Reason) != "" {
 		out.IncompleteReason = strings.TrimSpace(resp.IncompleteDetails.Reason)
 	}
-	if resp.Error != nil {
+	status := strings.ToLower(strings.TrimSpace(resp.Status))
+	if !out.IsSSE {
+		switch status {
+		case "completed":
+			out.HasCompleted = true
+		case "incomplete":
+			out.HasIncomplete = true
+		}
+	}
+	if status == "failed" {
+		out.HasFailed = true
+	}
+	if hasWireErrorObj(resp.Error) {
 		applyStreamError(resp.Error, out)
+		if status != "completed" && status != "incomplete" {
+			out.HasFailed = true
+		}
 	}
 	for _, item := range resp.Output {
 		recordOutputItem(item, true, out)

@@ -244,6 +244,16 @@ test("backend static and template report strings translate across all non-zh loc
     "检测到模型输出含外部 URL 资源，已按安全策略自动剥离。",
     "非法参数有效探针不足（1/4 返回严格 400，其余受限流或超时影响），标不定：temp=68:400(含官方request_id)；top_p=5:不定(429)；n=3:不定(429)；max_tokens=0:不定(429)",
     "异常工具请求有效探针不足（1/3 返回严格 400，其余受限流或超时影响），标不定：missing_fn_name:不定(429)；required_empty_tools:不定(429)；bogus_tool_choice:400",
+    "HTTP 200 错误响应严格拒绝非法协议枚举 (text.format.type / include)（invalid_value）",
+    "HTTP 200 返回错误响应（invalid_request_error）",
+    "HTTP 200 上游波动/限流（gateway_concurrency_limit: Concurrency limit exceeded），标不定",
+    "HTTP 200 错误响应拒收越界采样参数（1P API 直连特征：unsupported_parameter）",
+    "HTTP 200 上游波动/限流（gateway_concurrency_limit），跳过采样参数透传检查",
+    "HTTP 200 上游波动/限流（gateway_concurrency_limit），跳过加密推理块检查",
+    "HTTP 200 上游波动/限流（gateway_concurrency_limit），跳过推理档位实效检查",
+    "HTTP 200 空流或仅心跳中断（未返回响应事件或正文），标不定",
+    "HTTP 200 空流或仅心跳中断，跳过采样参数透传检查",
+    "HTTP 200 空流或仅心跳中断，跳过加密推理块检查",
   ];
   for (const lang of ["en", "zh-Hant", "ja", "ko", "ru"]) {
     const tr = (src, vars) => translate(lang, src, vars);

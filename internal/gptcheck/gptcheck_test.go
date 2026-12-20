@@ -1472,3 +1472,230 @@ func TestEffortScalingAntiDegradation(t *testing.T) {
 		}
 	})
 }
+
+func TestRunHTTP200JSONErrorsAndKeepaliveOnlySSE(t *testing.T) {
+	t.Run("http200_json_validation_error_passes_not_softland", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if isInvalidInputPartReq(body) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"invalid_value","param":"input[0].content[0].type","message":"Invalid content part type"}}`))
+				return
+			}
+			if isInvalidProtocolEnumReq(body) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"id":"resp_fail_json","object":"response","status":"failed","error":{"code":"invalid_value","param":"include[0]","message":"Invalid include value"}}`))
+				return
+			}
+			if body["temperature"] != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"unsupported_parameter","message":"Unsupported parameter: temperature"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseResponseCompleted("resp_json_val", "response", "default", 15, 5, 0, 0, "")))
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+		if v.SoftlandDetected || v.Status != "official" || v.HardPassed != 3 || v.HardTotal != 3 {
+			t.Fatalf("HTTP 200 JSON validation errors must pass not softland: status=%q softland=%v hard=%d/%d checks=%+v", v.Status, v.SoftlandDetected, v.HardPassed, v.HardTotal, v.Checks)
+		}
+		if v.ChannelMode != "official_api" {
+			t.Fatalf("ChannelMode = %q, want official_api", v.ChannelMode)
+		}
+	})
+
+	t.Run("http200_json_transient_concurrency_errors_skip_including_service_tier", func(t *testing.T) {
+		payloads := []struct {
+			name string
+			body string
+		}{
+			{"nested_error", `{"error":{"type":"rate_limit_error","code":"gateway_concurrency_limit","message":"Concurrency limit exceeded for user, please retry later"}}`},
+			{"flat_code_msg", `{"code":"gateway_concurrency_limit","message":"Concurrency limit exceeded for user, please retry later"}`},
+			{"string_error", `{"error":"rate limit exceeded, please retry later"}`},
+		}
+		for _, tc := range payloads {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+				if v.SoftlandDetected || v.Status != "unknown" || v.HardTotal != 0 {
+					t.Fatalf("%s must skip cleanly: status=%q softland=%v hard=%d/%d checks=%+v", tc.name, v.Status, v.SoftlandDetected, v.HardPassed, v.HardTotal, v.Checks)
+				}
+				tier := findCheck(t, v.Checks, "service_tier")
+				if !tier.Skipped || tier.Pass {
+					t.Fatalf("service_tier = %+v, want skipped on HTTP 200 error", tier)
+				}
+			})
+		}
+	})
+
+	t.Run("flat_sse_error_without_event_header_skips_or_passes", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			if isInvalidInputPartReq(body) {
+				_, _ = w.Write([]byte(`data: {"type":"rate_limit_error","code":"gateway_concurrency_limit","message":"Concurrency limit exceeded for user, please retry later"}` + "\n\n"))
+				return
+			}
+			if isInvalidProtocolEnumReq(body) {
+				_, _ = w.Write([]byte(`data: {"type":"invalid_request_error","code":"invalid_value","param":"include[0]","message":"Invalid include"}` + "\n\n"))
+				return
+			}
+			if body["temperature"] != nil {
+				_, _ = w.Write([]byte(": keepalive\n\n"))
+				return
+			}
+			_, _ = w.Write([]byte(sseResponseCompleted("resp_flat_sse", "response", "default", 15, 5, 0, 0, "")))
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+		if v.SoftlandDetected || v.Status != "official" || v.HardPassed != 2 || v.HardTotal != 2 {
+			t.Fatalf("flat SSE errors must skip/pass cleanly: status=%q softland=%v hard=%d/%d checks=%+v", v.Status, v.SoftlandDetected, v.HardPassed, v.HardTotal, v.Checks)
+		}
+		if inp := findCheck(t, v.Checks, "input_strictness"); !inp.Skipped || inp.Pass {
+			t.Fatalf("input_strictness = %+v, want skipped", inp)
+		}
+		if pro := findCheck(t, v.Checks, "protocol_strictness"); !pro.Pass || pro.Skipped {
+			t.Fatalf("protocol_strictness = %+v, want pass", pro)
+		}
+		if param := findCheck(t, v.Checks, "param_passthrough"); !param.Skipped || param.Pass {
+			t.Fatalf("param_passthrough = %+v, want skipped on keepalive-only SSE", param)
+		}
+	})
+
+	t.Run("keepalive_only_and_empty_200_sse_skip_strictness_zero_fp", func(t *testing.T) {
+		bodies := []struct {
+			name string
+			ct   string
+			body string
+		}{
+			{"sse_comment_keepalive", "text/event-stream", ": keepalive\n\n"},
+			{"sse_ping_and_done", "text/event-stream", "event: ping\ndata: {\"type\":\"ping\"}\n\ndata: [DONE]\n\n"},
+			{"sse_empty_object_keepalive", "text/event-stream", "data: {}\n\n"},
+			{"zero_byte_200", "text/event-stream", ""},
+		}
+		for _, tc := range bodies {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					if isInvalidInputPartReq(body) {
+						w.Header().Set("Content-Type", tc.ct)
+						w.WriteHeader(http.StatusOK)
+						_, _ = w.Write([]byte(tc.body))
+						return
+					}
+					if isInvalidProtocolEnumReq(body) {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"error":{"code":"invalid_value","param":"include[0]","message":"Invalid value"}}`))
+						return
+					}
+					if body["temperature"] != nil {
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = w.Write([]byte(sseResponseCompleted("resp_param_strip", "response", "default", 15, 5, 0, 0, "")))
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte("event: response.failed\n" +
+						`data: {"type":"response.failed","response":{"id":"resp_gcl","object":"response","error":{"code":"gateway_concurrency_limit","message":"Concurrency limit exceeded for user, please retry later"}}}` + "\n\n"))
+				}))
+				defer srv.Close()
+
+				v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+				if v.SoftlandDetected || v.Status != "official" || v.HardPassed != 1 || v.HardTotal != 1 {
+					t.Fatalf("%s must skip aborted strictness rather than softland: status=%q softland=%v hard=%d/%d checks=%+v", tc.name, v.Status, v.SoftlandDetected, v.HardPassed, v.HardTotal, v.Checks)
+				}
+				if inp := findCheck(t, v.Checks, "input_strictness"); !inp.Skipped || inp.Pass {
+					t.Fatalf("input_strictness = %+v, want skipped", inp)
+				}
+				if tier := findCheck(t, v.Checks, "service_tier"); !tier.Skipped || tier.Pass {
+					t.Fatalf("service_tier = %+v, want skipped when wire failed transiently", tier)
+				}
+			})
+		}
+	})
+
+	t.Run("chat_completions_sse_on_responses_still_convicted_softland", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n"))
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+		if !v.SoftlandDetected || v.Status != "unofficial" {
+			t.Fatalf("Chat Completions SSE on /v1/responses must still trigger SoftlandDetected+unofficial: status=%q softland=%v checks=%+v", v.Status, v.SoftlandDetected, v.Checks)
+		}
+	})
+
+	t.Run("non_sse_completed_json_and_ok_code_and_html_still_convicted_softland", func(t *testing.T) {
+		cases := []struct {
+			name string
+			ct   string
+			body string
+		}{
+			{"json_completed_with_null_error", "application/json", `{"id":"resp_json_ok","object":"response","status":"completed","error":null,"usage":{"input_tokens":12,"output_tokens":4}}`},
+			{"json_ok_code", "application/json", `{"code":"ok","message":"done"}`},
+			{"html_portal", "text/html", `<!doctype html><html><body>200 OK</body></html>`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", tc.ct)
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+				if !v.SoftlandDetected || v.Status != "unofficial" {
+					t.Fatalf("%s must still trigger SoftlandDetected+unofficial: status=%q softland=%v checks=%+v", tc.name, v.Status, v.SoftlandDetected, v.Checks)
+				}
+			})
+		}
+	})
+
+	t.Run("empty_200_on_all_endpoints_still_fails_wire_unofficial", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+		if v.Status != "unofficial" || v.HardPassed != 0 || v.HardTotal != 1 {
+			t.Fatalf("empty 200 on all endpoints must still fail wire as unofficial: status=%q hard=%d/%d checks=%+v", v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+	})
+
+	t.Run("sse_response_created_without_completed_still_fails_softland", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) {
+				_, _ = w.Write([]byte("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_acc_1\",\"object\":\"response\",\"status\":\"in_progress\"}}\n\n"))
+				return
+			}
+			_, _ = w.Write([]byte(sseResponseCompleted("resp_wire_acc", "response", "default", 15, 5, 0, 0, "")))
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+		if !v.SoftlandDetected || v.Status != "unofficial" {
+			t.Fatalf("response.created on invalid probes proves schema validation was bypassed and must fail softland: status=%q softland=%v checks=%+v", v.Status, v.SoftlandDetected, v.Checks)
+		}
+	})
+}
