@@ -83,13 +83,39 @@ function unqualifiedModel(model: string): string {
   return m;
 }
 
+const ROUTING_VARIANT_SUFFIXES = [
+  "-non-thinking",
+  "-no-thinking",
+  "-nothinking",
+  "-thinking",
+  ":thinking",
+  ":extended",
+  ":exacto",
+  ":online",
+  ":nitro",
+  ":floor",
+  ":free",
+  "-free",
+  "-minimal",
+  "-medium",
+  "-xhigh",
+  "-high",
+  "-low",
+];
+
 function stripRoutingVariantSuffix(model: string): string {
-  for (const suffix of ["-nothinking", "-thinking"]) {
-    if (model.endsWith(suffix) && model.length > suffix.length) {
-      return model.slice(0, -suffix.length);
+  let m = model.trim().toLowerCase();
+  for (;;) {
+    let stripped = false;
+    for (const suffix of ROUTING_VARIANT_SUFFIXES) {
+      if (m.endsWith(suffix) && m.length > suffix.length) {
+        m = m.slice(0, -suffix.length);
+        stripped = true;
+        break;
+      }
     }
+    if (!stripped) return m;
   }
-  return model;
 }
 
 export function modelFamily(model: string): string {

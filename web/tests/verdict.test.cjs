@@ -894,6 +894,21 @@ test("relay bracket prefixes and -thinking suffixes normalize identically to Go"
   assert.equal(fingerprintState("[kiro]claude-haiku-5-5-thinking", "claude", "claude-haiku-5-5", { prob: 1 }), "match");
   assert.equal(fingerprintState("[ent-0.1]gemini-4-argon", "gemini", "gemini-4-argon", { prob: 1 }), "match");
   assert.equal(fingerprintState("[kiro]claude-opus-5-5-thinking", "claude", "claude-haiku-5-5", { prob: 0.9999 }), "fake");
+  // Routing/free-tier/reasoning-effort suffixes must normalize identically to Go
+  assert.equal(canonModel("deepseek/deepseek-v4.1-flash-1214-free"), "deepseekv41flash1214");
+  assert.equal(canonModel("deepseek/deepseek-v4.1-flash-1214:free"), "deepseekv41flash1214");
+  assert.equal(canonModel("claude-opus-5-5-thinking:free"), "claudeopus55");
+  assert.equal(canonModel("claude-opus-5-5-non-thinking"), "claudeopus55");
+  assert.equal(canonModel("[官逆]gemini-4-argon-high"), "gemini4argon");
+  assert.equal(canonModel("gemini-4-hydrogen-xhigh"), "gemini4hydrogen");
+  assert.equal(canonModel("openai/gpt-6.3-astra:nitro"), "gpt63astra");
+  assert.equal(fingerprintState("deepseek/deepseek-v4.1-flash-1214-free", "deepseek", "deepseek-v4.1-flash-1214", { prob: 0.9993 }), "match");
+  assert.equal(fingerprintState("deepseek-v4.1-flash-free", "deepseek", "deepseek-v4.1-flash-1214", { prob: 0.9993 }), "match");
+  assert.equal(fingerprintState("claude-opus-5-5-high", "claude", "claude-opus-5.5", { prob: 0.9995 }), "match");
+  // Anti-evasion: real swaps behind -free / -high suffixes MUST still be caught as fake at >=0.999
+  assert.equal(fingerprintState("deepseek/deepseek-v4.1-flash-1214-free", "deepseek", "deepseek-v4.1-flash-1017", { prob: 0.9995 }), "fake");
+  assert.equal(fingerprintState("deepseek/deepseek-v4.1-flash-1214-free", "qwen", "qwen4-max", { prob: 0.9995 }), "fake");
+  assert.equal(fingerprintState("claude-opus-5-5:free", "claude", "claude-opus-5", { prob: 0.9995 }), "fake");
 });
 
 test("flagship Claude 5+ and GPT 6+ vision accuracy weight + OCR/hidden-cheat anti-tamper", () => {

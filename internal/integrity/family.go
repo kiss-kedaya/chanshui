@@ -19,7 +19,7 @@ var (
 // for which full 20-bar K-line chart accuracy (0..100, weight 15) enters the
 // main channel score instead of connectivity-only (weight 8).
 func RequiresVisionAccuracy(model string) bool {
-	m := stripRoutingVariantSuffix(unqualifiedModel(model))
+	m := StripRoutingVariantSuffix(unqualifiedModel(model))
 	if sub := claudeMajorVerRe.FindStringSubmatch(m); len(sub) == 2 {
 		if major, err := strconv.Atoi(sub[1]); err == nil && major >= 5 {
 			return true
@@ -135,17 +135,49 @@ func unqualifiedModel(model string) string {
 	return m
 }
 
-func stripRoutingVariantSuffix(model string) string {
-	for _, suffix := range []string{"-nothinking", "-thinking"} {
-		if strings.HasSuffix(model, suffix) && len(model) > len(suffix) {
-			return strings.TrimSuffix(model, suffix)
+var routingVariantSuffixes = []string{
+	"-non-thinking",
+	"-no-thinking",
+	"-nothinking",
+	"-thinking",
+	":thinking",
+	":extended",
+	":exacto",
+	":online",
+	":nitro",
+	":floor",
+	":free",
+	"-free",
+	"-minimal",
+	"-medium",
+	"-xhigh",
+	"-high",
+	"-low",
+}
+
+// StripRoutingVariantSuffix strips well-known aggregator/relay routing,
+// free-tier, thinking-mode, and reasoning-effort suffixes (e.g. ":free",
+// "-free", "-thinking", "-high", ":nitro") without touching real model tier
+// names such as "-pro", "-max", "-lite", "-mini", "-flash", or "-fast".
+func StripRoutingVariantSuffix(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	for {
+		stripped := false
+		for _, suffix := range routingVariantSuffixes {
+			if strings.HasSuffix(m, suffix) && len(m) > len(suffix) {
+				m = strings.TrimSuffix(m, suffix)
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
+			return m
 		}
 	}
-	return model
 }
 
 func CanonModel(model string) string {
-	model = stripRoutingVariantSuffix(unqualifiedModel(model))
+	model = StripRoutingVariantSuffix(unqualifiedModel(model))
 	if strings.EqualFold(strings.TrimSpace(model), "deepseek-flash") {
 		model = "deepseek-v4.1-flash-1214"
 	}

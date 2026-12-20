@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/kiss-kedaya/chanshui/internal/integrity"
 )
 
 // LocalReference retains raw training sequences so centroids can be projected
@@ -199,13 +201,7 @@ func stripRelayPrefixes(id string) string {
 }
 
 func normNumericModelID(id string) string {
-	lower := strings.ToLower(stripRelayPrefixes(id))
-	for _, suffix := range []string{"-nothinking", "-thinking"} {
-		if strings.HasSuffix(lower, suffix) && len(lower) > len(suffix) {
-			lower = strings.TrimSuffix(lower, suffix)
-			break
-		}
-	}
+	lower := integrity.StripRoutingVariantSuffix(stripRelayPrefixes(id))
 	lower = strings.ReplaceAll(lower, ".", "-")
 	if strings.HasPrefix(lower, "claude-") {
 		if len(lower) > 9 && lower[len(lower)-9] == '-' && lower[len(lower)-8] == '2' && lower[len(lower)-7] == '0' {
