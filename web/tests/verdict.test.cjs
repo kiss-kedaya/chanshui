@@ -393,6 +393,77 @@ test("massive billed Claude injection overrides stale 0-injection reports and ma
   assert.equal(hidden144.state, "no");
 });
 
+test("effectiveInjection clamps non-positive linear-fit intercept to 0 without falling back to 0.27 slope", () => {
+  const effectiveInjection = (...args) => plain(scope.exports.effectiveInjection(...args));
+  const cleanTechDoc = {
+    mode: "cache_threshold",
+    nominal: 1024,
+    threshold: 1024,
+    inj: 0,
+    score: 10,
+    max_score: 10,
+    reliable: true,
+    note: "Claude 按缓存首写阈值反推：首写 1024 token，名义门槛 1024，隐藏 0。",
+    points: [
+      { n: 2226, input: 836, total: 836 },
+      { n: 2731, input: 9, write: 1024, total: 1033 },
+      { n: 4431, input: 9, write: 1660, total: 1669 },
+    ],
+  };
+
+  // Real slope 0.3778, intercept -5 -> clean zero injection; must NOT fall back to 0.27 (~215).
+  const effNeg = effectiveInjection(cleanTechDoc);
+  assert.equal(effNeg.visible, false);
+  assert.equal(effNeg.overridden, false);
+  assert.equal(effNeg.inj, 0);
+  assert.equal(effNeg.score, 10);
+
+  const totalClean = plain(scope.exports.presentedTotal(
+    100,
+    [part("fingerprint", 21, 21), part("injection", 15, 15)],
+    "match",
+    undefined,
+    effNeg,
+  ));
+  assert.equal(totalClean.score, 100);
+
+  const zeroChipClean = chip(
+    channelChips({
+      ...deep(ck("hi_usage", true), ck("injection", true)),
+      injection: cleanTechDoc,
+    }),
+    "zero",
+  );
+  assert.equal(zeroChipClean.value, "是");
+  assert.equal(zeroChipClean.state, "ok");
+
+  // Exact zero intercept also stays clean.
+  const effZero = effectiveInjection({
+    ...cleanTechDoc,
+    points: [
+      { n: 2000, input: 760, total: 760 },
+      { n: 4000, input: 9, write: 1511, total: 1520 },
+    ],
+  });
+  assert.equal(effZero.visible, false);
+  assert.equal(effZero.overridden, false);
+  assert.equal(effZero.inj, 0);
+  assert.equal(effZero.score, 10);
+
+  // Genuine visible injection on stale cache_threshold still overrides cleanly.
+  const effReal = effectiveInjection({
+    ...cleanTechDoc,
+    points: [
+      { n: 2226, input: 1236, total: 1236 },
+      { n: 4431, input: 9, write: 2060, total: 2069 },
+    ],
+  });
+  assert.equal(effReal.visible, true);
+  assert.equal(effReal.overridden, true);
+  assert.equal(effReal.score, 8);
+  assert.ok(effReal.inj >= 390 && effReal.inj <= 400, `unexpected effReal.inj=${effReal.inj}`);
+});
+
 test("legacy DeepSeek prompt_cache_miss reports recover two-point fit instead of unreliable sample", () => {
   const effectiveInjection = (...args) => plain(scope.exports.effectiveInjection(...args));
   const eff = effectiveInjection({

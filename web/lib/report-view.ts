@@ -682,8 +682,8 @@ export function effectiveInjection(inj: DetectVerdict["injection"]): EffectiveIn
     if (sorted.length >= 2 && pMax.n > pMin.n) {
       const slope = (pMax.total - pMin.total) / (pMax.n - pMin.n);
       const intercept = Math.round(pMin.total - slope * pMin.n);
-      if (slope > 0 && slope <= 1.2 && intercept > 0) {
-        visible = intercept;
+      if (slope > 0 && slope <= 1.2) {
+        if (intercept > 0) visible = intercept;
         fitted = true;
       }
     }
