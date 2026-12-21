@@ -685,8 +685,10 @@ func estimateVisibleInjection(points []Point, nominal int, hitFloor bool, mimicO
 	fitted := false
 	if len(points) >= 2 && pMax.N > pMin.N {
 		slope, intercept := fit([]Point{pMin, pMax})
-		if slope > 0 && slope <= 1.2 && intercept > 0 {
-			visible = intercept
+		if slope > 0 && slope <= 1.2 {
+			if intercept > 0 {
+				visible = intercept
+			}
 			fitted = true
 		}
 	}

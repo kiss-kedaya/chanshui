@@ -1025,3 +1025,29 @@ func TestMeasureClaudeFallbackToLinearFitWhenCacheWriteUnestablished(t *testing.
 		}
 	})
 }
+
+func TestEstimateVisibleInjectionClampsNonPositiveIntercept(t *testing.T) {
+	t.Run("techdoc_zero_injection_negative_intercept_no_fallback_false_positive", func(t *testing.T) {
+		points := []Point{{N: 2226, Total: 836}, {N: 4431, Total: 1669}}
+		got, ok := estimateVisibleInjection(points, 512, false, 0, 0.27)
+		if ok || got != 0 {
+			t.Fatalf("estimateVisibleInjection() = (%d, %v), want (0, false)", got, ok)
+		}
+	})
+
+	t.Run("zero_intercept_stays_zero", func(t *testing.T) {
+		points := []Point{{N: 2000, Total: 760}, {N: 4000, Total: 1520}}
+		got, ok := estimateVisibleInjection(points, 512, false, 0, 0.27)
+		if ok || got != 0 {
+			t.Fatalf("estimateVisibleInjection() = (%d, %v), want (0, false)", got, ok)
+		}
+	})
+
+	t.Run("techdoc_real_visible_injection_detected", func(t *testing.T) {
+		points := []Point{{N: 2226, Total: 1236}, {N: 4431, Total: 2069}}
+		got, ok := estimateVisibleInjection(points, 512, false, 0, 0.27)
+		if !ok || got < 390 || got > 400 {
+			t.Fatalf("estimateVisibleInjection() = (%d, %v), want (~395, true)", got, ok)
+		}
+	})
+}
