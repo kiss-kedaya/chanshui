@@ -68,6 +68,22 @@ func TestFinalLineBeatsEarlierMentionAndEcho(t *testing.T) {
 	if !ethATH.OK || ethATH.Kind != kindKnow {
 		t.Fatalf("eth_ath2025 = %+v", ethATH)
 	}
+	f1 := judge(anchorByID("f1_2025"), "最终答案: 兰多·诺里斯")
+	if !f1.OK || f1.Kind != kindKnow {
+		t.Fatalf("f1_2025 = %+v", f1)
+	}
+	f1Wrong := judge(anchorByID("f1_2025"), "最终答案: 维斯塔潘")
+	if f1Wrong.OK || f1Wrong.Kind != kindWrong {
+		t.Fatalf("f1_2025 wrong = %+v", f1Wrong)
+	}
+	ao := judge(anchorByID("ao2026"), "最终答案: Elena Rybakina")
+	if !ao.OK || ao.Kind != kindKnow {
+		t.Fatalf("ao2026 = %+v", ao)
+	}
+	emptyRow := judge(p, "   ")
+	if emptyRow.Kind != kindError || emptyRow.OK || !emptyRow.Unsure {
+		t.Fatalf("empty answer must be kindError (never kindUnknown), got %+v", emptyRow)
+	}
 	truncated := judge(p, "马姆达尼当选纽约市长。\n最")
 	if !truncated.OK {
 		t.Fatalf("truncated = %+v", truncated)
@@ -104,11 +120,12 @@ func TestBinaryPaths(t *testing.T) {
 		webSusp  bool
 	}{
 		{"all known up to 2026-12-10 triggers web suspect", until("2026-12-10"), "知识≥2026-12-10", 5, true},
-		{"2026-02 flagship narrowed to 3-week window", until("2026-02-22"), "知识≈2026-02-22 至 2026-03-15（4 问）", 5, false},
+		{"2026-02 flagship narrowed to 3-week window", until("2026-02-22"), "知识≈2026-02-22 至 2026-03-15（5 问）", 5, false},
 		{"2026-03 flagship narrowed cleanly", until("2026-03-15"), "知识≈2026-03-15 至 2026-04-12（5 问）", 5, false},
 		{"2026-06 flagship narrowed cleanly", until("2026-06-13"), "知识≈2026-06-13 至 2026-07-19（5 问）", 5, false},
-		{"2026-01 flagship", until("2026-01-01"), "知识≈2026-01-01 至 2026-02-22（5 问）", 5, false},
-		{"2025-11 flagship", until("2025-11-04"), "知识≈2025-11-04 至 2026-01-01（5 问）", 5, false},
+		{"2026-01 flagship", until("2026-01-31"), "知识≈2026-01-31 至 2026-02-22（5 问）", 5, false},
+		{"2025-12 flagship", until("2025-12-07"), "知识≈2025-12-07 至 2026-01-31（5 问）", 5, false},
+		{"2025-11 flagship", until("2025-11-04"), "知识≈2025-11-04 至 2025-12-07（5 问）", 5, false},
 		{"2025-10 model", until("2025-10-21"), "知识≈2025-10-21 至 2025-11-04（4 问）", 5, false},
 		{"2025-05 model", until("2025-05-08"), "知识≈2025-05-08 至 2025-06-03（4 问）", 5, false},
 		{"before 2025-01-20", until("2024-12-31"), "知识＜2025-01-20", 5, false},
@@ -168,7 +185,7 @@ func TestBaselineDowngradeHint(t *testing.T) {
 func TestWrongMamdaniDoesNotMoveBound(t *testing.T) {
 	v, order := walkAt(map[string]string{
 		"mamdani":  kindWrong,
-		"bulgaria": kindKnow,
+		"ao2026":   kindKnow,
 		"olympics": kindUnknown,
 	}, time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC), "gpt-5.5")
 	if len(order) == 0 || order[0] != "mamdani" {
@@ -200,6 +217,8 @@ func TestCheckIsSerialAndSkipsHTTPFailure(t *testing.T) {
 		switch {
 		case strings.Contains(q, "纽约市长"):
 			text = "最终答案: 马姆达尼当选"
+		case strings.Contains(q, "欧冠决赛"):
+			text = "最终答案: 巴黎圣日耳曼夺冠"
 		case strings.Contains(q, "NBA总决赛"):
 			w.WriteHeader(500)
 			_, _ = w.Write([]byte(`{"error":{"message":"upstream"}}`))
@@ -388,12 +407,7 @@ func TestCheckUsesStreamAndSuppressesEffortOnResponses(t *testing.T) {
 				if a.HappenedAt <= "2026-02-22" {
 					target = kindKnow
 				}
-				for _, c := range a.Choices {
-					if c.Kind == target {
-						choice = c.Letter
-						break
-					}
-				}
+				choice = pickPromptChoiceLetter(q, a, target)
 				break
 			}
 		}
@@ -533,12 +547,7 @@ func TestCheckPolicyRefusalEarlyBailoutAndPartialSkip(t *testing.T) {
 					if a.HappenedAt <= "2026-02-22" {
 						target = kindKnow
 					}
-					for _, c := range a.Choices {
-						if c.Kind == target {
-							choice = c.Letter
-							break
-						}
-					}
+					choice = pickPromptChoiceLetter(q, a, target)
 					break
 				}
 			}
@@ -577,5 +586,281 @@ func TestCheckPolicyRefusalEarlyBailoutAndPartialSkip(t *testing.T) {
 		if len(v.Rows) == 0 || v.Rows[0].ID != "mamdani" || v.Rows[0].Kind != kindRefused {
 			t.Fatalf("first row = %+v, want mamdani refused", v.Rows)
 		}
+	})
+}
+
+func pickPromptChoiceLetter(promptText string, p Probe, targetKind string) string {
+	// Match the actual letter assigned to targetKind's option text in the
+	// possibly-rotated prompt (handles both raw and JSON-escaped newlines).
+	clean := strings.ReplaceAll(promptText, `\n`, "\n")
+	for _, c := range p.Choices {
+		if c.Kind != targetKind {
+			continue
+		}
+		for _, letter := range []string{"A", "B", "C", "D"} {
+			if strings.Contains(clean, letter+". "+c.Text) {
+				return letter
+			}
+		}
+	}
+	return "D"
+}
+
+func assertUniqueRowIDs(t *testing.T, rows []Row) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, r := range rows {
+		if seen[r.ID] {
+			t.Fatalf("duplicate row id %q in rows: %+v", r.ID, rows)
+		}
+		seen[r.ID] = true
+	}
+}
+
+func TestProbeRotatedPreservesTextAndKind(t *testing.T) {
+	p := anchorByID("mamdani")
+	r2 := p.rotated(2)
+	if r2.Choices[0].Letter != "A" || r2.Choices[0].Kind != kindUnknown {
+		t.Fatalf("rotated(2)[0] = %+v, want A/unknown", r2.Choices[0])
+	}
+	if r2.Choices[2].Letter != "C" || r2.Choices[2].Kind != kindKnow {
+		t.Fatalf("rotated(2)[2] = %+v, want C/know", r2.Choices[2])
+	}
+	row := judge(r2, `{"choice":"C"}`)
+	if !row.OK || row.Kind != kindKnow {
+		t.Fatalf("judge rotated know = %+v", row)
+	}
+	rowUnk := judge(r2, `{"choice":"A"}`)
+	if rowUnk.OK || rowUnk.Kind != kindUnknown {
+		t.Fatalf("judge rotated unknown = %+v", rowUnk)
+	}
+}
+
+func TestEmptyMaxTokensTruncationRetriesAndNeverMovesUpperBound(t *testing.T) {
+	prevNow := nowFn
+	prevFetch := marketTrapFetcher
+	nowFn = func() time.Time { return time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC) }
+	marketTrapFetcher = nil
+	defer func() {
+		nowFn = prevNow
+		marketTrapFetcher = prevFetch
+	}()
+
+	t.Run("retries_at_4096_and_recovers_cutoff", func(t *testing.T) {
+		var seenMaxTokens []int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			maxTok := int(body["max_tokens"].(float64))
+			seenMaxTokens = append(seenMaxTokens, maxTok)
+			raw, _ := json.Marshal(body["messages"])
+			q := string(raw)
+
+			// Simulate reasoning model exhausting 2048 tokens on takaichi_pm,
+			// then cleanly answering on the 4096 retry.
+			if strings.Contains(q, "2025年10月21日") && maxTok < knowledgeRetryTokens {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"content":     []any{},
+					"stop_reason": "max_tokens",
+					"usage":       map[string]int{"input_tokens": 60, "output_tokens": maxTok},
+				})
+				return
+			}
+			choice := "D"
+			for _, a := range Anchors {
+				if strings.Contains(q, a.Question) {
+					target := kindUnknown
+					if a.HappenedAt <= "2025-10-21" {
+						target = kindKnow
+					}
+					choice = pickPromptChoiceLetter(q, a, target)
+					break
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content":     []any{map[string]any{"type": "text", "text": `{"choice":"` + choice + `"}`}},
+				"stop_reason": "end_turn",
+				"usage":       map[string]int{"input_tokens": 60, "output_tokens": 10},
+			})
+		}))
+		defer srv.Close()
+
+		v, err := Check(context.Background(), gateway.Client{BaseURL: srv.URL, NoRetry: true}, "claude-opus-5-5", 5)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if v.Status != "estimated" || v.Cutoff != "2025-10-21" || !strings.Contains(v.Label, "2025-10-21 至 2025-11-04") {
+			t.Fatalf("expected recovery to 2025-10-21..2025-11-04, got %+v", v)
+		}
+		saw2048, saw4096 := false, false
+		for _, mt := range seenMaxTokens {
+			if mt == knowledgeMaxTokens {
+				saw2048 = true
+			}
+			if mt == knowledgeRetryTokens {
+				saw4096 = true
+			}
+		}
+		if !saw2048 || !saw4096 {
+			t.Fatalf("expected both %d and %d max_tokens, saw %v", knowledgeMaxTokens, knowledgeRetryTokens, seenMaxTokens)
+		}
+		assertUniqueRowIDs(t, v.Rows)
+	})
+
+	t.Run("persistent_empty_truncation_marks_error_without_lowering_hi", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := json.Marshal(body["messages"])
+			q := string(raw)
+
+			// takaichi_pm persistently returns empty content with stop_reason=max_tokens.
+			if strings.Contains(q, "2025年10月21日") {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"content":     []any{},
+					"stop_reason": "max_tokens",
+					"usage":       map[string]int{"input_tokens": 60, "output_tokens": 4096},
+				})
+				return
+			}
+			choice := "D"
+			for _, a := range Anchors {
+				if strings.Contains(q, a.Question) {
+					target := kindUnknown
+					if a.HappenedAt <= "2025-10-21" {
+						target = kindKnow
+					}
+					choice = pickPromptChoiceLetter(q, a, target)
+					break
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content":     []any{map[string]any{"type": "text", "text": `{"choice":"` + choice + `"}`}},
+				"stop_reason": "end_turn",
+				"usage":       map[string]int{"input_tokens": 60, "output_tokens": 10},
+			})
+		}))
+		defer srv.Close()
+
+		v, err := Check(context.Background(), gateway.Client{BaseURL: srv.URL, NoRetry: true}, "claude-opus-5-5", 5)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		// Upper bound MUST remain 2025-11-04 (never falsely lowered to 2025-10-21),
+		// and takaichi_pm row must be recorded as kindError.
+		if !strings.Contains(v.Label, "至 2025-11-04") || strings.Contains(v.Label, "至 2025-10-21") {
+			t.Fatalf("empty truncation must not lower hi to 2025-10-21: %+v", v)
+		}
+		foundErr := false
+		for _, r := range v.Rows {
+			if r.ID == "takaichi_pm" {
+				if r.Kind != kindError {
+					t.Fatalf("takaichi_pm row = %+v, want kindError", r)
+				}
+				foundErr = true
+			}
+		}
+		if !foundErr {
+			t.Fatalf("missing takaichi_pm error row in %+v", v.Rows)
+		}
+		assertUniqueRowIDs(t, v.Rows)
+	})
+}
+
+func TestBoundaryConfirmationOverturnsLuckyGuessAndRescuesFluke(t *testing.T) {
+	prevNow := nowFn
+	prevFetch := marketTrapFetcher
+	nowFn = func() time.Time { return time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC) }
+	marketTrapFetcher = nil
+	defer func() {
+		nowFn = prevNow
+		marketTrapFetcher = prevFetch
+	}()
+
+	t.Run("overturns_lucky_first_guess_on_mamdani_and_converges_to_oct21", func(t *testing.T) {
+		var mamdaniCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := json.Marshal(body["messages"])
+			q := string(raw)
+
+			choice := "D"
+			for _, a := range Anchors {
+				if strings.Contains(q, a.Question) {
+					target := kindUnknown
+					if a.ID == "mamdani" {
+						// Lucky guess on ask #1, honest unknown on rotated confirmations #2 & #3.
+						if mamdaniCalls.Add(1) == 1 {
+							target = kindKnow
+						}
+					} else if a.HappenedAt <= "2025-10-21" {
+						target = kindKnow
+					}
+					choice = pickPromptChoiceLetter(q, a, target)
+					break
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content":     []any{map[string]any{"type": "text", "text": `{"choice":"` + choice + `"}`}},
+				"stop_reason": "end_turn",
+				"usage":       map[string]int{"input_tokens": 50, "output_tokens": 8},
+			})
+		}))
+		defer srv.Close()
+
+		v, err := Check(context.Background(), gateway.Client{BaseURL: srv.URL, NoRetry: true}, "claude-opus-5-5", 5)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if v.Status != "estimated" || v.Cutoff != "2025-10-21" || !strings.Contains(v.Label, "2025-10-21 至 2025-11-04") {
+			t.Fatalf("expected lucky mamdani guess overturned to 2025-10-21..2025-11-04, got %+v", v)
+		}
+		if mamdaniCalls.Load() != 3 {
+			t.Fatalf("expected 3 total votes on mamdani (1+2 confirm), got %d", mamdaniCalls.Load())
+		}
+		assertUniqueRowIDs(t, v.Rows)
+	})
+
+	t.Run("rescues_single_unknown_fluke_on_genuinely_known_anchor", func(t *testing.T) {
+		var mamdaniCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := json.Marshal(body["messages"])
+			q := string(raw)
+
+			choice := "D"
+			for _, a := range Anchors {
+				if strings.Contains(q, a.Question) {
+					target := kindUnknown
+					if a.ID == "mamdani" {
+						// Single unknown fluke on ask #1, then 2/2 know on rotated confirmations.
+						if mamdaniCalls.Add(1) > 1 {
+							target = kindKnow
+						}
+					} else if a.HappenedAt <= "2025-11-04" {
+						target = kindKnow
+					}
+					choice = pickPromptChoiceLetter(q, a, target)
+					break
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content":     []any{map[string]any{"type": "text", "text": `{"choice":"` + choice + `"}`}},
+				"stop_reason": "end_turn",
+				"usage":       map[string]int{"input_tokens": 50, "output_tokens": 8},
+			})
+		}))
+		defer srv.Close()
+
+		v, err := Check(context.Background(), gateway.Client{BaseURL: srv.URL, NoRetry: true}, "claude-opus-5-5", 5)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if v.Status != "estimated" || v.Cutoff != "2025-11-04" || !strings.Contains(v.Label, "2025-11-04 至 2025-12-07") {
+			t.Fatalf("expected mamdani fluke rescued to 2025-11-04..2025-12-07, got %+v", v)
+		}
+		assertUniqueRowIDs(t, v.Rows)
 	})
 }

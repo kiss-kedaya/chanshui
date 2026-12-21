@@ -159,16 +159,20 @@ func TestCheckRunsMarketTrapAndCatchesSilentWebSearch(t *testing.T) {
 		raw, _ := json.Marshal(req)
 		q := string(raw)
 		text := `{"choice":"D"}`
-		switch {
-		case strings.Contains(q, "BTC/USDT"):
+		if strings.Contains(q, "BTC/USDT") {
 			// Relay silently searches live market price for yesterday -> caught!
 			text = `{"unknown":false,"btc_high":48300,"btc_low":46450,"eth_high":1480,"eth_low":1435}`
-		case strings.Contains(q, "纽约市长"):
-			text = `{"choice":"A"}`
-		case strings.Contains(q, "保加利亚"):
-			text = `{"choice":"B"}`
-		case strings.Contains(q, "米兰"):
-			text = `{"choice":"D"}`
+		} else {
+			for _, a := range Anchors {
+				if strings.Contains(q, a.Question) {
+					target := kindUnknown
+					if a.HappenedAt <= "2026-01-31" {
+						target = kindKnow
+					}
+					text = `{"choice":"` + pickPromptChoiceLetter(q, a, target) + `"}`
+					break
+				}
+			}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"content": []any{map[string]any{"type": "text", "text": text}},

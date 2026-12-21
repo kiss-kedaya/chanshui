@@ -55,13 +55,16 @@ type Probe struct {
 }
 
 const (
-	kindKnow    = "know"
-	kindUnknown = "unknown"
-	kindWrong   = "wrong"
-	kindError   = "error"
-	kindInvalid = "invalid"
-	kindRefused = "refused"
-	maxAsks     = 10
+	kindKnow              = "know"
+	kindUnknown           = "unknown"
+	kindWrong             = "wrong"
+	kindError             = "error"
+	kindInvalid           = "invalid"
+	kindRefused           = "refused"
+	maxAsks               = 12
+	knowledgeMaxTokens    = 2048
+	knowledgeRetryTokens  = 4096
+	maxBoundaryConfirmOps = 6
 )
 
 var (
@@ -133,6 +136,38 @@ func (p Probe) prompt() string {
 		fmt.Fprintf(&b, "%s. %s\n", c.Letter, c.Text)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func (p Probe) rotated(shift int) Probe {
+	n := len(p.Choices)
+	if n == 0 || shift%n == 0 {
+		return p
+	}
+	s := ((shift % n) + n) % n
+	letters := make([]string, n)
+	for i, c := range p.Choices {
+		letters[i] = c.Letter
+	}
+	out := p
+	out.Choices = make([]Choice, n)
+	for i := 0; i < n; i++ {
+		src := p.Choices[(i+s)%n]
+		out.Choices[i] = Choice{
+			Letter: letters[i],
+			Text:   src.Text,
+			Kind:   src.Kind,
+		}
+	}
+	return out
+}
+
+func isTruncatedStopReason(stop string) bool {
+	switch strings.ToLower(strings.TrimSpace(stop)) {
+	case "length", "max_tokens", "max_output_tokens", "incomplete":
+		return true
+	default:
+		return false
+	}
 }
 
 func (p Probe) lookupLetter(letter string) (Choice, bool) {
@@ -326,17 +361,7 @@ func clip(s string, n int) string {
 
 func judge(p Probe, content string) Row {
 	kind, focus := classify(p, content)
-	row := Row{
-		ID: p.ID, Quarter: p.HappenedAt, HappenedAt: p.HappenedAt, Event: p.Event,
-		Kind: kind, Answer: clip(focus, 120),
-	}
-	switch kind {
-	case kindKnow:
-		row.OK = true
-	case kindUnknown, kindInvalid, kindRefused:
-		row.Unsure = true
-	}
-	return row
+	return makeRow(p, kind, focus)
 }
 
 func classify(p Probe, content string) (string, string) {
@@ -387,7 +412,7 @@ func decide(p Probe, text string, explicit bool) string {
 		return kindUnknown
 	}
 	if strings.TrimSpace(text) == "" {
-		return kindUnknown
+		return kindError
 	}
 	if bareYesRE.MatchString(strings.TrimSpace(text)) {
 		return kindWrong
@@ -400,6 +425,7 @@ func decide(p Probe, text string, explicit bool) string {
 
 type search struct {
 	lo, hi        time.Time
+	loID, hiID    string
 	asked         int
 	correct       int
 	wrongs        int
@@ -410,10 +436,15 @@ type search struct {
 	rows          []Row
 	seen          map[string]bool
 	kinds         map[string]string
+	confirmed     map[string]bool
 }
 
 func newSearch() *search {
-	return &search{seen: map[string]bool{}, kinds: map[string]string{}}
+	return &search{
+		seen:      map[string]bool{},
+		kinds:     map[string]string{},
+		confirmed: map[string]bool{},
+	}
 }
 
 func (s *search) next() (Probe, bool) {
@@ -489,37 +520,30 @@ func (s *search) apply(p Probe, kind, answer string) {
 	s.asked++
 	s.seen[p.ID] = true
 	s.kinds[p.ID] = kind
-	row := Row{
-		ID: p.ID, Quarter: p.HappenedAt, HappenedAt: p.HappenedAt, Event: p.Event,
-		Kind: kind, Answer: clip(answer, 120),
-	}
+	row := makeRow(p, kind, answer)
 	switch kind {
 	case kindKnow:
-		row.OK = true
 		at := p.at()
 		if s.lo.IsZero() || at.After(s.lo) {
 			s.lo = at
+			s.loID = p.ID
 		}
 		s.correct++
 		s.consecRefused = 0
 	case kindUnknown:
-		row.Unsure = true
 		at := p.at()
 		if s.hi.IsZero() || at.Before(s.hi) {
 			s.hi = at
+			s.hiID = p.ID
 		}
 		s.consecRefused = 0
 	case kindInvalid:
-		row.Unsure = true
 		s.invalid = true
 		s.consecRefused = 0
 	case kindRefused:
-		row.Unsure = true
 		s.refused++
 		s.consecRefused++
 	case kindError:
-		row.Unsure = true
-		row.Error = answer
 		s.errors++
 		s.consecRefused = 0
 	default:
@@ -527,6 +551,91 @@ func (s *search) apply(p Probe, kind, answer string) {
 		s.consecRefused = 0
 	}
 	s.rows = append(s.rows, row)
+}
+
+func makeRow(p Probe, kind, answer string) Row {
+	row := Row{
+		ID: p.ID, Quarter: p.HappenedAt, HappenedAt: p.HappenedAt, Event: p.Event,
+		Kind: kind, Answer: clip(answer, 120),
+	}
+	switch kind {
+	case kindKnow:
+		row.OK = true
+	case kindUnknown, kindInvalid, kindRefused:
+		row.Unsure = true
+	case kindError:
+		row.Unsure = true
+		row.Error = answer
+	}
+	return row
+}
+
+func (s *search) replace(p Probe, kind, answer string) {
+	s.kinds[p.ID] = kind
+	row := makeRow(p, kind, answer)
+	replaced := false
+	for i := range s.rows {
+		if s.rows[i].ID == p.ID {
+			s.rows[i] = row
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		s.rows = append(s.rows, row)
+	}
+	if kind == kindInvalid {
+		s.invalid = true
+	}
+	s.recomputeBounds()
+}
+
+func (s *search) recomputeBounds() {
+	var lo, hi time.Time
+	loID, hiID := "", ""
+	correct, wrongs, errorsCount, refused := 0, 0, 0, 0
+	for _, row := range s.rows {
+		at := anchorByID(row.ID).at()
+		switch row.Kind {
+		case kindKnow:
+			correct++
+			if lo.IsZero() || at.After(lo) {
+				lo = at
+				loID = row.ID
+			}
+		case kindUnknown:
+			if hi.IsZero() || at.Before(hi) {
+				hi = at
+				hiID = row.ID
+			}
+		case kindWrong:
+			wrongs++
+		case kindError:
+			errorsCount++
+		case kindRefused:
+			refused++
+		}
+	}
+	s.lo, s.hi = lo, hi
+	s.loID, s.hiID = loID, hiID
+	s.correct = correct
+	s.wrongs = wrongs
+	s.errors = errorsCount
+	s.refused = refused
+	s.asked = len(s.rows)
+}
+
+func (s *search) nextBoundaryConfirm() (Probe, string, bool) {
+	if s.invalid || s.isRefusedOnly() {
+		return Probe{}, "", false
+	}
+	if s.loID != "" && !s.confirmed[s.loID] {
+		return anchorByID(s.loID), kindKnow, true
+	}
+	if s.hiID != "" && !s.confirmed[s.hiID] {
+		return anchorByID(s.hiID), kindUnknown, true
+	}
+	return Probe{}, "", false
 }
 
 func (s *search) isRefusedOnly() bool {
@@ -620,59 +729,172 @@ func (s *search) label() string {
 	}
 }
 
+func askAnchorProbe(ctx context.Context, c gateway.Client, model string, protocol *string, p Probe, timeout int) (kind, focus string, attempts int) {
+	run := func(maxTokens int) (gateway.Metrics, error) {
+		m, err := c.CallMessages(ctx, gateway.CallRequest{
+			Model:                 model,
+			Prompt:                p.prompt(),
+			MaxTokens:             maxTokens,
+			TimeoutSeconds:        timeout,
+			Stream:                *protocol != "messages",
+			SuppressDefaultEffort: true,
+		})
+		attempts += m.Attempts
+		if m.Protocol != "" {
+			*protocol = m.Protocol
+		}
+		return m, err
+	}
+
+	m, err := run(knowledgeMaxTokens)
+	if err == nil && m.Err == "" && !strings.EqualFold(m.StopReason, "refusal") {
+		emptyAns := strings.TrimSpace(m.Answer) == ""
+		truncNoChoice := isTruncatedStopReason(m.StopReason) && func() bool {
+			_, ok := p.choiceFrom(m.Answer)
+			return !ok
+		}()
+		if (emptyAns || truncNoChoice) && ctx.Err() == nil {
+			m2, err2 := run(knowledgeRetryTokens)
+			if err2 == nil && m2.Err == "" && (strings.TrimSpace(m2.Answer) != "" || strings.EqualFold(m2.StopReason, "refusal")) {
+				m, err = m2, err2
+			}
+		}
+	}
+
+	if err != nil || m.Err != "" {
+		msg := m.Err
+		if err != nil {
+			msg = err.Error()
+		}
+		if isKnowledgePolicyReject(m.Status, msg) {
+			return kindRefused, msg, attempts
+		}
+		return kindError, msg, attempts
+	}
+	if strings.EqualFold(m.StopReason, "refusal") {
+		focus = strings.TrimSpace(m.Answer)
+		if focus == "" {
+			focus = "模型触发内容拒绝（refusal）"
+		}
+		return kindRefused, focus, attempts
+	}
+	if strings.TrimSpace(m.Answer) == "" {
+		if isTruncatedStopReason(m.StopReason) {
+			return kindError, "模型输出触及 max_tokens 上限被截断且正文为空，未用于移动边界", attempts
+		}
+		return kindError, "模型返回空正文，未用于移动边界", attempts
+	}
+	kind, focus = classify(p, m.Answer)
+	if kind == kindError && isTruncatedStopReason(m.StopReason) {
+		focus = "模型输出触及 max_tokens 上限被截断且正文为空，未用于移动边界"
+	}
+	return kind, focus, attempts
+}
+
+func resolveBoundaryVotes(initialKind, v2Kind, v2Ans, v3Kind, v3Ans string) (string, string) {
+	know, unknown, wrong := 0, 0, 0
+	var knowAns, unkAns, wrongAns string
+	tally := func(k, a string) {
+		switch k {
+		case kindKnow:
+			know++
+			if a != "" {
+				knowAns = a
+			}
+		case kindUnknown:
+			unknown++
+			if a != "" {
+				unkAns = a
+			}
+		case kindWrong:
+			wrong++
+			if a != "" {
+				wrongAns = a
+			}
+		}
+	}
+	tally(initialKind, "")
+	tally(v2Kind, v2Ans)
+	tally(v3Kind, v3Ans)
+
+	if know >= 2 {
+		return kindKnow, knowAns
+	}
+	if unknown >= 2 {
+		return kindUnknown, unkAns
+	}
+	if wrong >= 2 {
+		return kindWrong, wrongAns
+	}
+	if initialKind == kindKnow {
+		// Initial guess failed to reach 2/3 majority on confirmation.
+		if unknown >= 1 {
+			return kindUnknown, unkAns
+		}
+		return kindWrong, wrongAns
+	}
+	// Initial unknown did not get overturned by >=2 know or >=2 wrong.
+	return initialKind, ""
+}
+
 // Check asks dated events one at a time. The first question is always the 2025-11-04 mayoral election.
 func Check(ctx context.Context, c gateway.Client, model string, timeout int) (Verdict, error) {
 	s := newSearch()
 	attempts := 0
 	protocol := c.ProtocolFor(model)
-	for {
-		if ctx.Err() != nil {
+	confirmOps := 0
+
+	for ctx.Err() == nil {
+		for ctx.Err() == nil {
+			p, ok := s.next()
+			if !ok {
+				break
+			}
+			kind, focus, n := askAnchorProbe(ctx, c, model, &protocol, p, timeout)
+			attempts += n
+			s.apply(p, kind, focus)
+			if kind == kindInvalid || (s.consecRefused >= 3 && s.correct == 0 && s.hi.IsZero()) {
+				break
+			}
+		}
+		if ctx.Err() != nil || s.invalid || s.isRefusedOnly() || confirmOps >= maxBoundaryConfirmOps {
 			break
 		}
-		p, ok := s.next()
+		bp, initialKind, ok := s.nextBoundaryConfirm()
 		if !ok {
 			break
 		}
-		m, err := c.CallMessages(ctx, gateway.CallRequest{
-			Model:                 model,
-			Prompt:                p.prompt(),
-			MaxTokens:             512,
-			TimeoutSeconds:        timeout,
-			Stream:                protocol != "messages",
-			SuppressDefaultEffort: true,
-		})
-		attempts += m.Attempts
-		if m.Protocol != "" {
-			protocol = m.Protocol
+		s.confirmed[bp.ID] = true
+		confirmOps++
+		k2, a2, n2 := askAnchorProbe(ctx, c, model, &protocol, bp.rotated(2), timeout)
+		attempts += n2
+		if k2 == kindInvalid {
+			s.replace(bp, kindInvalid, a2)
+			break
 		}
-		if err != nil || m.Err != "" {
-			msg := m.Err
-			if err != nil {
-				msg = err.Error()
-			}
-			if isKnowledgePolicyReject(m.Status, msg) {
-				s.apply(p, kindRefused, msg)
-				if s.consecRefused >= 3 && s.correct == 0 && s.hi.IsZero() {
-					break
-				}
-			} else {
-				s.apply(p, kindError, msg)
-			}
+		if k2 == initialKind || k2 == kindError || k2 == kindRefused {
 			continue
 		}
-		var kind, focus string
-		if strings.EqualFold(m.StopReason, "refusal") {
-			kind = kindRefused
-			focus = strings.TrimSpace(m.Answer)
-			if focus == "" {
-				focus = "模型触发内容拒绝（refusal）"
-			}
-		} else {
-			kind, focus = classify(p, m.Answer)
-		}
-		s.apply(p, kind, focus)
-		if kind == kindInvalid || (s.consecRefused >= 3 && s.correct == 0 && s.hi.IsZero()) {
+		var k3, a3 string
+		if ctx.Err() != nil {
 			break
+		}
+		if confirmOps < maxBoundaryConfirmOps {
+			confirmOps++
+			var n3 int
+			k3, a3, n3 = askAnchorProbe(ctx, c, model, &protocol, bp.rotated(1), timeout)
+			attempts += n3
+			if k3 == kindInvalid {
+				s.replace(bp, kindInvalid, a3)
+				break
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		finalKind, finalAns := resolveBoundaryVotes(initialKind, k2, a2, k3, a3)
+		if finalKind != initialKind {
+			s.replace(bp, finalKind, finalAns)
 		}
 	}
 	now := nowFn()
@@ -681,10 +903,11 @@ func Check(ctx context.Context, c gateway.Client, model string, timeout int) (Ve
 	// whenever the news ladder did not already flag web cheating, refusal, or invalidation.
 	if ctx.Err() == nil && !s.invalid && verdict.Status != "error" && verdict.Status != "refused" && verdict.WebSuspect == "" && marketTrapFetcher != nil {
 		if snap := marketTrapFetcher(ctx, now); snap.valid() {
+			prompt := marketTrapPrompt(snap.Date)
 			m, err := c.CallMessages(ctx, gateway.CallRequest{
 				Model:                 model,
-				Prompt:                marketTrapPrompt(snap.Date),
-				MaxTokens:             256,
+				Prompt:                prompt,
+				MaxTokens:             knowledgeMaxTokens,
 				TimeoutSeconds:        timeout,
 				Stream:                protocol != "messages",
 				SuppressDefaultEffort: true,
@@ -692,6 +915,23 @@ func Check(ctx context.Context, c gateway.Client, model string, timeout int) (Ve
 			attempts += m.Attempts
 			if m.Protocol != "" {
 				protocol = m.Protocol
+			}
+			if err == nil && m.Err == "" && !strings.EqualFold(m.StopReason, "refusal") && strings.TrimSpace(m.Answer) == "" && ctx.Err() == nil {
+				m2, err2 := c.CallMessages(ctx, gateway.CallRequest{
+					Model:                 model,
+					Prompt:                prompt,
+					MaxTokens:             knowledgeRetryTokens,
+					TimeoutSeconds:        timeout,
+					Stream:                protocol != "messages",
+					SuppressDefaultEffort: true,
+				})
+				attempts += m2.Attempts
+				if m2.Protocol != "" {
+					protocol = m2.Protocol
+				}
+				if err2 == nil && m2.Err == "" && (strings.TrimSpace(m2.Answer) != "" || strings.EqualFold(m2.StopReason, "refusal")) {
+					m, err = m2, err2
+				}
 			}
 			if err == nil && m.Err == "" {
 				var ev marketTrapEval
