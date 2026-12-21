@@ -216,6 +216,9 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 		if (m.Status == 400 || m.Status == 403) && (IsClaudeCodeClientGateText(m.Err) || IsCodexClientGateText(m.Err)) {
 			break
 		}
+		if isStreamSizeLimitError(m.Err) {
+			break
+		}
 		adapted := false
 		lowerErr := strings.ToLower(m.Err)
 		isParamErr := m.Status == 400 || m.Status == 422

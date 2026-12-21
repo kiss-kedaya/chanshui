@@ -104,7 +104,7 @@ func (c *Client) PostMessagesRaw(ctx context.Context, body map[string]any, beta 
 	}()
 	out.Status = resp.StatusCode
 	if out.Status == 200 && wantsStream(body) {
-		parseSSEStream(io.LimitReader(resp.Body, 8<<20), reqStart, &out)
+		parseSSEStream(io.LimitReader(resp.Body, maxSSEStreamBytes), reqStart, &out)
 		return out, nil
 	}
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))

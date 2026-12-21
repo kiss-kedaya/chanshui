@@ -534,10 +534,25 @@ func parseCompatibleJSON(raw []byte, protocol string, m *Metrics) error {
 	return nil
 }
 func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
-	scanner := bufio.NewScanner(io.LimitReader(body, 8<<20))
+	limit := maxSSEStreamBytes
+	lr := &io.LimitedReader{R: body, N: limit + 1}
+	scanner := bufio.NewScanner(lr)
 	scanner.Buffer(make([]byte, 65536), 4<<20)
 	var lines []string
 	var sawStreamRefusal bool
+	var answerBuf strings.Builder
+	var thinkingBuf strings.Builder
+	defer func() {
+		if answerBuf.Len() > 0 {
+			m.Answer += answerBuf.String()
+		}
+		if thinkingBuf.Len() > 0 {
+			m.ThinkingText += thinkingBuf.String()
+		}
+		if m.ThinkingText != "" {
+			m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
+		}
+	}()
 	flush := func() error {
 		if len(lines) == 0 {
 			return nil
@@ -606,14 +621,13 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 					}
 				}
 			case "response.output_text.delta":
-				m.Answer += d.Delta
+				answerBuf.WriteString(d.Delta)
 			case "response.refusal.delta":
 				sawStreamRefusal = true
-				m.Answer += d.Delta
+				answerBuf.WriteString(d.Delta)
 			case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 				m.HasReasoningBlock = true
-				m.ThinkingText += d.Delta
-				m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
+				thinkingBuf.WriteString(d.Delta)
 			case "response.output_item.done":
 				extractResponsesSearchItem(d.Item, m)
 			case "response.output_text.annotation.added":
@@ -621,8 +635,10 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 					addSearchURL(m, d.Annotation["url"])
 				}
 			case "response.completed", "response.incomplete":
-				prevThinking := m.ThinkingText
+				prevThinking := m.ThinkingText + thinkingBuf.String()
 				prevHasReasoning := m.HasReasoningBlock
+				answerBuf.Reset()
+				thinkingBuf.Reset()
 				m.Answer = ""
 				m.ThinkingText = ""
 				if err := parseCompatibleJSON(d.Response, protocol, m); err != nil {
@@ -640,17 +656,16 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 			}
 		} else {
 			for _, c := range d.Choices {
-				m.Answer += c.Delta.Content
+				answerBuf.WriteString(c.Delta.Content)
 				if c.Delta.Refusal != "" {
 					sawStreamRefusal = true
-					m.Answer += c.Delta.Refusal
+					answerBuf.WriteString(c.Delta.Refusal)
 				}
 				if hasReasoningValue(c.Delta.ReasoningContent, c.Delta.Reasoning) {
 					m.HasReasoningBlock = true
 				}
 				if rt := extractReasoningText(c.Delta.ReasoningContent, c.Delta.Reasoning); rt != "" {
-					m.ThinkingText += rt
-					m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
+					thinkingBuf.WriteString(rt)
 				}
 				if c.FinishReason != nil {
 					m.StopReason = *c.FinishReason
@@ -682,6 +697,9 @@ func parseCompatibleStream(body io.Reader, protocol string, m *Metrics) error {
 	}
 	if err := scanner.Err(); err != nil {
 		return err
+	}
+	if !m.StreamComplete && lr.N == 0 {
+		return streamSizeLimitError(limit)
 	}
 	if err := flush(); err != nil {
 		return err

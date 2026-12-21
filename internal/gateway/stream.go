@@ -9,8 +9,30 @@ import (
 	"unicode/utf8"
 )
 
+// maxSSEStreamBytes caps streaming SSE response bodies. Reasoning models such
+// as DeepSeek V4.1-Flash (32k max_tokens) and Claude 5+ (64k max_tokens) emit
+// one JSON SSE frame per token (~200-320 B/frame), regularly exceeding 8 MiB
+// on long Pelican SVG generations. 32 MiB gives >3x headroom while still
+// protecting memory and bandwidth against unbounded streams.
+var maxSSEStreamBytes int64 = 32 << 20
+
+const maxRetainedSSEFrames = 256
+
+func streamSizeLimitError(limit int64) error {
+	if limit >= 1<<20 && limit%(1<<20) == 0 {
+		return fmt.Errorf("SSE stream exceeded %d MiB limit", limit>>20)
+	}
+	return fmt.Errorf("SSE stream exceeded %d byte limit", limit)
+}
+
+func isStreamSizeLimitError(errText string) bool {
+	return strings.Contains(strings.ToLower(errText), "sse stream exceeded")
+}
+
 func parseStream(body io.Reader, m *Metrics) error {
-	sc := bufio.NewScanner(io.LimitReader(body, 8<<20))
+	limit := maxSSEStreamBytes
+	lr := &io.LimitedReader{R: body, N: limit + 1}
+	sc := bufio.NewScanner(lr)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	var parts []string
 	type toolBuffer struct {
@@ -19,18 +41,44 @@ func parseStream(body io.Reader, m *Metrics) error {
 		args     strings.Builder
 		fallback json.RawMessage
 	}
+	type thinkingBuilder struct {
+		thinking  strings.Builder
+		signature strings.Builder
+	}
+	var answerBuf strings.Builder
 	tools := map[int]*toolBuffer{}
-	thinkingByIdx := map[int]*thinkingBlock{}
+	thinkingByIdx := map[int]*thinkingBuilder{}
 	var thinkingOrder []int
-	getThinking := func(idx int) *thinkingBlock {
+	getThinking := func(idx int) *thinkingBuilder {
 		tb, ok := thinkingByIdx[idx]
 		if !ok {
-			tb = &thinkingBlock{}
+			tb = &thinkingBuilder{}
 			thinkingByIdx[idx] = tb
 			thinkingOrder = append(thinkingOrder, idx)
 		}
 		return tb
 	}
+	defer func() {
+		if answerBuf.Len() > 0 {
+			m.Answer += answerBuf.String()
+		}
+		if len(thinkingOrder) > 0 {
+			ordered := make([]thinkingBlock, 0, len(thinkingOrder))
+			for _, idx := range thinkingOrder {
+				tb := thinkingByIdx[idx]
+				ordered = append(ordered, thinkingBlock{
+					thinking:  tb.thinking.String(),
+					signature: tb.signature.String(),
+				})
+			}
+			m.ThinkingText, m.Signature = selectThinkingBlock(ordered)
+		}
+		m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
+		m.SigLen = len(m.Signature)
+		if m.ThinkLen > 0 || m.SigLen > 0 {
+			m.HasReasoningBlock = true
+		}
+	}()
 	flush := func() error {
 		if len(parts) == 0 {
 			return nil
@@ -44,7 +92,9 @@ func parseStream(body io.Reader, m *Metrics) error {
 			m.StreamComplete = true
 			return nil
 		}
-		m.SSEFrames = append(m.SSEFrames, payload)
+		if len(m.SSEFrames) < maxRetainedSSEFrames {
+			m.SSEFrames = append(m.SSEFrames, payload)
+		}
 		var e struct {
 			Index        int
 			Type         string
@@ -72,23 +122,23 @@ func parseStream(body io.Reader, m *Metrics) error {
 			}
 		case "content_block_start":
 			m.Blocks = append(m.Blocks, e.ContentBlock.Type)
-			m.Answer += e.ContentBlock.Text
+			answerBuf.WriteString(e.ContentBlock.Text)
 			if e.ContentBlock.Type == "thinking" || e.ContentBlock.Type == "redacted_thinking" || e.ContentBlock.Thinking != "" || e.ContentBlock.Signature != "" {
 				m.HasReasoningBlock = true
 				tb := getThinking(e.Index)
-				tb.thinking += e.ContentBlock.Thinking
-				tb.signature += e.ContentBlock.Signature
+				tb.thinking.WriteString(e.ContentBlock.Thinking)
+				tb.signature.WriteString(e.ContentBlock.Signature)
 			}
 			if e.ContentBlock.Type == "tool_use" {
 				tools[e.Index] = &toolBuffer{id: e.ContentBlock.ID, name: e.ContentBlock.Name, fallback: e.ContentBlock.Input}
 			}
 		case "content_block_delta":
-			m.Answer += e.Delta.Text
+			answerBuf.WriteString(e.Delta.Text)
 			if e.Delta.Type == "thinking_delta" || e.Delta.Type == "signature_delta" || e.Delta.Thinking != "" || e.Delta.Signature != "" {
 				m.HasReasoningBlock = true
 				tb := getThinking(e.Index)
-				tb.thinking += e.Delta.Thinking
-				tb.signature += e.Delta.Signature
+				tb.thinking.WriteString(e.Delta.Thinking)
+				tb.signature.WriteString(e.Delta.Signature)
 			}
 			if e.Delta.Type == "input_json_delta" {
 				if tool := tools[e.Index]; tool != nil {
@@ -217,18 +267,6 @@ func parseStream(body io.Reader, m *Metrics) error {
 				}
 			}
 		}
-		if len(thinkingOrder) > 0 {
-			ordered := make([]thinkingBlock, 0, len(thinkingOrder))
-			for _, idx := range thinkingOrder {
-				ordered = append(ordered, *thinkingByIdx[idx])
-			}
-			m.ThinkingText, m.Signature = selectThinkingBlock(ordered)
-		}
-		m.ThinkLen = utf8.RuneCountInString(m.ThinkingText)
-		m.SigLen = len(m.Signature)
-		if m.ThinkLen > 0 || m.SigLen > 0 {
-			m.HasReasoningBlock = true
-		}
 		return nil
 	}
 	for sc.Scan() {
@@ -248,6 +286,9 @@ func parseStream(body io.Reader, m *Metrics) error {
 	}
 	if err := sc.Err(); err != nil {
 		return err
+	}
+	if !m.StreamComplete && lr.N == 0 {
+		return streamSizeLimitError(limit)
 	}
 	if err := flush(); err != nil {
 		return err
