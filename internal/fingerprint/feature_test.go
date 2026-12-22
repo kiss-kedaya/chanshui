@@ -38,6 +38,21 @@ func TestParseNumbers(t *testing.T) {
 	}
 }
 
+func TestParseBodyNumbers(t *testing.T) {
+	got := ParseBodyNumbers("Here are 300 numbers between 1 and 355: 10, 20, 30, 40, seventy, 50, 60, 70, 80")
+	want := []int{10, 20, 30, 40, 50, 60, 70, 80}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ParseBodyNumbers got %v, want %v", got, want)
+	}
+	gotAnchor := ParseBodyNumbersWithoutAnchor("10, 20, 30, 40, QX37, 50, 60, 70, 80", "QX37")
+	if !reflect.DeepEqual(gotAnchor, want) {
+		t.Fatalf("ParseBodyNumbersWithoutAnchor got %v, want %v", gotAnchor, want)
+	}
+	if gotShort := ParseBodyNumbers("1, 2, 3"); !reflect.DeepEqual(gotShort, []int{1, 2, 3}) {
+		t.Fatalf("ParseBodyNumbers short fallback got %v", gotShort)
+	}
+}
+
 func TestCountNumbers(t *testing.T) {
 	counts := CountNumbers([]int{3, 17, 3, 355, 356, 0})
 	if len(counts) != 355 {

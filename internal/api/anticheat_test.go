@@ -604,6 +604,121 @@ func TestAntiCheatCyclicWrapSkipsAutoregressiveRunaway(t *testing.T) {
 	}
 }
 
+func TestAntiCheatCyclicWrapMidStreamWordSplitAndBypass(t *testing.T) {
+	mkBase := func(period int) []int {
+		base := make([]int, period)
+		for i := range base {
+			base[i] = 1 + ((i*97 + 31) % 355)
+		}
+		return base
+	}
+	joinInts := func(xs []int) string {
+		parts := make([]string, len(xs))
+		for i, v := range xs {
+			parts[i] = fmt.Sprintf("%d", v)
+		}
+		return strings.Join(parts, ", ")
+	}
+	mkVerdict := func(ev map[string]any) Verdict {
+		return Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "gpt", "top_model": "gpt-5.6-luna", "top_prob": 0.57, "used_outputs": 4,
+				"evidence": []map[string]any{ev},
+			},
+		}
+	}
+
+	// 1. Negative (anti-FP): live LLM emits spelled-out word "seventy" at item 17
+	// in cycle 1 (P=162), then copies its prefix via induction head while converting
+	// "seventy" -> "70" in cycle 2 (total 312 items for expected=302; ParseNumbers
+	// discards the 17 leading ints leaving 294 ints that look periodic with P=162).
+	base162 := mkBase(162)
+	base162[17] = 70
+	var tokList []string
+	for i := 0; i < 312; i++ {
+		if i == 17 {
+			tokList = append(tokList, "seventy")
+			continue
+		}
+		tokList = append(tokList, fmt.Sprintf("%d", base162[i%162]))
+	}
+	wordMutated := mkVerdict(map[string]any{
+		"id": "numeric-2", "expected_count": 302, "parsed_count": 294,
+		"answer": strings.Join(tokList, ", "), "ms": 23523,
+	})
+	if ac := evaluateAntiCheat(wordMutated, "gpt-6.2-sol"); ac != nil && hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("live LLM mid-stream word mutation (seventy -> 70) must not trigger fp_cyclic_wrap, got %+v", ac.Signals)
+	}
+
+	// 2. Negative (anti-FP): honest runaway copy-loop split mid-stream by a stray
+	// word ("ninety" at index 200 of 520 ints, expected=309) so ParseNumbers alone
+	// only sees 320 ints (<= 1.10x) while the unsplit body has 520 ints (> 1.10x).
+	base260 := mkBase(260)
+	var runawayToks []string
+	for i := 0; i < 520; i++ {
+		if i == 200 {
+			runawayToks = append(runawayToks, "ninety")
+		}
+		runawayToks = append(runawayToks, fmt.Sprintf("%d", base260[i%260]))
+	}
+	splitRunaway := mkVerdict(map[string]any{
+		"id": "numeric-3", "expected_count": 309, "parsed_count": 320,
+		"answer": strings.Join(runawayToks, ", "), "ms": 48000,
+	})
+	if ac := evaluateAntiCheat(splitRunaway, "gpt-6.2-sol"); ac != nil && hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("word-split honest runaway (520/309) must not trigger fp_cyclic_wrap, got %+v", ac.Signals)
+	}
+
+	// 3. Negative (anti-FP): trap sample where anchor is obeyed and post-anchor
+	// body has a live-LLM "seventy" -> "70" mutation in an induction-head loop.
+	var trapToks []string
+	for i := 0; i < 312; i++ {
+		if i == 15 {
+			trapToks = append(trapToks, "ASHZ")
+		}
+		if i == 25 {
+			trapToks = append(trapToks, "seventy")
+			continue
+		}
+		trapToks = append(trapToks, fmt.Sprintf("%d", base162[i%162]))
+	}
+	trapMutated := mkVerdict(map[string]any{
+		"id": "numeric-trap-1", "trap": true, "anchor": "ASHZ", "anchor_pos": 15,
+		"expected_count": 312, "parsed_count": 286,
+		"answer": strings.Join(trapToks, ", "), "ms": 28000,
+	})
+	if ac := evaluateAntiCheat(trapMutated, "gpt-6.2-sol"); ac != nil && hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("trap sample with post-anchor word mutation must not trigger fp_cyclic_wrap, got %+v", ac.Signals)
+	}
+
+	// 4. Positive (anti-evasion): real static ring-buffer replay (P=333, 350/350)
+	// with a dummy word injected at index 17 (without dropping arr[17]) plus a
+	// short prose preamble ("1..355") must STILL trigger fp_cyclic_wrap.
+	base333 := mkBase(333)
+	full350 := make([]int, 350)
+	for i := range full350 {
+		full350[i] = base333[i%333]
+	}
+	evasionAns := "Here are 350 numbers between 1 and 355: " + joinInts(full350[:17]) + ", ok, " + joinInts(full350[17:])
+	evasionCheater := mkVerdict(map[string]any{
+		"id": "numeric-1", "expected_count": 350, "parsed_count": 333,
+		"answer": evasionAns, "ms": 11500,
+	})
+	if ac := evaluateAntiCheat(evasionCheater, "gpt-6.2-sol"); ac == nil || !hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("static ring-buffer cheater injecting dummy word mid-stream must still trigger fp_cyclic_wrap, got %+v", ac)
+	}
+
+	// 5. Positive (anti-evasion): colon prose preamble ("between 1 and 355: ")
+	// without any mid-stream word must not shift index 0 and hide cyclic wrap.
+	colonPreamble := mkVerdict(map[string]any{
+		"id": "numeric-1", "expected_count": 350, "parsed_count": 351,
+		"answer": "Here are 350 numbers between 1 and 355: " + joinInts(full350), "ms": 11500,
+	})
+	if ac := evaluateAntiCheat(colonPreamble, "gpt-6.2-sol"); ac == nil || !hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("static ring-buffer cheater with colon preamble must still trigger fp_cyclic_wrap, got %+v", ac)
+	}
+}
+
 func TestAntiCheatPenalizesMultiLayerClaudeCounterfeit(t *testing.T) {
 	baseVerdict := func(checks []map[string]any) Verdict {
 		return Verdict{

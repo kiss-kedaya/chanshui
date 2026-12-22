@@ -20,22 +20,21 @@ var (
 	nearMissTokenRe = regexp.MustCompile(`\b[A-Z][A-Z0-9-]{2,7}[A-Z0-9]\b`)
 )
 
-func ParseNumbers(text string) []int {
-	var best, cur []int
+func parseNumericRuns(text string, splitColon bool) [][]int {
+	var runs [][]int
+	var cur []int
 	end := 0
 	for _, loc := range numberPattern.FindAllStringIndex(text, -1) {
 		sep := text[end:loc[0]]
-		hasLetter := false
+		split := false
 		for _, r := range sep {
-			if unicode.IsLetter(r) {
-				hasLetter = true
+			if unicode.IsLetter(r) || (splitColon && (r == ':' || r == '：')) {
+				split = true
 				break
 			}
 		}
-		if hasLetter && len(cur) > 0 {
-			if len(cur) > len(best) {
-				best = cur
-			}
+		if split && len(cur) > 0 {
+			runs = append(runs, cur)
 			cur = nil
 		}
 		v, err := strconv.Atoi(text[loc[0]:loc[1]])
@@ -44,10 +43,58 @@ func ParseNumbers(text string) []int {
 		}
 		end = loc[1]
 	}
-	if len(cur) > len(best) {
-		best = cur
+	if len(cur) > 0 {
+		runs = append(runs, cur)
+	}
+	return runs
+}
+
+func ParseNumbers(text string) []int {
+	var best []int
+	for _, run := range parseNumericRuns(text, false) {
+		if len(run) > len(best) {
+			best = run
+		}
 	}
 	return best
+}
+
+// ParseBodyNumbers concatenates all substantial (>=4) letter/colon-separated
+// 1..355 integer runs in order, ignoring short prose numbers (such as "1..355:"
+// or "300 numbers"). Used by cyclic-wrap anti-cheat so a stray mid-stream
+// spelled-out word (e.g. "seventy" later repeated as "70") cannot chop off the
+// leading prefix and manufacture a phantom periodic suffix or hide a runaway.
+func ParseBodyNumbers(text string) []int {
+	runs := parseNumericRuns(text, true)
+	const minBodyRun = 4
+	total := 0
+	for _, run := range runs {
+		if len(run) >= minBodyRun {
+			total += len(run)
+		}
+	}
+	if total == 0 {
+		return ParseNumbers(text)
+	}
+	out := make([]int, 0, total)
+	for _, run := range runs {
+		if len(run) >= minBodyRun {
+			out = append(out, run...)
+		}
+	}
+	return out
+}
+
+// ParseBodyNumbersWithoutAnchor strips all occurrences of anchor using a
+// letter separator (so digits inside alphanumeric anchors like QX37 cannot
+// pollute the stream) and returns ParseBodyNumbers on the result.
+func ParseBodyNumbersWithoutAnchor(text, anchor string) []int {
+	anchor = strings.TrimSpace(anchor)
+	if anchor == "" {
+		return ParseBodyNumbers(text)
+	}
+	re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(anchor))
+	return ParseBodyNumbers(re.ReplaceAllString(text, " X "))
 }
 
 // AnchorLocation holds the parsed 1..355 integer streams before and after a

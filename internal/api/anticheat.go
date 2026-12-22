@@ -1076,14 +1076,42 @@ func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, se
 				}
 			}
 		}
+		cyclicNums := nums
+		cyclicFullCount := fullParsedCount
+		if !ev.Trap || ev.Anchor == "" || !te.Loc.Found {
+			bodyNums := fingerprint.ParseBodyNumbers(ev.Answer)
+			if len(bodyNums) > 0 {
+				cyclicNums = bodyNums
+				if len(bodyNums) > cyclicFullCount {
+					cyclicFullCount = len(bodyNums)
+				}
+			}
+		} else if te.Loc.MatchIndex >= 0 {
+			postStart := te.Loc.MatchIndex + len(strings.TrimSpace(ev.Anchor))
+			if postStart <= len(ev.Answer) {
+				postBody := fingerprint.ParseBodyNumbersWithoutAnchor(ev.Answer[postStart:], ev.Anchor)
+				if len(postBody) > 0 {
+					combined := make([]int, 0, len(te.Loc.PreNums)+len(postBody))
+					combined = append(combined, te.Loc.PreNums...)
+					combined = append(combined, postBody...)
+					cyclicNums = combined
+					if len(combined) > cyclicFullCount {
+						cyclicFullCount = len(combined)
+					}
+				}
+			}
+		}
 		if len(nums) > maxAntiCheatSampleNums {
 			nums = nums[:maxAntiCheatSampleNums]
+		}
+		if len(cyclicNums) > maxAntiCheatSampleNums {
+			cyclicNums = cyclicNums[:maxAntiCheatSampleNums]
 		}
 		if parsedCount >= 200 && ev.Ms > 0 && ev.Ms < 300 {
 			ultraFastSamples = append(ultraFastSamples, fmt.Sprintf("%s(%d个数/%dms)", ev.ID, parsedCount, ev.Ms))
 		}
-		if !isCyclicWrapRunaway(fullParsedCount, ev.ExpectedCount) {
-			if period, tailLen, tailDistinct, ok := detectCyclicWrap(nums); ok {
+		if !isCyclicWrapRunaway(cyclicFullCount, ev.ExpectedCount) {
+			if period, tailLen, tailDistinct, ok := detectCyclicWrap(cyclicNums); ok {
 				cyclicHits = append(cyclicHits, fmt.Sprintf("%s(周期P=%d,回绕尾长%d/去重%d)", ev.ID, period, tailLen, tailDistinct))
 			}
 		}
