@@ -189,9 +189,11 @@ type QuestionResult struct {
 	Ms           int64    `json:"ms"`
 	Error        string   `json:"error,omitempty"`
 	// Image is the Q10 chart as a data URI so the report stays verifiable.
-	Image   string          `json:"image,omitempty"`
-	Skipped bool            `json:"skipped,omitempty"`
-	Metrics gateway.Metrics `json:"metrics"`
+	Image      string          `json:"image,omitempty"`
+	Skipped    bool            `json:"skipped,omitempty"`
+	Metrics    gateway.Metrics `json:"metrics"`
+	seedPrompt string
+	seedSystem string
 }
 
 func New(store *history.Store, opts Options) (*Server, error) {

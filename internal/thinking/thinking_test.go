@@ -336,6 +336,38 @@ func TestCheckWithSeedReusesQuestionSignature(t *testing.T) {
 	}
 }
 
+func TestCheckWithSeedPreservesPriorSystemOnReplay(t *testing.T) {
+	const wantSystem = "禁止使用任何工具。最终答案单独一行。"
+	fc := &fakeCaller{replay: func(req CallRequest) (Metrics, error) {
+		if req.System != wantSystem {
+			return Metrics{Status: 400, Err: "messages.1.content.0: Invalid `signature` in `thinking` block"}, nil
+		}
+		return validReplay(req)
+	}}
+	v, err := CheckWithSeed(context.Background(), fc, "claude-opus-5-6", Seed{
+		ID: "Q6", Prompt: "candy question", System: wantSystem,
+		Metrics: Metrics{Status: 200, ThinkingText: "summary", Signature: testValidSig, Answer: "21"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Pass || !v.OriginalReplay || !v.TamperRejected || v.Score != 10 {
+		t.Fatalf("expected 10/10 pass when Seed.System is preserved on prefix-bound 5.6 replay, got %+v", v)
+	}
+	replayCount := 0
+	for _, req := range fc.calls {
+		if req.Replay != nil {
+			replayCount++
+			if req.System != wantSystem {
+				t.Fatalf("replay call missing Seed.System: got %q want %q", req.System, wantSystem)
+			}
+		}
+	}
+	if replayCount != 2 {
+		t.Fatalf("replayCount = %d, want 2", replayCount)
+	}
+}
+
 func forgedRouterNerverSignature(ts int64) string {
 	ch := []byte{}
 	for _, f := range []int{1, 3, 5, 7, 8, 11, 14, 17, 19, 22, 24, 27} {

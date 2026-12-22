@@ -96,6 +96,8 @@ func ClaudeRejectsForcedTool(model string) bool {
 	}
 	m := strings.ReplaceAll(modelWithoutProvider(model), ".", "-")
 	for _, tok := range []string{
+		"opus-5-6", "5-6-opus",
+		"sonnet-5-6", "5-6-sonnet",
 		"opus-5-5", "5-5-opus",
 		"sonnet-5-5", "5-5-sonnet",
 		"fable-5-1", "5-1-fable",

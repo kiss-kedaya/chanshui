@@ -243,6 +243,9 @@ func (a thinkAdapter) CallMessages(ctx context.Context, q thinking.CallRequest) 
 		Model: q.Model, MaxTokens: q.MaxTokens, Stream: q.Stream, Effort: q.Effort, Temperature: q.Temperature,
 		StopOnInvalidSignature: q.StopOnInvalidSignature, TimeoutSeconds: a.timeout,
 	}
+	if strings.TrimSpace(q.System) != "" {
+		req.System = []gateway.SystemBlock{{Text: q.System}}
+	}
 	if q.Replay != nil {
 		req.PriorUser = q.Replay.PriorUser
 		req.PriorThinking = q.Replay.ThinkingText
@@ -1044,7 +1047,7 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 		job("thinking", func() (any, error) {
 			defer close(thinkingDone)
 			adapter := thinkAdapter{g, q.Timeout}
-			if hasIQ {
+			if hasIQ && !q.Conversation {
 				select {
 				case <-preferredReady:
 				case <-iqDone:
@@ -1196,7 +1199,11 @@ func (s *Server) run(ctx context.Context, t *Task, q Request, selected map[strin
 			}
 			if src, _ := m["source"].(string); src != "" {
 				if answer, ok := t.answers[src]; ok {
-					prior = answer.Prompt
+					if answer.seedPrompt != "" {
+						prior = answer.seedPrompt
+					} else {
+						prior = answer.Prompt
+					}
 				}
 			}
 		}
@@ -1824,7 +1831,10 @@ func bestQuestionSeed(questions []iq.Question, answers map[string]QuestionResult
 		if id == "" {
 			id = item.ID
 		}
-		prompt := v.Prompt
+		prompt := v.seedPrompt
+		if prompt == "" {
+			prompt = v.Prompt
+		}
 		if prompt == "" {
 			prompt = item.Prompt
 		}
@@ -1833,7 +1843,7 @@ func bestQuestionSeed(questions []iq.Question, answers map[string]QuestionResult
 			thinkLen = utf8.RuneCountInString(v.ThinkingText)
 		}
 		seed = thinking.Seed{
-			ID: id, Prompt: prompt,
+			ID: id, Prompt: prompt, System: v.seedSystem,
 			Metrics: thinking.Metrics{
 				Status: 200, Answer: v.Answer, ThinkingText: v.ThinkingText, Signature: v.Signature,
 				ThinkLen: thinkLen, SigLen: len(v.Signature), Ms: v.Ms,
@@ -2174,6 +2184,8 @@ func conversationCache(report conversationReport, protocol string) cachecheck.Re
 	return res
 }
 
+const iqSystemPrompt = "禁止使用任何工具。如题面包含简单编码（URL、十六进制 ASCII 或 Base64），请直接心算解码理解后再作答；可简要写出解码与推导，回答最后单独一行：最终答案: <短结论>。"
+
 // askQuestion runs one IQ or vision item. It is shared so the standalone
 // vision section never forks the judging and self-score path.
 func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, item iq.Question) (QuestionResult, error) {
@@ -2182,6 +2194,7 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 		// 题面已经画在图上，再发一遍文字等于把题泄给看不到图的接口。
 		prompt = ""
 	}
+	usedPrompt := prompt
 	// 截断不等于失败：先按已经吐出的正文判分；整段只剩思考或空白时，
 	// 去掉 thinking 与 effort 再要一次短答，别把 8192 全花在推理上。
 	truncated := func(m gateway.Metrics) bool {
@@ -2199,7 +2212,7 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 		if item.ID == "vision" {
 			maxTok = 12288
 		}
-		req := gateway.CallRequest{Model: q.Model, Prompt: usePrompt, Images: questionImages(item), System: []gateway.SystemBlock{{Text: "禁止使用任何工具。如题面包含简单编码（URL、十六进制 ASCII 或 Base64），请直接心算解码理解后再作答；可简要写出解码与推导，回答最后单独一行：最终答案: <短结论>。"}}, Thinking: iqThinking(q.Model), MaxTokens: maxTok, Stream: true, TimeoutSeconds: q.Timeout, Validate: func(m gateway.Metrics) error {
+		req := gateway.CallRequest{Model: q.Model, Prompt: usePrompt, Images: questionImages(item), System: []gateway.SystemBlock{{Text: iqSystemPrompt}}, Thinking: iqThinking(q.Model), MaxTokens: maxTok, Stream: true, TimeoutSeconds: q.Timeout, Validate: func(m gateway.Metrics) error {
 			if !noThinkingFallback(m) && strings.TrimSpace(m.Answer) == "" && (!gateway.IsClaude(q.Model) || strings.TrimSpace(m.ThinkingText) == "") {
 				return fmt.Errorf("empty response")
 			}
@@ -2254,6 +2267,9 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 		}
 		if m2, e2 := ask(retryPlain, retryPrompt, retryEffort); e2 == nil && m2.Status == 200 {
 			m, e = m2, nil
+			if retryPrompt != "" {
+				usedPrompt = retryPrompt
+			}
 			if m.Err != "" {
 				e = fmt.Errorf("%s", m.Err)
 			}
@@ -2265,6 +2281,9 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 		if strings.TrimSpace(text) == "" && !retryPlain && (e == nil || m.Status == 200) {
 			if m3, e3 := ask(true, retryPrompt, ""); e3 == nil && m3.Status == 200 {
 				m, e = m3, nil
+				if retryPrompt != "" {
+					usedPrompt = retryPrompt
+				}
 				if m.Err != "" {
 					e = fmt.Errorf("%s", m.Err)
 				}
@@ -2284,7 +2303,10 @@ func (s *Server) askQuestion(ctx context.Context, g gateway.Client, q Request, i
 			e = fmt.Errorf("正文与思考均为空")
 		}
 	}
-	return s.finishQuestion(ctx, g, q, item, m, e, text)
+	res, err := s.finishQuestion(ctx, g, q, item, m, e, text)
+	res.seedPrompt = usedPrompt
+	res.seedSystem = iqSystemPrompt
+	return res, err
 }
 
 // finishQuestion grades one answer and shapes the report row. Shared so the

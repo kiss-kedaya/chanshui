@@ -65,6 +65,7 @@ type Verdict struct {
 type Seed struct {
 	ID      string
 	Prompt  string
+	System  string
 	Metrics Metrics
 }
 
@@ -96,7 +97,7 @@ func Check(ctx context.Context, c Caller, model string) (Verdict, error) {
 		}
 		return Verdict{Err: msg}, errors.New(msg)
 	}
-	return audit(ctx, c, model, "", probePrompt, m)
+	return audit(ctx, c, model, "", probePrompt, "", m)
 }
 
 // CheckWithSeed audits a thinking response that an IQ question already returned.
@@ -111,10 +112,10 @@ func CheckWithSeed(ctx context.Context, c Caller, model string, seed Seed) (Verd
 	if seed.ID == "" && strings.TrimSpace(seed.Metrics.Signature) == "" && strings.TrimSpace(seed.Metrics.ThinkingText) == "" {
 		return Verdict{}, fmt.Errorf("thinking: seed has no signature")
 	}
-	return audit(ctx, c, model, seed.ID, seed.Prompt, seed.Metrics)
+	return audit(ctx, c, model, seed.ID, seed.Prompt, seed.System, seed.Metrics)
 }
 
-func audit(ctx context.Context, c Caller, model, source, priorUser string, m Metrics) (Verdict, error) {
+func audit(ctx context.Context, c Caller, model, source, priorUser, priorSystem string, m Metrics) (Verdict, error) {
 	v := Verdict{
 		ThinkingText: m.ThinkingText, Signature: m.Signature, Answer: m.Answer,
 		ThinkLen: m.ThinkLen, SigLen: m.SigLen, ThinkingTokens: m.ThinkingTokens, Ms: m.Ms,
@@ -156,7 +157,7 @@ func audit(ctx context.Context, c Caller, model, source, priorUser string, m Met
 			v.SignedModelMatch = &match
 		}
 		original, origErr := c.CallMessages(ctx, CallRequest{
-			Model: model, MaxTokens: 2048,
+			Model: model, MaxTokens: 2048, System: priorSystem,
 			Replay:                 &Replay{PriorUser: priorUser, ThinkingText: m.ThinkingText, PriorAnswer: m.Answer, Signature: m.Signature, FollowUp: identityPrompt},
 			StopOnInvalidSignature: true,
 		})
@@ -174,7 +175,7 @@ func audit(ctx context.Context, c Caller, model, source, priorUser string, m Met
 			}
 		}
 		tampered, tamperErr := c.CallMessages(ctx, CallRequest{
-			Model: model, MaxTokens: 2048,
+			Model: model, MaxTokens: 2048, System: priorSystem,
 			Replay:                 &Replay{PriorUser: priorUser, ThinkingText: m.ThinkingText, PriorAnswer: m.Answer, Signature: tamperSignature(m.Signature), FollowUp: identityPrompt},
 			StopOnInvalidSignature: true,
 		})

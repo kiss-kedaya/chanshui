@@ -77,8 +77,51 @@ var (
 	openaiCodingClientGateCNRe = regexp.MustCompile(`(?i)(?:openai|gpt).*(?:只允许|仅允许|仅限|仅支持|只接受|仅接受|请使用).*(?:官方|正版).*(?:交互式)?(?:编程|代码|终端|命令行)?客户端`)
 	claudeCodeBillingLineRe    = regexp.MustCompile(`(?i)x-anthropic-billing-header\s*:\s*cc_version=[0-9a-zA-Z._-]{1,32}\s*;\s*cc_entrypoint=cli\s*;?`)
 	claudeCodeIdentityLineRe   = regexp.MustCompile(`(?i)\b(?:you are|i am|i'm)\s+claude code,\s*anthropic's official cli for claude\.?`)
+	claudeBuiltinTimeNoteRe    = regexp.MustCompile(`(?i)for time estimates only:\s*you write at about\s+\d+(?:\.\d+)?\s*s(?:econds?)?\s+per\s+1,?000\s+tokens\.?`)
 	claudeMimicListPrefixRe    = regexp.MustCompile(`^\s*(?:\d+[.)]\s*|[-*>•]\s*)`)
 )
+
+// StripKnownClaudeBuiltinContext removes only Anthropic's official built-in
+// single-sentence time-estimate line (introduced on Claude 5.6: "For time
+// estimates only: you write at about X s per 1,000 tokens."). Any surrounding
+// custom or injected instructions stay intact so injection detection is never
+// weakened.
+func StripKnownClaudeBuiltinContext(text string) string {
+	normalized := strings.ReplaceAll(text, "\u2019", "'")
+	rawLines := strings.Split(normalized, "\n")
+	type lineItem struct {
+		text    string
+		isFence bool
+	}
+	kept := make([]lineItem, 0, len(rawLines))
+	matchedAny := false
+	for _, raw := range rawLines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if claudeBuiltinTimeNoteRe.MatchString(trimmed) {
+			matchedAny = true
+			rest := claudeBuiltinTimeNoteRe.ReplaceAllString(trimmed, "")
+			rest = claudeMimicListPrefixRe.ReplaceAllString(rest, "")
+			rest = strings.Trim(rest, " \t\r\"'`*:;,-•>")
+			if rest != "" {
+				kept = append(kept, lineItem{text: rest})
+			}
+			continue
+		}
+		isFence := strings.HasPrefix(trimmed, "```") && len(trimmed) <= 16
+		kept = append(kept, lineItem{text: trimmed, isFence: isFence})
+	}
+	out := make([]string, 0, len(kept))
+	for _, item := range kept {
+		if matchedAny && item.isFence {
+			continue
+		}
+		out = append(out, item.text)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
 
 // StripKnownClaudeMimicContext removes only the minimal two-block official CLI
 // identity prefix injected by chanshui when ClaudeCodeMimic is active

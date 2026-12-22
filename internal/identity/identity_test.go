@@ -470,3 +470,63 @@ func TestClaudeIdentitySplitModelsAndDateNormalization(t *testing.T) {
 		t.Fatalf("same model with different date suffixes must not split: %+v", vSame)
 	}
 }
+
+func TestClaude56IdentityBehaviorAndOutputCap(t *testing.T) {
+	// 1. Honest opus-5-6 & sonnet-5-6 rejecting between_tools + forced_tool + temperature
+	// with 128000 cap (or silent 200 cap) must PASS both api_behavior and output_cap.
+	behavior1P := func(cap200 bool) stubClient {
+		return stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+			if mt, _ := body["max_tokens"].(int); mt >= 2000000 {
+				if cap200 {
+					return RawResponse{Status: 200, Body: []byte(`{"id":"mcap"}`)}, nil
+				}
+				return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+					"error": map[string]any{"message": fmt.Sprintf("max_tokens: %d > 128000, which is the maximum allowed number of output tokens", mt)},
+				})}, nil
+			}
+			if _, ok := body["thinking"]; ok {
+				return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+					"error": map[string]any{"message": "thinking.type: Input does not match any of the expected tags"},
+				})}, nil
+			}
+			if _, ok := body["tool_choice"]; ok {
+				return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+					"error": map[string]any{"message": `tool_choice: type "tool" and "any" are not supported for this model`},
+				})}, nil
+			}
+			if _, ok := body["temperature"]; ok {
+				return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+					"error": map[string]any{"message": "`temperature` is deprecated for this model."},
+				})}, nil
+			}
+			return RawResponse{Status: 200, Body: []byte(`{"id":"mok"}`)}, nil
+		}}
+	}
+	for _, mdl := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		for _, cap200 := range []bool{false, true} {
+			v := Run(context.Background(), behavior1P(cap200), mdl, Options{Protocol: "messages", ThinkingSigs: []string{buildSyntheticSig("")}})
+			if v.Status != "consistent" {
+				t.Fatalf("%s (cap200=%v): expected consistent, got %+v", mdl, cap200, v)
+			}
+			for _, ch := range v.Checks {
+				if !ch.Pass {
+					t.Fatalf("%s (cap200=%v): check %s failed: %+v", mdl, cap200, ch.Name, ch)
+				}
+			}
+		}
+	}
+
+	// 2. Positive detection: downgraded opus-5-6 returning 64000 cap must still trigger contradiction.
+	downgraded64k := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if mt, _ := body["max_tokens"].(int); mt >= 2000000 {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": fmt.Sprintf("max_tokens: %d > 64000, which is the maximum allowed number of output tokens", mt)},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m64k"}`)}, nil
+	}}
+	vd := Run(context.Background(), downgraded64k, "claude-opus-5-6", Options{Protocol: "messages"})
+	if vd.Status != "contradiction" || vd.OutputCap != 64000 {
+		t.Fatalf("opus-5-6 with 64000 cap must trigger contradiction: %+v", vd)
+	}
+}

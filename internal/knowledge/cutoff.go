@@ -497,7 +497,10 @@ func expectedMinCutoff(model string) string {
 	}
 	m = strings.ReplaceAll(m, ".", "-")
 	switch {
-	case strings.Contains(m, "opus-5-5"),
+	case strings.Contains(m, "opus-5-6"),
+		strings.Contains(m, "sonnet-5-6"),
+		strings.Contains(m, "haiku-5-6"),
+		strings.Contains(m, "opus-5-5"),
 		strings.Contains(m, "sonnet-5-5"),
 		strings.Contains(m, "haiku-5-5"),
 		strings.Contains(m, "fable-5-2"),

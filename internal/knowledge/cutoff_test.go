@@ -864,3 +864,11 @@ func TestBoundaryConfirmationOverturnsLuckyGuessAndRescuesFluke(t *testing.T) {
 		assertUniqueRowIDs(t, v.Rows)
 	})
 }
+
+func TestExpectedMinCutoffClaude56(t *testing.T) {
+	for _, mdl := range []string{"claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-6"} {
+		if got := expectedMinCutoff(mdl); got != "2025-10-04" {
+			t.Errorf("expectedMinCutoff(%q) = %q, want 2025-10-04", mdl, got)
+		}
+	}
+}

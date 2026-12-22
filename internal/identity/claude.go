@@ -188,6 +188,8 @@ var (
 	claudeBehaviorTable          = map[string]behaviorRow{
 		"anthropic/claude-fable-5.1":  {betweenTools: "generic", forcedTool: "generic_v1", temperature: "self"},
 		"anthropic/claude-fable-5.2":  {betweenTools: "self", forcedTool: "self", temperature: "self"},
+		"anthropic/claude-opus-5.6":   {betweenTools: "self", forcedTool: "self", temperature: "self"},
+		"anthropic/claude-sonnet-5.6": {betweenTools: "self", forcedTool: "self", temperature: "self"},
 		"anthropic/claude-opus-5.5":   {betweenTools: "self", forcedTool: "self", temperature: "self"},
 		"anthropic/claude-sonnet-5.5": {betweenTools: "accepted", forcedTool: "self", temperature: "self"},
 		"anthropic/claude-haiku-5.5":  {betweenTools: "self", forcedTool: "accepted", temperature: "self"},
@@ -214,11 +216,13 @@ var (
 			"anthropic/claude-opus-5", "anthropic/claude-sonnet-5",
 			"anthropic/claude-fable-5", "anthropic/claude-fable-5.1", "anthropic/claude-fable-5.2",
 			"anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5",
+			"anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6",
 		},
 		"accepted": {
 			"anthropic/claude-opus-5", "anthropic/claude-sonnet-5",
 			"anthropic/claude-fable-5", "anthropic/claude-fable-5.1", "anthropic/claude-fable-5.2",
 			"anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5",
+			"anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6",
 		},
 	}
 )

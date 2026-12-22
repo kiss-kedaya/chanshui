@@ -786,6 +786,11 @@ func TestAdaptationAfterTransientRetriesStopsOnFurther503AndRespectsNoRetry(t *t
 
 func TestClaudeRejectsForcedToolMatrix(t *testing.T) {
 	yes := []string{
+		"claude-opus-5-6",
+		"claude-opus-5.6",
+		"claude-opus-5-6-20261201",
+		"claude-sonnet-5-6",
+		"claude-sonnet-5.6",
 		"claude-opus-5-5",
 		"claude-opus-5.5",
 		"claude-opus-5-5-20260701",

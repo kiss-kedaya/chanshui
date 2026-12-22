@@ -339,3 +339,112 @@ func TestRunThinkingOnlyFallsBackToStandalonePrompt(t *testing.T) {
 		t.Fatalf("expected thinking-only pass, got %#v", task.Verdict.Thinking)
 	}
 }
+
+func TestRunPrefixBoundClaude56SeedReplayPreservesTurn1System(t *testing.T) {
+	sig := testValidV4Sig()
+	wantThink := "prefix-bound reasoning"
+	var mu sync.Mutex
+	turn1System := ""
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodyStr := string(raw)
+		var payload struct {
+			System []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"system"`
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &payload)
+		sysText := ""
+		if len(payload.System) > 0 {
+			sysText = payload.System[0].Text
+		}
+
+		w.Header().Set("content-type", "application/json")
+		if len(payload.Messages) >= 3 && payload.Messages[1].Role == "assistant" {
+			var blocks []struct {
+				Type      string `json:"type"`
+				Thinking  string `json:"thinking"`
+				Signature string `json:"signature"`
+			}
+			_ = json.Unmarshal(payload.Messages[1].Content, &blocks)
+			if len(blocks) > 0 && blocks[0].Type == "thinking" {
+				mu.Lock()
+				wantSys := turn1System
+				mu.Unlock()
+				// Simulate Claude 5.6 default prefix-bound signature validation:
+				// reject with HTTP 400 if signature OR system prefix differs from Turn 1!
+				if blocks[0].Signature == sig && blocks[0].Thinking == wantThink && wantSys != "" && sysText == wantSys {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id": "msg_ok", "type": "message", "role": "assistant",
+						"content":     []any{map[string]string{"type": "text", "text": "I'm Claude, an AI assistant made by Anthropic."}},
+						"stop_reason": "end_turn",
+					})
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid signature in thinking block"}}`))
+				return
+			}
+		}
+		if strings.Contains(bodyStr, "经典糖果题面") {
+			mu.Lock()
+			turn1System = sysText
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "msg_q6", "type": "message", "role": "assistant",
+				"content": []any{
+					map[string]string{"type": "thinking", "thinking": wantThink, "signature": sig},
+					map[string]string{"type": "text", "text": "最终答案: 21"},
+				},
+				"usage":       map[string]int{"input_tokens": 50, "output_tokens": 40},
+				"stop_reason": "end_turn",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"invalid request"}}`))
+	}))
+	defer up.Close()
+
+	db, err := history.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s, err := New(db, Options{AllowPrivate: true, HTTP: up.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	task := &Task{
+		ID: "prefix-56", ReportID: "prefix-56", Status: "running", Model: "claude-opus-5-6",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		cancel:    cancel,
+		questions: []iq.Question{{ID: "Q6", Title: "经典糖果", Prompt: "经典糖果题面", MaxScore: 10, Answer: "21"}},
+		Probes: []Probe{
+			{ID: "thinking", Name: "思维链回传", Status: "queued"},
+			{ID: "Q6", Name: "Q6", Status: "queued"},
+		},
+		answers: map[string]QuestionResult{},
+	}
+	s.run(ctx, task, Request{Model: "claude-opus-5-6", BaseURL: up.URL, Key: "test-api-key-12345", Timeout: 10}, map[string]bool{
+		"Q6": true, "thinking": true,
+	})
+
+	tm, ok := task.Verdict.Thinking.(map[string]any)
+	if !ok {
+		t.Fatalf("Verdict.Thinking missing: %#v", task.Verdict.Thinking)
+	}
+	if tm["pass"] != true || tm["original_replay"] != true || tm["tamper_rejected"] != true {
+		t.Fatalf("prefix-bound Claude 5.6 seed replay must pass 10/10, got %#v", tm)
+	}
+	if score, _ := tm["score"].(float64); score != 10 {
+		t.Fatalf("score = %v, want 10 (%#v)", tm["score"], tm)
+	}
+}

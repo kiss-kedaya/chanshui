@@ -219,7 +219,7 @@ func binding(ctx context.Context, c Caller, model string, opts Options, timeoutS
 	return check
 }
 
-// preservedThinkingModels lists the 7 official Anthropic models that enforce
+// preservedThinkingModels lists the official Anthropic models that enforce
 // preserved-thinking prefix checks under thinking-binding-controls-2026-08-01.
 // Other thinking-capable models document returning "input_transformations": [].
 var preservedThinkingModels = []string{
@@ -227,6 +227,8 @@ var preservedThinkingModels = []string{
 	"mythos-5-2",
 	"fable-5-1",
 	"mythos-5-1",
+	"opus-5-6",
+	"sonnet-5-6",
 	"opus-5-5",
 	"sonnet-5-5",
 	"haiku-5-5",
