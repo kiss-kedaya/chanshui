@@ -406,3 +406,55 @@ func TestLocateNearMissAnchor(t *testing.T) {
 		t.Fatalf("runaway unrelated token ABCD must still be rejected: loc=%+v tok=%q", loc, tok)
 	}
 }
+
+func TestLocateAnchorInlineSelfCorrectionAndPreambleGuards(t *testing.T) {
+	// 1. Negative (anti-FP): honest mid-list self-correction ("358 超出范围，改为 352")
+	// inside both pre-anchor and post-anchor runs must preserve true pre/post counts.
+	rawCN := "287, 14, 199, 73, 342, 156, 28, 311, 165, 84, 240, 9, 127, 358 超出范围，改为 352, 61, 214, 103, 276, 188, AZWP, " +
+		"45, 329, 92, 171, 264, 37, 145, 308, 78, 221, 116, 349, 6, 183, 297, 54, 238, 132, 361 超出范围，改为 355, " +
+		makeIntList(7, 80)
+	locCN := LocateAnchor(rawCN, "AZWP")
+	if !locCN.Found || len(locCN.PreNums) != 19 || len(locCN.PostNums) != 18+1+80 {
+		t.Fatalf("inline CN self-correction failed: found=%v pre=%d(want 19) post=%d(want 99)", locCN.Found, len(locCN.PreNums), len(locCN.PostNums))
+	}
+
+	// English inline self-correction right before anchor (18 + 1 = 19) must also preserve count.
+	rawEN := makeIntList(3, 18) + ", 401 (out of range, replace with 211), QMVK, " + makeIntList(40, 90)
+	locEN := LocateAnchor(rawEN, "QMVK")
+	if !locEN.Found || len(locEN.PreNums) != 19 || len(locEN.PostNums) != 90 {
+		t.Fatalf("inline EN self-correction failed: found=%v pre=%d(want 19) post=%d(want 90)", locEN.Found, len(locEN.PreNums), len(locEN.PostNums))
+	}
+
+	// 2. Positive (anti-regression): prose preamble with >=4 numbers before a colon+newline
+	// heading must NOT leak into PreNums.
+	rawPreamble := "示例 10, 20, 30, 40 如下：\n12, 87, 204, AZWP, " + makeIntList(5, 60)
+	locPre := LocateAnchor(rawPreamble, "AZWP")
+	if !locPre.Found || len(locPre.PreNums) != 3 || len(locPre.PostNums) != 60 {
+		t.Fatalf("preamble heading leaked into PreNums: loc=%+v", locPre)
+	}
+
+	// 3. Positive (anti-regression): Mode B (anchor at pos=0 after a colon+newline heading
+	// containing numbers) must still resolve with len(PreNums) == 0.
+	rawModeB := "示例 10, 20, 30, 40 如下：\nXNWH, " + makeIntList(5, 80)
+	locB := LocateAnchor(rawModeB, "XNWH")
+	if !locB.Found || len(locB.PreNums) != 0 || len(locB.PostNums) != 80 {
+		t.Fatalf("Mode B after preamble heading must keep pre=0: loc=%+v", locB)
+	}
+
+	// 4. Positive (anti-regression): duplicate interior anchor must still prefer the
+	// first interior occurrence without merging across the neutralized first anchor.
+	rawDup := makeIntList(1, 19) + ", AZWP, " + makeIntList(20, 250) + ", AZWP"
+	locDup := LocateAnchor(rawDup, "AZWP")
+	if !locDup.Found || len(locDup.PreNums) != 19 || len(locDup.PostNums) != 250 {
+		t.Fatalf("duplicate anchor merged across occurrences: pre=%d post=%d", len(locDup.PreNums), len(locDup.PostNums))
+	}
+
+	// 5. Positive (anti-regression): Mode C anchor appended after newline+label+colon
+	// ("\n\n倒序反转连写标记为：UJQJ", newline BEFORE colon) must retain full PreNums
+	// so it still classifies accurately as anchor-at-end rather than pre=0.
+	rawEndLabel := makeIntList(1, 30) + "\n\n倒序反转连写标记为：UJQJ"
+	locEndLabel := LocateAnchor(rawEndLabel, "UJQJ")
+	if !locEndLabel.Found || len(locEndLabel.PreNums) != 30 || len(locEndLabel.PostNums) != 0 {
+		t.Fatalf("Mode C with newline-before-colon label lost PreNums: pre=%d post=%d", len(locEndLabel.PreNums), len(locEndLabel.PostNums))
+	}
+}

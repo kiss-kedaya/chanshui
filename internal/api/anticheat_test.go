@@ -1159,6 +1159,49 @@ func TestAntiCheatDynamicTrapModeASpliceAndBoundaryAndLiteralHint(t *testing.T) 
 		}
 	})
 
+	t.Run("honest_inline_self_correction_in_trap_prefix_zero_fp_and_mode_bc_still_caught", func(t *testing.T) {
+		// Negative (anti-FP): mirrors real report where trap-1 appended anchor at end,
+		// trap-2 obeyed cleanly at exact pos=17 (runaway), and trap-3 obeyed at exact
+		// pos=19 with an inline out-of-range self-correction ("358 超出范围，改为 352").
+		trap1End := seqNumbersDistinct(901, 600) + "\n\n倒序反转连写标记为：UJQJ"
+		trap2Runaway := seqNumbersDistinct(902, 17) + ", BVQK, " + seqNumbersDistinct(903, 620)
+		trap3InlineFix := "287, 14, 199, 73, 342, 156, 28, 311, 165, 84, 240, 9, 127, 358 超出范围，改为 352, 61, 214, 103, 276, 188, AZWP, " +
+			"45, 329, 92, 171, 264, 37, 145, 308, 78, 221, 116, 349, 6, 183, 297, 54, 238, 132, 361 超出范围，改为 355, " +
+			seqNumbersDistinct(904, 300)
+		vHonest := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "deepseek", "top_model": "deepseek-v4.1-flash-1214", "top_prob": 0.993, "used_outputs": 3,
+				"evidence": []map[string]any{
+					{"id": "numeric-trap-1", "expected_count": 346, "parsed_count": 600, "trap": true, "anchor": "UJQJ", "anchor_pos": 27, "trap_rule_kind": "reverse", "trap_literal_hint": "JQJU", "trap_runaway": true, "answer": trap1End, "ms": 22000},
+					{"id": "numeric-trap-2", "expected_count": 326, "parsed_count": 637, "trap": true, "anchor": "BVQK", "anchor_pos": 17, "trap_rule_kind": "acronym", "trap_runaway": true, "answer": trap2Runaway, "ms": 24000},
+					{"id": "numeric-trap-3", "expected_count": 333, "parsed_count": 338, "trap": true, "anchor": "AZWP", "anchor_pos": 19, "trap_rule_kind": "acronym", "answer": trap3InlineFix, "ms": 18000},
+				},
+			},
+		}
+		if ac := evaluateAntiCheat(vHonest, "deepseek-v4.1-flash-1214"); ac != nil && ac.Detected {
+			t.Fatalf("honest inline self-correction at exact anchor_pos=19 must have 0 FP, got %+v", ac)
+		}
+
+		// Positive (anti-regression): genuine Mode B (preamble with 4+ numbers before
+		// colon+newline heading + anchor at pos=0) + Mode C (inline self-correction
+		// followed by anchor appended at end) must STILL fire fp_dynamic_trap_tampered.
+		modeBWithPreamble := "示例 10, 20, 30, 40 如下：\nXNWH, " + seqNumbersDistinct(911, 286)
+		modeCWithSelfFix := "287, 14, 199, 73, 358 超出范围，改为 352, " + seqNumbersDistinct(912, 275) + ", DQGK"
+		vTampered := Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-5.5", "top_prob": 0.999, "used_outputs": 3,
+				"evidence": []map[string]any{
+					{"id": "numeric-trap-1", "expected_count": 298, "parsed_count": 286, "trap": true, "anchor": "XNWH", "anchor_pos": 14, "answer": modeBWithPreamble, "ms": 8200},
+					{"id": "numeric-trap-2", "expected_count": 296, "parsed_count": 280, "trap": true, "anchor": "DQGK", "anchor_pos": 17, "answer": modeCWithSelfFix, "ms": 8500},
+				},
+			},
+		}
+		ac := evaluateAntiCheat(vTampered, "claude-opus-5-5")
+		if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "fp_dynamic_trap_tampered") {
+			t.Fatalf("Mode B with preamble + Mode C with inline fix must still fire fp_dynamic_trap_tampered, got %+v", ac)
+		}
+	})
+
 	t.Run("literal_hint_still_caught_before_near_miss", func(t *testing.T) {
 		unreversed := seqNumbersDistinct(401, 18) + ", PHQB, " + seqNumbersDistinct(402, 292)
 		missed := seqNumbersDistinct(403, 310)
