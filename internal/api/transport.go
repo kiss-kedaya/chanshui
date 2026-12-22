@@ -60,15 +60,28 @@ func (t boundedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 var blockedIPPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:20::/28"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
 	netip.MustParsePrefix("fec0::/10"),
 }
 
 func publicIP(ip netip.Addr) bool {
-	if !ip.IsValid() {
+	if !ip.IsValid() || ip.Zone() != "" {
 		return false
 	}
 	ip = ip.Unmap()
@@ -83,16 +96,96 @@ func publicIP(ip netip.Addr) bool {
 	return true
 }
 
+func isNumericIPv4ShorthandLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	if strings.HasPrefix(label, "0x") {
+		if len(label) == 2 {
+			return false
+		}
+		for i := 2; i < len(label); i++ {
+			c := label[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(label); i++ {
+		if label[i] < '0' || label[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validateOutboundHost(host string, allowPrivate bool) error {
+	raw := strings.TrimSpace(host)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return fmt.Errorf("不允许访问本地、内网或保留地址")
+	}
+	if strings.Contains(raw, "%") {
+		if allowPrivate {
+			return nil
+		}
+		return fmt.Errorf("不允许访问本地、内网或保留地址")
+	}
+	h := strings.TrimSuffix(strings.ToLower(raw), ".")
+	if h == "" {
+		return fmt.Errorf("不允许访问本地、内网或保留地址")
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		if allowPrivate || publicIP(ip) {
+			return nil
+		}
+		return fmt.Errorf("不允许访问本地、内网或保留地址")
+	}
+	if len(h) > 253 {
+		return fmt.Errorf("接口域名长度超过限制")
+	}
+	labels := strings.Split(h, ".")
+	for _, lb := range labels {
+		if lb == "" || len(lb) > 63 {
+			return fmt.Errorf("接口域名格式无效")
+		}
+	}
+	if allowPrivate {
+		return nil
+	}
+	if len(labels) < 2 {
+		return fmt.Errorf("不允许访问本地、内网或保留地址")
+	}
+	switch labels[len(labels)-1] {
+	case "localhost", "local", "internal", "arpa", "localdomain", "lan", "home", "corp", "intranet":
+		return fmt.Errorf("不允许访问本地、内网或保留地址")
+	}
+	if h == "metadata.goog" || h == "metadata.google.internal" {
+		return fmt.Errorf("不允许访问本地、内网或保留地址")
+	}
+	allNumeric := true
+	for _, lb := range labels {
+		if !isNumericIPv4ShorthandLabel(lb) {
+			allNumeric = false
+			break
+		}
+	}
+	if allNumeric {
+		return fmt.Errorf("不允许访问本地、内网或保留地址")
+	}
+	return nil
+}
+
 type targetSSRFGuardTransport struct {
 	base http.RoundTripper
 }
 
 func (t targetSSRFGuardTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	host := r.URL.Hostname()
-	if host == "" {
-		return nil, fmt.Errorf("不允许访问本地、内网或保留地址")
+	if err := validateOutboundHost(host, false); err != nil {
+		return nil, err
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
+	if ip, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimSpace(host), ".")); err == nil {
 		if !publicIP(ip) {
 			return nil, fmt.Errorf("不允许访问本地、内网或保留地址")
 		}
@@ -150,6 +243,9 @@ func (s *Server) initTransport() {
 	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, e := net.SplitHostPort(address)
 		if e != nil {
+			return nil, e
+		}
+		if e := validateOutboundHost(host, s.opts.AllowPrivate); e != nil {
 			return nil, e
 		}
 		ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", host)

@@ -395,6 +395,9 @@ func (s *Server) validate(q *Request, model bool) error {
 	if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("接口地址需为 HTTP(S) 地址，不能带凭据、查询参数或片段")
 	}
+	if e := validateOutboundHost(u.Hostname(), s.opts.AllowPrivate); e != nil {
+		return e
+	}
 	if q.Key == "" || len(q.Key) > 4096 {
 		return fmt.Errorf("请填写有效的 API Key")
 	}

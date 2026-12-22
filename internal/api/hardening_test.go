@@ -29,16 +29,33 @@ func TestPublicIPBlocksExtendedReservedRanges(t *testing.T) {
 		"100.127.255.254",
 		"0.0.0.0",
 		"0.1.2.3",
+		"192.0.0.1",
+		"192.0.2.1",
 		"198.18.0.1",
 		"198.19.255.254",
+		"198.51.100.1",
+		"203.0.113.1",
 		"240.0.0.1",
 		"255.255.255.255",
+		"::7f00:1",
+		"::127.0.0.1",
+		"::10.0.0.1",
+		"::ffff:0:127.0.0.1",
 		"64:ff9b::1.2.3.4",
 		"64:ff9b:1::1",
+		"100::1",
+		"2001::1",
+		"2001:2::1",
+		"2001:10::1",
+		"2001:20::1",
+		"2001:db8::1",
+		"2002:7f00:1::",
+		"2002:a9fe:a9fe::1",
 		"fec0::1",
 		"::ffff:100.64.0.1",
 		"::ffff:127.0.0.1",
 		"fe80::1",
+		"fe80::1%eth0",
 		"fc00::1",
 	}
 	for _, raw := range blocked {
@@ -58,6 +75,107 @@ func TestPublicIPBlocksExtendedReservedRanges(t *testing.T) {
 		if !publicIP(ip) {
 			t.Errorf("publicIP(%q) = false, want true", raw)
 		}
+	}
+}
+
+func TestValidateOutboundHostBlocksSSRFProbesAndAllowsPublicRelays(t *testing.T) {
+	db, err := history.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sHard, err := New(db, Options{AllowPrivate: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sHard.Close()
+
+	longLabel := strings.Repeat("a", 260)
+	blockedURLs := []string{
+		"http://[::7f00:1]/v1",
+		"http://[::1]/v1",
+		"http://[::ffff:127.0.0.1]/v1",
+		"http://[::ffff:0:127.0.0.1]/v1",
+		"http://[2002:7f00:1::]/v1",
+		"http://127.0.0.1/v1",
+		"http://127.1/v1",
+		"http://0177.0.0.1/v1",
+		"http://0x7f.0.0.1/v1",
+		"http://0x7f000001/v1",
+		"http://2130706433/v1",
+		"http://169.254.169.254/v1",
+		"http://localhost:8770/v1",
+		"http://sub.localhost/v1",
+		"http://x.internal/v1",
+		"http://CASE.INTERNAL./v1",
+		"http://metadata.google.internal/v1",
+		"http://metadata.goog/v1",
+		"http://printer.local/v1",
+		"http://router.lan/v1",
+		"http://db.home.arpa/v1",
+		"http://redis/v1",
+		"http://" + longLabel + ".com/v1",
+		"http://" + longLabel + ".internal/v1",
+		"http://bad..example.com/v1",
+	}
+	for _, u := range blockedURLs {
+		q := Request{BaseURL: u, Key: "test-key", Model: "gpt-6.1-sol"}
+		if err := sHard.validate(&q, true); err == nil {
+			t.Errorf("hardened validate(%q) = nil, want error", u)
+		}
+	}
+
+	// Verify /api/detect rejects SSRF URLs synchronously with HTTP 400 and inserts 0 rows.
+	sealed, err := sHard.keys.seal(map[string]any{
+		"base_url": "http://[::7f00:1]/v1",
+		"key":      "test-key",
+		"model":    "gpt-6.1-sol",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/detect", bytes.NewReader(sealed))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	sHard.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/detect [::7f00:1] = %d %s, want 400", w.Code, w.Body.String())
+	}
+	if items, err := db.ListBefore(10, 0); err != nil || len(items) != 0 {
+		t.Fatalf("blocked SSRF probe polluted DB: len=%d err=%v", len(items), err)
+	}
+
+	// Positive cases: legitimate public relays and public IPs MUST pass hardened validation.
+	allowedURLs := []string{
+		"https://api.openai.com/v1",
+		"https://api.anthropic.com",
+		"https://api.deepseek.com/v1",
+		"https://sub-1.relay.example.ai:8443/v1",
+		"https://1.1.1.1/v1",
+		"https://[2606:4700:4700::1111]/v1",
+	}
+	for _, u := range allowedURLs {
+		q := Request{BaseURL: u, Key: "test-key", Model: "gpt-6.1-sol"}
+		if err := sHard.validate(&q, true); err != nil {
+			t.Errorf("hardened validate(%q) = %v, want nil", u, err)
+		}
+	}
+
+	// Local dev / test mode (AllowPrivate=true) must still allow loopback while rejecting RFC1035 overlong labels.
+	sLocal, err := New(db, Options{AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sLocal.Close()
+	for _, u := range []string{"http://127.0.0.1:8080/v1", "http://localhost:8080/v1", "http://[::1]:8080/v1"} {
+		q := Request{BaseURL: u, Key: "test-key", Model: "gpt-6.1-sol"}
+		if err := sLocal.validate(&q, true); err != nil {
+			t.Errorf("AllowPrivate validate(%q) = %v, want nil", u, err)
+		}
+	}
+	qOverlong := Request{BaseURL: "http://" + longLabel + ".com/v1", Key: "test-key", Model: "gpt-6.1-sol"}
+	if err := sLocal.validate(&qOverlong, true); err == nil {
+		t.Errorf("AllowPrivate validate overlong label = nil, want error")
 	}
 }
 
