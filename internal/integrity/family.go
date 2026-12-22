@@ -153,11 +153,15 @@ var routingVariantSuffixes = []string{
 	"-xhigh",
 	"-high",
 	"-low",
+	"-abliterated",
+	"-uncensored",
+	"-unc",
 }
 
 // StripRoutingVariantSuffix strips well-known aggregator/relay routing,
-// free-tier, thinking-mode, and reasoning-effort suffixes (e.g. ":free",
-// "-free", "-thinking", "-high", ":nitro") without touching real model tier
+// free-tier, thinking-mode, reasoning-effort, and open-weight refusal-ablation
+// suffixes (e.g. ":free", "-free", "-thinking", "-high", ":nitro",
+// "-abliterated", "-uncensored", "-unc") without touching real model tier
 // names such as "-pro", "-max", "-lite", "-mini", "-flash", or "-fast".
 func StripRoutingVariantSuffix(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))

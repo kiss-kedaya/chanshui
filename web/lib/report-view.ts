@@ -101,6 +101,9 @@ const ROUTING_VARIANT_SUFFIXES = [
   "-xhigh",
   "-high",
   "-low",
+  "-abliterated",
+  "-uncensored",
+  "-unc",
 ];
 
 function stripRoutingVariantSuffix(model: string): string {

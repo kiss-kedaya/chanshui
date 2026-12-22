@@ -980,6 +980,29 @@ test("relay bracket prefixes and -thinking suffixes normalize identically to Go"
   assert.equal(fingerprintState("deepseek/deepseek-v4.1-flash-1214-free", "deepseek", "deepseek-v4.1-flash-1017", { prob: 0.9995 }), "fake");
   assert.equal(fingerprintState("deepseek/deepseek-v4.1-flash-1214-free", "qwen", "qwen4-max", { prob: 0.9995 }), "fake");
   assert.equal(fingerprintState("claude-opus-5-5:free", "claude", "claude-opus-5", { prob: 0.9995 }), "fake");
+  // Open-weight refusal-ablation / uncensored fine-tune suffixes preserve base numeric distribution
+  assert.equal(canonModel("deepseek-v4.1-flash-abliterated"), "deepseekv41flash");
+  assert.equal(canonModel("deepseek-v4.1-flash-1214-unc"), "deepseekv41flash1214");
+  assert.equal(canonModel("deepseek-v4.1-flash-1214-uncensored"), "deepseekv41flash1214");
+  assert.equal(canonModel("deepseek/deepseek-v4.1-flash-1214-abliterated:free"), "deepseekv41flash1214");
+  assert.equal(fingerprintState("deepseek-v4.1-flash-abliterated", "deepseek", "deepseek-v4.1-flash-1214", { prob: 0.99989 }), "match");
+  assert.equal(fingerprintState("deepseek-v4.1-flash-1214-unc", "deepseek", "deepseek-v4.1-flash-1214", { prob: 0.9995 }), "match");
+  assert.equal(fingerprintState("deepseek-v4.1-flash-1214-uncensored", "deepseek", "deepseek-v4.1-flash-1214", { prob: 0.9995 }), "match");
+  assert.equal(fingerprintState("deepseek-v4.1-flash-1017-uncensored", "deepseek", "deepseek-v4.1-flash-1017", { prob: 0.9995 }), "match");
+  const reconciledAbliterated = plain(scope.exports.presentedTotal(
+    40,
+    [part("fingerprint", 0, 47), part("vision", 10, 10), part("injection", 17, 17), part("tools", 13, 13)],
+    fingerprintState("deepseek-v4.1-flash-abliterated", "deepseek", "deepseek-v4.1-flash-1214", { prob: 0.99989 }),
+  ));
+  assert.equal(reconciledAbliterated.score, 87);
+  assert.equal(reconciledAbliterated.parts[0].contribution, 47);
+  // Anti-evasion: real version/tier/family/line swaps behind -abliterated / -unc / -uncensored MUST still be caught
+  assert.equal(fingerprintState("deepseek-v4.1-flash-1214-unc", "deepseek", "deepseek-v4.1-flash-1017", { prob: 0.9995 }), "fake");
+  assert.equal(fingerprintState("deepseek-v4.1-flash-1214-uncensored", "deepseek", "deepseek-v4.1-flash-0910", { prob: 0.9995 }), "fake");
+  assert.equal(fingerprintState("deepseek-v4.1-flash-abliterated", "deepseek", "deepseek-v4-pro", { prob: 0.9995 }), "fake");
+  assert.equal(fingerprintState("deepseek-v4.1-flash-abliterated", "qwen", "qwen4-max", { prob: 0.9995 }), "fake");
+  assert.equal(fingerprintState("claude-opus-5-5-abliterated", "claude", "claude-sonnet-5.5", { prob: 0.9995 }), "fake");
+  assert.equal(fingerprintState("claude-opus-5-5-unc", "claude", "claude-opus-4-6", { prob: 0.9995 }), "fake");
 });
 
 test("flagship Claude 5+ and GPT 6+ vision accuracy weight + OCR/hidden-cheat anti-tamper", () => {
