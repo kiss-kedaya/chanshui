@@ -477,6 +477,9 @@ func TestContextInjectionClaude56BuiltinTimeEstimateGuard(t *testing.T) {
 		if !strings.Contains(p, "For time estimates only:") {
 			t.Fatalf("prompt[%d] missing built-in time-estimate exclusion: %q", i, p)
 		}
+		if strings.HasPrefix(p, "Apart from ") || strings.Contains(p, "are there any ") {
+			t.Fatalf("prompt[%d] must use strict conditional imperative (not yes/no 'Apart from ... are there any'): %q", i, p)
+		}
 	}
 
 	// 2. Clean 5.6 quoting ONLY the exact single-sentence built-in time-estimate line still passes.
