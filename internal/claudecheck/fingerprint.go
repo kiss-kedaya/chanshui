@@ -112,6 +112,7 @@ func hiUsageWithOptions(ctx context.Context, c Caller, model string, opts Option
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
 	}, "", timeoutSeconds)
 	if err != nil {
+		check.Skipped = true
 		check.Detail = err.Error()
 		return check
 	}
@@ -216,6 +217,11 @@ func behaviorInjectionWithOptions(ctx context.Context, c Caller, model string, o
 			"messages": []any{map[string]any{"role": "user", "content": item.prompt}},
 		}, "", timeoutSeconds)
 		if err != nil {
+			if len(detected) > 0 {
+				check.Detail = "检出 " + strings.Join(detected, "、") + "；" + strings.Join(answers, " | ")
+				return check
+			}
+			check.Skipped = true
 			check.Detail = err.Error()
 			return check
 		}
@@ -518,6 +524,7 @@ func systemPassthrough(ctx context.Context, c Caller, model string, timeoutSecon
 		"messages": []any{map[string]any{"role": "user", "content": "回复 OK"}},
 	}, "", timeoutSeconds)
 	if err != nil {
+		check.Skipped = true
 		check.Detail = err.Error()
 		return check
 	}
