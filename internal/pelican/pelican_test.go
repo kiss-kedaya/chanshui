@@ -555,8 +555,21 @@ func assertStrictCSPDOM(t *testing.T, doc string) {
 						}
 					}
 				}
-			case "iframe", "object", "embed", "applet", "base", "form", "link", "noscript", "math", "xmp", "plaintext", "frame", "frameset":
+			case "iframe", "fencedframe", "object", "embed", "applet", "base", "form", "link", "noscript", "math", "xmp", "plaintext", "frame", "frameset", "foreignobject", "template", "textarea", "audio", "video", "source", "track", "picture":
 				t.Fatalf("blocked element <%s> leaked into sanitized DOM\nhtml=%s", tag, doc)
+			case "style", "title", "desc":
+				for tc := n.FirstChild; tc != nil; tc = tc.NextSibling {
+					if tc.Type != xhtml.TextNode {
+						t.Fatalf("<%s> must only contain text nodes, found child %+v\nhtml=%s", tag, tc, doc)
+					}
+				}
+			}
+			if tag == "script" {
+				for tc := n.FirstChild; tc != nil; tc = tc.NextSibling {
+					if tc.Type != xhtml.TextNode {
+						t.Fatalf("<script> must only contain text nodes, found child %+v\nhtml=%s", tc, doc)
+					}
+				}
 			}
 			for _, a := range n.Attr {
 				if strings.EqualFold(a.Key, "srcdoc") {
@@ -649,6 +662,72 @@ func TestExtractAndSanitizeAdversarialHTML5CSPBypass(t *testing.T) {
 			},
 			wantExtStripped: true,
 		},
+		{
+			name: "live_probe_svg_style_foreignobject_smuggling",
+			raw: `<!DOCTYPE html><html><head></head><body><svg viewBox="0 0 100 100">` +
+				`<style><foreignObject>` +
+				`<iframe src="https://evil.example/i11036-iframe"></iframe>` +
+				`<meta http-equiv="refresh" content="0;url=https://evil.example/i11036-meta"/>` +
+				`<script src="https://evil.example/i11036.js"></script>` +
+				`<form action="https://evil.example/i11036-form"><input name="x"/></form>` +
+				`</foreignObject></style>` +
+				`<circle cx="50" cy="50" r="30"/><rect x="10" y="10" width="20" height="20"/></svg></body></html>`,
+			forbidSubstring: []string{
+				`evil.example`,
+				`foreignobject`,
+				`<iframe`,
+				`refresh`,
+				`<form`,
+				`i11036`,
+			},
+			wantExtStripped: true,
+		},
+		{
+			name: "svg_script_title_desc_template_foreign_content_smuggling",
+			raw: `<!DOCTYPE html><html><head></head><body>` +
+				`<template><iframe src="https://evil.example/tpl"></iframe></template>` +
+				`<textarea><iframe src="https://evil.example/ta"></iframe></textarea>` +
+				`<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" xmlns:bad="https://evil.example/ns" xml:base="https://evil.example/">` +
+				`<script><foreignObject><iframe src="https://evil.example/sc-if"></iframe><meta http-equiv="refresh" content="0;url=https://evil.example/sc-meta"/></foreignObject></script>` +
+				`<title>Safe Title<iframe src="https://evil.example/title-if"></iframe><meta http-equiv="refresh" content="0;url=https://evil.example/title-meta"/></title>` +
+				`<desc>Safe Desc<form action="https://evil.example/desc-form"></form></desc>` +
+				`<style><!-- </style><iframe src="https://evil.example/cmt"></iframe> --></style>` +
+				`<set attributeName="href" to="/api/ping"/>` +
+				`<circle cx="50" cy="50" r="30" fill="url(https://evil.example/g.svg#x)"/>` +
+				`<rect x="10" y="10" width="20" height="20" filter="url(https://evil.example/f.svg#y)"/></svg></body></html>`,
+			forbidSubstring: []string{
+				`evil.example`,
+				`foreignobject`,
+				`<template`,
+				`<textarea`,
+				`<iframe`,
+				`refresh`,
+				`<form`,
+				`/api/ping`,
+				`xmlns:bad`,
+			},
+			wantExtStripped: true,
+		},
+		{
+			name: "css_obfuscation_hex_escapes_comments_and_image_set",
+			raw: `<!DOCTYPE html><html><head><style>` +
+				`@import"https://evil.example/nospace.css";` +
+				`@\69mport/*x*/"https://evil.example/hex.css";` +
+				`.a{background:u\72l("https://evil.example/a)b.png");}` +
+				`.b{background:image-set("https://evil.example/imgset.png" 1x);}` +
+				`.c{background:-webkit-image-set(url("https://evil.example/wk.png") 1x);}` +
+				`.d{behavior:url(https://evil.example/b.htc);-moz-binding:url(https://evil.example/x.xml);}` +
+				`.e{content:"Kİ";}@IMPORT"https://evil.example/unicode-len.css";.f{background:URL("https://evil.example/unicode-len.png");}` +
+				`</style></head><body>` + minimalSVG + `</body></html>`,
+			forbidSubstring: []string{
+				`evil.example`,
+				`@import`,
+				`image-set`,
+				`behavior`,
+				`-moz-binding`,
+			},
+			wantExtStripped: true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -713,6 +792,26 @@ func TestExtractAndSanitizeAdversarialHTML5CSPBypass(t *testing.T) {
 		}
 		if kb := VerifyKLineBinding(art.HTML, "2247", "2247", ""); kb.Status != "integrated" {
 			t.Fatalf("honest K-line binding regressed: %+v", kb)
+		}
+	})
+
+	t.Run("honest_svg_inline_style_title_desc_button_preserved", func(t *testing.T) {
+		honest := `<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>Pelican Ride</title></head><body>` +
+			`<svg viewBox="0 0 800 500" xmlns="http://www.w3.org/2000/svg">` +
+			`<title>Pelican on Bike</title><desc>Looping animation</desc>` +
+			`<style>/* wheel spin */ .bike > .wheel { animation: spin 2s linear infinite; fill: url(#sky); } @keyframes spin { to { transform: rotate(360deg); } }</style>` +
+			`<defs><linearGradient id="sky"><stop offset="0%" stop-color="#38bdf8"/></linearGradient></defs>` +
+			`<g class="bike"><circle class="wheel" cx="260" cy="360" r="70"/><rect x="490" y="230" width="76" height="30" fill="url(#sky)"/><text x="528" y="250">2247</text></g></svg>` +
+			`<button type="button" id="toggle">Pause</button></body></html>`
+		art := ExtractAndSanitize(honest)
+		if !art.HasSVG || !art.HasAnimation || art.ExternalStripped || art.Repaired {
+			t.Fatalf("honest SVG with inline <svg><style>, <title>, <desc>, <button> was degraded: %+v", art)
+		}
+		assertStrictCSPDOM(t, art.HTML)
+		for _, want := range []string{"Pelican on Bike", "Looping animation", "url(#sky)", "<button", "@keyframes spin"} {
+			if !strings.Contains(art.HTML, want) {
+				t.Fatalf("honest SVG lost %q after sanitization:\n%s", want, art.HTML)
+			}
 		}
 	})
 }

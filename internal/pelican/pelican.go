@@ -223,9 +223,6 @@ var (
 	svgBlockRe       = regexp.MustCompile(`(?is)<svg\b[^>]*>.*?</svg>`)
 	viewBoxRe        = regexp.MustCompile(`(?i)\bviewBox\s*=\s*["']([^"']+)["']`)
 
-	// Sanitizer regexes (CSS @import stripping; HTML/SVG sanitization uses WHATWG HTML5 DOM in sanitize.go)
-	cssImportRe = regexp.MustCompile(`(?i)@import\s+[^;]+;?`)
-
 	// Comment & text extraction regexes
 	htmlCommentRe    = regexp.MustCompile(`(?s)<!--.*?-->`)
 	svgTitleRe       = regexp.MustCompile(`(?is)<title\b[^>]*>.*?</title>`)
