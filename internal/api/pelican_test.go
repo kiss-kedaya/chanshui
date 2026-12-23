@@ -1070,3 +1070,78 @@ func TestPelicanRefusalStopReasonNoteAndAnthropicDeepSeekSkip(t *testing.T) {
 		}
 	}
 }
+
+func TestPelicanGalleryHardensLegacyStoredHTML(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	poisonID := "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+	peerID := "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+
+	// Persist a pre-fix corrupted row (simulating legacy stored HTML where
+	// <head data-x=">"> swallowed the CSP <meta> inside an attribute value).
+	legacyPoison := `<!DOCTYPE html><html><head data-x="><meta http-equiv="Content-Security-Policy" content="` + pelican.StrictCSP + `">">` +
+		`<script>fetch('/api/admin/feedback',{credentials:'include'});</script></head><body>` +
+		`<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="30"/><rect x="10" y="10" width="20" height="20"/></svg></body></html>`
+	feats := pelican.ExtractFeatures(legacyPoison)
+	featJSON, _ := json.Marshal(feats)
+	now := time.Now().UTC()
+	if err := s.store.SavePelicanArtwork(context.Background(), history.PelicanArtwork{
+		ReportID:     poisonID,
+		Model:        "glm-4.6",
+		ModelCanon:   integrity.CanonModel("glm-4.6"),
+		Family:       integrity.ModelFamily("glm-4.6"),
+		CreatedAt:    now.Format(time.RFC3339),
+		ExpiresAt:    now.Add(time.Hour).Unix(),
+		Source:       "web",
+		HasSVG:       true,
+		ElementCount: 2,
+		HTMLBytes:    len(legacyPoison),
+		FeaturesJSON: string(featJSON),
+		HTML:         legacyPoison,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedPelicanArtwork(t, s, peerID, "glm-4.6", "web", samplePelicanHTML("4444", "#dbeafe", "#2563eb"), 95)
+
+	wantPrefix := `<head><meta http-equiv="Content-Security-Policy" content="` + pelican.StrictCSP + `">`
+
+	// 1. Serving the legacy row directly as mine MUST harden its HTML.
+	reqMine := httptest.NewRequest("GET", "/api/reports/"+poisonID+"/pelican", nil)
+	reqMine.SetPathValue("id", poisonID)
+	recMine := httptest.NewRecorder()
+	s.pelicanGallery(recMine, reqMine)
+	if recMine.Code != 200 {
+		t.Fatalf("expected 200 for poison mine gallery, got %d: %s", recMine.Code, recMine.Body.String())
+	}
+	var galMine pelicanGalleryResponse
+	if err := json.Unmarshal(recMine.Body.Bytes(), &galMine); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(galMine.Mine.HTML, wantPrefix) || strings.Contains(galMine.Mine.HTML, "data-x=") {
+		t.Fatalf("pelicanGallery did not harden legacy mine HTML: %s", galMine.Mine.HTML)
+	}
+
+	// 2. Serving the legacy row as a same-model peer MUST also harden its HTML.
+	reqPeer := httptest.NewRequest("GET", "/api/reports/"+peerID+"/pelican", nil)
+	reqPeer.SetPathValue("id", peerID)
+	recPeer := httptest.NewRecorder()
+	s.pelicanGallery(recPeer, reqPeer)
+	if recPeer.Code != 200 {
+		t.Fatalf("expected 200 for peer gallery, got %d: %s", recPeer.Code, recPeer.Body.String())
+	}
+	var galPeer pelicanGalleryResponse
+	if err := json.Unmarshal(recPeer.Body.Bytes(), &galPeer); err != nil {
+		t.Fatal(err)
+	}
+	foundHardenedPeer := false
+	for _, p := range galPeer.Peers {
+		if p.ReportID == poisonID {
+			if !strings.Contains(p.HTML, wantPrefix) || strings.Contains(p.HTML, "data-x=") {
+				t.Fatalf("pelicanGallery did not harden legacy peer HTML: %s", p.HTML)
+			}
+			foundHardenedPeer = true
+		}
+	}
+	if !foundHardenedPeer {
+		t.Fatalf("expected legacy peer %s in same-model gallery peers, got %d peers", poisonID, len(galPeer.Peers))
+	}
+}

@@ -544,7 +544,7 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 			Palette:            sc.palette,
 			KLineStatus:        sc.art.KLineStatus,
 			KLineExpected:      sc.art.KLineExpected,
-			HTML:               htmlByID[sc.art.ReportID],
+			HTML:               pelican.HardenHTML(htmlByID[sc.art.ReportID]),
 		}
 	}
 
@@ -562,7 +562,7 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 		Palette:       minePalette,
 		KLineStatus:   mine.KLineStatus,
 		KLineExpected: mine.KLineExpected,
-		HTML:          mine.HTML,
+		HTML:          pelican.HardenHTML(mine.HTML),
 	}
 	if mineSummary != nil {
 		mineSlide.Ms = mineSummary.Ms
@@ -582,13 +582,18 @@ func (s *Server) pelicanGallery(w http.ResponseWriter, r *http.Request) {
 	}
 	if bestScored != nil && htmlByID[bestScored.art.ReportID] != "" {
 		slide := toSlide(*bestScored)
-		resp.BestMatch = &slide
+		if slide.HTML != "" {
+			resp.BestMatch = &slide
+		}
 	}
 	for _, p := range peerScored {
 		if htmlByID[p.art.ReportID] == "" {
 			continue
 		}
-		resp.Peers = append(resp.Peers, toSlide(p))
+		slide := toSlide(p)
+		if slide.HTML != "" {
+			resp.Peers = append(resp.Peers, slide)
+		}
 	}
 
 	switch {

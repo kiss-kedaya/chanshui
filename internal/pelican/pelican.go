@@ -223,20 +223,8 @@ var (
 	svgBlockRe       = regexp.MustCompile(`(?is)<svg\b[^>]*>.*?</svg>`)
 	viewBoxRe        = regexp.MustCompile(`(?i)\bviewBox\s*=\s*["']([^"']+)["']`)
 
-	// Sanitizer regexes
-	dangerousPairRe = regexp.MustCompile(`(?is)<(iframe|object|embed|applet|form)\b[^>]*>.*?</(iframe|object|embed|applet|form)\s*>`)
-	dangerousSelfRe = regexp.MustCompile(`(?is)<(iframe|object|embed|applet|base|form)\b[^>]*/?>`)
-	metaCSPOrRefRe  = regexp.MustCompile(`(?is)<meta\b[^>]*http-equiv\s*=\s*["']?(?:content-security-policy|refresh)["']?[^>]*>`)
-	extScriptTagRe  = regexp.MustCompile(`(?is)<script\b[^>]*\bsrc\s*=\s*[^>]*>(?:.*?</script\s*>)?`)
-	extScriptSelfRe = regexp.MustCompile(`(?is)<script\b[^>]*\bsrc\s*=\s*[^>]*/\s*>`)
-	extLinkTagRe    = regexp.MustCompile(`(?is)<link\b[^>]*\bhref\s*=\s*["']?(?:https?:|//|ftp:|javascript:)[^>]*>`)
-	cssImportRe     = regexp.MustCompile(`(?i)@import\s+[^;]+;?`)
-	extURLAttrRe    = regexp.MustCompile(`(?i)\b(?:xlink:href|href|src|action|formaction|poster)\s*=\s*(?:"\s*(?:https?:|//|ftp:|javascript:|vbscript:)[^"]*"|'\s*(?:https?:|//|ftp:|javascript:|vbscript:)[^']*'|(?-i:)(?:https?:|//|ftp:|javascript:|vbscript:)[^\s>]+)`)
-	srcdocAttrRe    = regexp.MustCompile(`(?is)\bsrcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
-	animExtURLRe    = regexp.MustCompile(`(?is)(<(?:animate|set)\b[^>]*?\b(?:to|from|values)\s*=\s*)(?:"[^"]*(?:https?:|//|javascript:)[^"]*"|'[^']*(?:https?:|//|javascript:)[^']*')`)
-	extCSSURLRe     = regexp.MustCompile(`(?i)url\(\s*["']?\s*(?:https?:|//|ftp:|javascript:)[^)]*\)`)
-	headOpenRe      = regexp.MustCompile(`(?i)<head\b[^>]*>`)
-	htmlOpenRe      = regexp.MustCompile(`(?i)<html\b[^>]*>`)
+	// Sanitizer regexes (CSS @import stripping; HTML/SVG sanitization uses WHATWG HTML5 DOM in sanitize.go)
+	cssImportRe = regexp.MustCompile(`(?i)@import\s+[^;]+;?`)
 
 	// Comment & text extraction regexes
 	htmlCommentRe    = regexp.MustCompile(`(?s)<!--.*?-->`)
@@ -321,58 +309,25 @@ func ExtractAndSanitize(raw string) SanitizedArtwork {
 		return SanitizedArtwork{}
 	}
 
-	extStripped := false
-	// Strip dangerous tags and external loaders.
-	doc = dangerousPairRe.ReplaceAllString(doc, "")
-	doc = dangerousSelfRe.ReplaceAllString(doc, "")
-	doc = metaCSPOrRefRe.ReplaceAllString(doc, "")
-	if extScriptSelfRe.MatchString(doc) {
-		extStripped = true
-		doc = extScriptSelfRe.ReplaceAllString(doc, "")
-	}
-	if extScriptTagRe.MatchString(doc) {
-		extStripped = true
-		doc = extScriptTagRe.ReplaceAllString(doc, "")
-	}
-	if extLinkTagRe.MatchString(doc) {
-		extStripped = true
-		doc = extLinkTagRe.ReplaceAllString(doc, "")
-	}
-	if cssImportRe.MatchString(doc) {
-		extStripped = true
-		doc = cssImportRe.ReplaceAllString(doc, "")
-	}
-	if srcdocAttrRe.MatchString(doc) {
-		extStripped = true
-		doc = srcdocAttrRe.ReplaceAllString(doc, "")
-	}
-	if animExtURLRe.MatchString(doc) {
-		extStripped = true
-		doc = animExtURLRe.ReplaceAllString(doc, `${1}""`)
-	}
-	doc = extURLAttrRe.ReplaceAllStringFunc(doc, func(m string) string {
-		lower := strings.ToLower(m)
-		if strings.Contains(lower, "www.w3.org/2000/svg") || strings.Contains(lower, "www.w3.org/1999/xlink") {
-			return m
-		}
-		extStripped = true
-		return ""
-	})
-	if extCSSURLRe.MatchString(doc) {
-		extStripped = true
-		doc = extCSSURLRe.ReplaceAllString(doc, "none")
+	// Detect structural truncation (e.g. unbalanced <g>) before HTML5 parsing auto-closes open tags.
+	if !repaired && LooksTruncated(doc) {
+		repaired = true
 	}
 
-	// Inject strict CSP meta tag inside the first active (non-comment) <head>.
-	cspMeta := `<meta http-equiv="Content-Security-Policy" content="` + StrictCSP + `">`
-	masked := maskHTMLComments(doc)
-	if loc := headOpenRe.FindStringIndex(masked); loc != nil {
-		doc = doc[:loc[1]] + cspMeta + doc[loc[1]:]
-	} else if loc := htmlOpenRe.FindStringIndex(masked); loc != nil {
-		doc = doc[:loc[1]] + "<head>" + cspMeta + "</head>" + doc[loc[1]:]
-	} else {
-		doc = "<!DOCTYPE html><html><head>" + cspMeta + "</head><body>" + doc + "</body></html>"
+	// Parse and sanitize through WHATWG HTML5 DOM, stripping dangerous tags/loaders
+	// and injecting StrictCSP as the first element inside an attribute-free <head>.
+	sanitizedDoc, extStripped, ok := sanitizeHTML5(doc)
+	if !ok {
+		truncated := len(doc) > MaxHTMLBytes
+		return SanitizedArtwork{
+			HasSVG:           false,
+			HTMLBytes:        len(doc),
+			ExternalStripped: extStripped,
+			Truncated:        truncated,
+			Repaired:         repaired,
+		}
 	}
+	doc = sanitizedDoc
 
 	truncated := false
 	if len(doc) > MaxHTMLBytes {
@@ -443,12 +398,6 @@ func closeTruncatedHTMLReport(doc string) (string, bool) {
 		repaired = true
 	}
 	return doc, repaired
-}
-
-func maskHTMLComments(doc string) string {
-	return htmlCommentRe.ReplaceAllStringFunc(doc, func(m string) string {
-		return strings.Repeat(" ", len(m))
-	})
 }
 
 func wrapBareSVG(svg string) string {

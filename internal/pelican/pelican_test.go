@@ -4,6 +4,8 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+
+	xhtml "golang.org/x/net/html"
 )
 
 const samplePelicanHTML = `<!DOCTYPE html>
@@ -111,10 +113,11 @@ func TestExtractAndSanitizeHardening(t *testing.T) {
 		t.Fatalf("SVG xmlns was stripped accidentally")
 	}
 
-	// Adversarial comment-masked <head>, unquoted URLs, self-closing ext script, and <animate> external URL.
+	// Adversarial comment-masked <head>, unquoted URLs, SVG self-closing ext script, and <animate> external URL.
 	tricky := `<!DOCTYPE html><html><!-- <head> --><head><title>x</title></head><body>` +
-		`<script src="https://evil.example/a.js"/><a href=https://evil.example/b>x</a>` +
+		`<script src="https://evil.example/a.js"></script><a href=https://evil.example/b>x</a>` +
 		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">` +
+		`<script href="https://evil.example/svg.js"/>` +
 		`<circle cx="50" cy="50" r="20"><animate attributeName="href" to="https://evil.example/c"/></circle>` +
 		`<rect x="1" y="1" width="10" height="10" srcdoc="<b>x</b>"/></svg></body></html>`
 	artTricky := ExtractAndSanitize(tricky)
@@ -484,4 +487,232 @@ func TestVerifyKLineBindingVisibleSVGTextOnly(t *testing.T) {
 	if dynOK.Status != "dynamic_integrated" {
 		t.Fatalf("visible dynamic code must be dynamic_integrated, got %+v", dynOK)
 	}
+}
+
+func assertStrictCSPDOM(t *testing.T, doc string) {
+	t.Helper()
+	root, err := xhtml.Parse(strings.NewReader(doc))
+	if err != nil {
+		t.Fatalf("re-parse sanitized HTML failed: %v", err)
+	}
+	var head *xhtml.Node
+	var cspNode *xhtml.Node
+	seenCSP := false
+	cspCount := 0
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		if n.Type == xhtml.ElementNode {
+			tag := strings.ToLower(n.Data)
+			switch tag {
+			case "head":
+				if head == nil {
+					head = n
+					if len(n.Attr) != 0 {
+						t.Fatalf("<head> must have 0 attributes after sanitization, got %+v\nhtml=%s", n.Attr, doc)
+					}
+					fc := n.FirstChild
+					if fc == nil || fc.Type != xhtml.ElementNode || !strings.EqualFold(fc.Data, "meta") {
+						t.Fatalf("<head>.FirstChild must be CSP <meta>, got %+v\nhtml=%s", fc, doc)
+					}
+					var httpEquiv, content string
+					for _, a := range fc.Attr {
+						switch strings.ToLower(a.Key) {
+						case "http-equiv":
+							httpEquiv = a.Val
+						case "content":
+							content = a.Val
+						}
+					}
+					if !strings.EqualFold(httpEquiv, "Content-Security-Policy") || content != StrictCSP {
+						t.Fatalf("<head>.FirstChild CSP mismatch: http-equiv=%q content=%q\nhtml=%s", httpEquiv, content, doc)
+					}
+					cspNode = fc
+				}
+			case "meta":
+				if n == cspNode {
+					seenCSP = true
+					cspCount++
+				} else {
+					for _, a := range n.Attr {
+						if strings.EqualFold(a.Key, "http-equiv") || strings.EqualFold(a.Key, "scheme") {
+							t.Fatalf("attacker meta http-equiv/scheme leaked: %+v\nhtml=%s", n.Attr, doc)
+						}
+					}
+				}
+			case "script":
+				if !seenCSP {
+					t.Fatalf("<script> appeared BEFORE strict CSP <meta> in DOM order!\nhtml=%s", doc)
+				}
+				for _, a := range n.Attr {
+					k := strings.ToLower(a.Key)
+					if k == "src" || k == "href" {
+						t.Fatalf("external script attribute leaked: %+v\nhtml=%s", n.Attr, doc)
+					}
+					if k == "type" {
+						v := strings.ToLower(strings.TrimSpace(a.Val))
+						if v == "importmap" || v == "speculationrules" {
+							t.Fatalf("blocked script type leaked: %+v\nhtml=%s", n.Attr, doc)
+						}
+					}
+				}
+			case "iframe", "object", "embed", "applet", "base", "form", "link", "noscript", "math", "xmp", "plaintext", "frame", "frameset":
+				t.Fatalf("blocked element <%s> leaked into sanitized DOM\nhtml=%s", tag, doc)
+			}
+			for _, a := range n.Attr {
+				if strings.EqualFold(a.Key, "srcdoc") {
+					t.Fatalf("srcdoc attribute leaked on <%s>\nhtml=%s", tag, doc)
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	if head == nil || cspCount != 1 {
+		t.Fatalf("expected exactly 1 active strict CSP meta inside <head>, got head=%v cspCount=%d\nhtml=%s", head != nil, cspCount, doc)
+	}
+}
+
+func TestExtractAndSanitizeAdversarialHTML5CSPBypass(t *testing.T) {
+	const minimalSVG = `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="30"/><rect x="10" y="10" width="20" height="20"/></svg>`
+
+	cases := []struct {
+		name            string
+		raw             string
+		forbidSubstring []string
+		wantExtStripped bool
+	}{
+		{
+			name: "live_probe_head_attr_double_quote_gt",
+			raw:  `<!DOCTYPE html><html><head data-x=">"><script>fetch('/api/admin/feedback',{credentials:'include'});</script></head><body>` + minimalSVG + `</body></html>`,
+			forbidSubstring: []string{
+				`data-x=`,
+			},
+		},
+		{
+			name: "head_attr_single_quote_gt",
+			raw:  `<!DOCTYPE html><html><head data-x='>'><script>fetch('/api/ping');</script></head><body>` + minimalSVG + `</body></html>`,
+			forbidSubstring: []string{
+				`data-x=`,
+			},
+		},
+		{
+			name: "html_attr_gt_without_head",
+			raw:  `<!DOCTYPE html><html data-x=">"><body><script>fetch('/api/ping');</script>` + minimalSVG + `</body></html>`,
+			forbidSubstring: []string{
+				`data-x=`,
+			},
+		},
+		{
+			name: "script_before_head_fostered",
+			raw:  `<!DOCTYPE html><html><script>fetch('/api/ping');</script><head></head><body>` + minimalSVG + `</body></html>`,
+		},
+		{
+			name: "head_smuggled_inside_title_and_style",
+			raw:  `<!DOCTYPE html><html><title><head></title><style>/* <head> */ @import "/api/ping"; .x{background:url("https://evil.example/bg.png")}</style><script>fetch('/api/ping');</script><body>` + minimalSVG + `</body></html>`,
+			forbidSubstring: []string{
+				`@import`,
+				`evil.example`,
+			},
+			wantExtStripped: true,
+		},
+		{
+			name: "quoted_gt_smuggling_dangerous_tags_and_loaders",
+			raw: `<!DOCTYPE html><html><head>` +
+				`<base data-x=">" href="https://evil.example/">` +
+				`<meta data-x=">" http-equiv="refresh" content="0;url=https://evil.example">` +
+				`<meta data-x=">" http-equiv="Content-Security-Policy" content="default-src *">` +
+				`<link data-x=">" rel="stylesheet" href="/api/ping">` +
+				`<script data-x=">" src="https://evil.example/pwn.js"></script>` +
+				`<script type="importmap">{"imports":{"a":"https://evil.example/a.js"}}</script>` +
+				`<script type="speculationrules">{"prefetch":[{"urls":["/api/ping"]}]}</script>` +
+				`</head><body>` +
+				`<iframe data-x=">" src="https://evil.example/frame"></iframe>` +
+				`<img src="/api/ping">` +
+				`<img src="https://evil.example/?x=www.w3.org/2000/svg">` +
+				`<a href="java&#x09;script:alert(1)">x</a>` +
+				`<noscript><iframe src="https://evil.example/ns"></iframe></noscript>` +
+				`<math><mtext><style></style><iframe src="https://evil.example/m"></iframe></mtext></math>` +
+				`<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">` +
+				`<script xlink:href="https://evil.example/svg.js"/>` +
+				`<image xlink:href="/api/ping"/>` +
+				`<foreignObject><iframe src="https://evil.example/fo"></iframe></foreignObject>` +
+				`<circle cx="50" cy="50" r="30"/><rect x="10" y="10" width="20" height="20"/></svg></body></html>`,
+			forbidSubstring: []string{
+				`evil.example`,
+				`javascript:`,
+				`importmap`,
+				`speculationrules`,
+				`http-equiv="refresh"`,
+				`/api/ping`,
+			},
+			wantExtStripped: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			art := ExtractAndSanitize(tc.raw)
+			if !art.HasSVG {
+				t.Fatalf("expected valid SVG after sanitizing %s, got %+v", tc.name, art)
+			}
+			if tc.wantExtStripped && !art.ExternalStripped {
+				t.Fatalf("expected ExternalStripped=true for %s", tc.name)
+			}
+			assertStrictCSPDOM(t, art.HTML)
+			lower := strings.ToLower(art.HTML)
+			for _, bad := range tc.forbidSubstring {
+				if strings.Contains(lower, strings.ToLower(bad)) {
+					t.Fatalf("%s leaked forbidden substring %q\nhtml=%s", tc.name, bad, art.HTML)
+				}
+			}
+		})
+	}
+
+	t.Run("unclosed_html_body_self_closing_ext_script_fails_closed", func(t *testing.T) {
+		raw := `<!DOCTYPE html><html><head></head><body><script src="https://evil.example/a.js"/>` + minimalSVG + `</body></html>`
+		art := ExtractAndSanitize(raw)
+		if art.HasSVG || !art.ExternalStripped || strings.Contains(strings.ToLower(art.HTML), "evil.example") {
+			t.Fatalf("unclosed HTML <script src=.../> must strip script and fail closed without leaking URL, got %+v", art)
+		}
+	})
+
+	t.Run("harden_legacy_corrupted_stored_html_recovers_csp", func(t *testing.T) {
+		legacyCorrupted := `<!DOCTYPE html><html><head data-x="><meta http-equiv="Content-Security-Policy" content="` + StrictCSP + `">">` +
+			`<script>fetch('/api/admin/feedback',{credentials:'include'});</script></head><body>` + minimalSVG + `</body></html>`
+		hardened := HardenHTML(legacyCorrupted)
+		if hardened == "" {
+			t.Fatalf("HardenHTML returned empty string for legacy corrupted HTML")
+		}
+		assertStrictCSPDOM(t, hardened)
+		if strings.Contains(hardened, "data-x=") {
+			t.Fatalf("HardenHTML did not strip poisoned <head> attribute: %s", hardened)
+		}
+	})
+
+	t.Run("honest_animated_svg_with_inline_script_and_fragments_preserved", func(t *testing.T) {
+		honest := `<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><style>` +
+			`.wheel{animation:spin 2s linear infinite;fill:url(#sky)} @keyframes spin{to{transform:rotate(360deg)}}` +
+			`</style></head><body><svg viewBox="0 0 800 500" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">` +
+			`<defs><linearGradient id="sky"><stop offset="0%" stop-color="#38bdf8"/></linearGradient><g id="spoke"><line x1="0" y1="0" x2="20" y2="20"/></g></defs>` +
+			`<rect width="800" height="500" fill="url(#sky)"/>` +
+			`<circle class="wheel" cx="260" cy="360" r="70"/><use xlink:href="#spoke"/>` +
+			`<image href="data:image/png;base64,iVBORw0KGgo=" width="1" height="1"/>` +
+			`<text x="500" y="250">2247</text></svg>` +
+			`<script>let a=1,b=2;if(a<b && b>0){requestAnimationFrame(()=>{document.querySelector('.wheel').setAttribute('r','70')});}</script></body></html>`
+		art := ExtractAndSanitize(honest)
+		if !art.HasSVG || !art.HasAnimation || art.ExternalStripped || art.Repaired {
+			t.Fatalf("honest SVG was degraded: %+v", art)
+		}
+		assertStrictCSPDOM(t, art.HTML)
+		for _, want := range []string{`lang="zh"`, `viewBox="0 0 800 500"`, `url(#sky)`, `xlink:href="#spoke"`, `data:image/png;base64,`, `a<b && b>0`, `2247`} {
+			if !strings.Contains(art.HTML, want) {
+				t.Fatalf("honest SVG lost %q after sanitization:\n%s", want, art.HTML)
+			}
+		}
+		if kb := VerifyKLineBinding(art.HTML, "2247", "2247", ""); kb.Status != "integrated" {
+			t.Fatalf("honest K-line binding regressed: %+v", kb)
+		}
+	})
 }
