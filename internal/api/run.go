@@ -1940,7 +1940,9 @@ func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Cli
 	var history []gateway.ConversationMessage
 	report := conversationReport{Turns: []convTurn{}}
 	prevTotal := 0
+	prevRead := 0
 	prevWrote := false
+	prevPromptCacheMiss := false
 	wroteBefore := false
 	readFields := false
 
@@ -1973,20 +1975,33 @@ func (s *Server) converse(ctx context.Context, t *Task, q Request, g gateway.Cli
 				// the gateway landed on an account with a different cache.
 				// Exempt retried turns from the upper-bound over-read check because
 				// attempt 1 already wrote this turn's prompt into the same cache.
-				if turn.Read*4 < prevTotal*3 || (!retried && prevWrote && turn.Read*4 > prevTotal*5) {
+				// For implicit paged KV-cache providers (reporting
+				// prompt_cache_hit_tokens + prompt_cache_miss_tokens, e.g. DeepSeek
+				// 512-token 3FS L2 blocks or Kimi 256-token blocks), hitting 100% of
+				// every full page (floor(prevTotal/page)*page) is valid even when
+				// small early prefixes place the page floor below 75%.
+				underRead := turn.Read*4 < prevTotal*3
+				if underRead && m.PromptCacheMissReported && prevPromptCacheMiss && cachecheck.IsPagedPromptCacheHit(turn.Read, prevRead, prevTotal) {
+					underRead = false
+				}
+				overRead := !retried && prevWrote && turn.Read*4 > prevTotal*5
+				if underRead || overRead {
 					turn.Dropped = true
 				}
 			} else if wroteBefore && turn.Read == 0 && turn.Write > 64 {
 				turn.Dropped = true
 			}
 			prevTotal = turn.Read + turn.Write
+			prevRead = turn.Read
 			prevWrote = turn.Write > 64
+			prevPromptCacheMiss = m.PromptCacheMissReported
 			if turn.Write > 64 {
 				wroteBefore = true
 			}
 			readFields = true
 		} else if usable && m.CacheWriteReported && turn.Write > 64 {
 			wroteBefore = true
+			prevPromptCacheMiss = m.PromptCacheMissReported
 		}
 		report.Turns = append(report.Turns, turn)
 	}

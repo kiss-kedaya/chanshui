@@ -92,6 +92,24 @@ func absInt(n int) int {
 	return n
 }
 
+// IsPagedPromptCacheHit reports whether read is a monotonic exact page-floor
+// hit for an implicit paged KV cache (256-token or 512-token KV pages, such as
+// Moonshot/Kimi 256-token blocks or DeepSeek shared 3FS 512-token L2 blocks).
+// Callers MUST gate this strictly to prompt_cache_miss_tokens providers so
+// explicit cache-breakpoint providers (Anthropic) and non-paged gateways never
+// bypass under-read checks.
+func IsPagedPromptCacheHit(read, prevRead, expected int) bool {
+	if read <= 0 || expected <= 0 || read < prevRead || read > expected {
+		return false
+	}
+	for _, page := range [...]int{256, 512} {
+		if read%page == 0 && read == (expected/page)*page {
+			return true
+		}
+	}
+	return false
+}
+
 // FromMetrics checks a serial conversation. When every sample reports cache
 // read and none reports cache write, the last-round rate is read divided by
 // that round's total input. A positive last read passes. A zero last read is
@@ -198,16 +216,18 @@ func FromMetrics(metrics []gateway.Metrics, prefixHash, protocol string, retries
 			}
 			// DeepSeek-style implicit block-paged KV caches report uncached tail
 			// tokens via prompt_cache_miss_tokens (not explicit cache_write
-			// breakpoints) and advance prompt_cache_hit_tokens in 64/128/256-token
+			// breakpoints) and advance prompt_cache_hit_tokens in 64/128/256/512-token
 			// KV pages. A monotonic hit chain whose uncached tail stays within one
-			// KV page (+64 slack) without over-reading or dropping is valid.
+			// KV page (+64 slack, or exact 256/512-token page floor) without
+			// over-reading or dropping is valid.
 			if !pass && promptCacheMissChain &&
 				b.Read > 0 &&
-				b.Read >= a.Read-cacheSlack &&
-				tr.Delta >= -promptCacheMissBlockSlack &&
 				tr.Delta <= cacheSlack &&
 				(b.Total == 0 || b.Read <= b.Total+cacheSlack) {
-				pass = true
+				if (b.Read >= a.Read-cacheSlack && tr.Delta >= -promptCacheMissBlockSlack) ||
+					IsPagedPromptCacheHit(b.Read, a.Read, tr.Expected) {
+					pass = true
+				}
 			}
 			tr.Pass = &pass
 		}

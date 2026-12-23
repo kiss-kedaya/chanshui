@@ -868,6 +868,34 @@ func TestPromptCacheMissBlockAlignedChain(t *testing.T) {
 		}
 	})
 
+	t.Run("official_deepseek_512_l2_page_floor_passes", func(t *testing.T) {
+		// DeepSeek shared 3FS L2 cache serves 512-token pages: 2000 -> 1536 (delta=-464)
+		// and 2026 -> 1536 (delta=-490) are exact 512-token page floors before crossing 2048.
+		m := makeMissChain([][2]int{
+			{0, 2000}, {1536, 490}, {1536, 516}, {2048, 30}, {2048, 56}, {2048, 82},
+		})
+		r := FromMetrics(m, "prefix", "chat", false)
+		if r.Status != "pass" || r.Pass == nil || !*r.Pass {
+			t.Fatalf("expected pass for official 512-token L2 page-floor chain, got status=%s pass=%v delta=%d reason=%s", r.Status, r.Pass, r.Delta, r.Reason)
+		}
+		for _, tr := range r.Transitions {
+			if tr.Pass == nil || !*tr.Pass {
+				t.Fatalf("expected all transitions passing on 512-token page-floor chain, got %+v", tr)
+			}
+		}
+	})
+
+	t.Run("negative_512_page_below_floor_still_fails", func(t *testing.T) {
+		// 1024 on expected 2000 is below floor(2000/512)*512=1536 and must still mismatch.
+		m := makeMissChain([][2]int{
+			{0, 2000}, {1024, 1002}, {1536, 516}, {2048, 30}, {2048, 56}, {2048, 82},
+		})
+		r := FromMetrics(m, "prefix", "chat", false)
+		if r.Status != "mismatch" || r.Pass == nil || *r.Pass {
+			t.Fatalf("below-floor 512-token read (1024 vs floor 1536) must mismatch, got status=%s pass=%v reason=%s", r.Status, r.Pass, r.Reason)
+		}
+	})
+
 	t.Run("negative_explicit_anthropic_write_stale_prefix_still_fails", func(t *testing.T) {
 		// Explicit cache_creation_input_tokens (PromptCacheMissReported=false) with -101/-172 delta must STILL fail.
 		m := []gateway.Metrics{
