@@ -781,3 +781,94 @@ func TestCheckZeroesScoreOnSyntheticTamperShim(t *testing.T) {
 		})
 	}
 }
+
+func TestIsSyntheticTamperShimTruncatedDetailZeroFPAndShortShimAntiEvasion(t *testing.T) {
+	// Negative (0 FP): verbose honest relay 400 truncated by legacy 280-rune
+	// safeDetail right inside "(r…" must NOT trigger wrapper-split forgery.
+	truncatedHonest := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. (r…"
+	tempWithReqID := "上游不接受当前模型或接口路径（HTTP 400）\nHTTP 400 invalid_request_error This model rejected a sampling parameter. Check temperature, top_p and top_k and remove unsupported fields. (request id: 20261223011639258930123)"
+	if reason, forged := IsSyntheticTamperShim(truncatedHonest, tempWithReqID); forged {
+		t.Fatalf("truncated verbose honest 400 must not trigger synthetic shim, got %q", reason)
+	}
+
+	fc := &fakeCaller{
+		first: Metrics{Status: 200, ThinkLen: 400, SigLen: len(testValidSig), ThinkingText: "step by step", Signature: testValidSig},
+		replay: func(req CallRequest) (Metrics, error) {
+			if req.Temperature != nil {
+				return Metrics{Status: 400, Err: tempWithReqID}, nil
+			}
+			if req.Replay != nil && req.Replay.Signature == testValidSig {
+				return Metrics{Status: 200, Answer: "I'm Claude, made by Anthropic."}, nil
+			}
+			return Metrics{Status: 400, Err: truncatedHonest}, nil
+		},
+	}
+	v, err := Check(context.Background(), fc, "claude-opus-5-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.SigForged || !v.Pass || v.Score != 12 || !v.TamperRejected {
+		t.Fatalf("honest truncated verbose 400 should pass 12/12, got %+v", v)
+	}
+
+	// Positive (anti-evasion): a short synthetic shim manually appending "…"
+	// (<280 runes) must still trigger wrapper-split detection.
+	shortShimWithEllipsis := "上游拒绝请求参数，请核对模型及接口兼容性（HTTP 400）\nHTTP 400 invalid_request_error thinking signature verifier unavailable…"
+	if _, forged := IsSyntheticTamperShim(shortShimWithEllipsis, tempWithReqID); !forged {
+		t.Fatalf("short synthetic shim ending with ellipsis must still be caught")
+	}
+
+	// Positive (Rule 2 priority): confirmed synthetic suffix still triggers
+	// even if the message is >280 runes and ends with "…".
+	longRule2 := "HTTP 400 invalid_request_error Invalid `signature` in `thinking` block. Return the original signed block unchanged. " + strings.Repeat("padding text ", 18) + "…"
+	if _, forged := IsSyntheticTamperShim(longRule2, tempWithReqID); !forged {
+		t.Fatalf("Rule 2 synthetic suffix must still be caught even when truncated")
+	}
+}
+
+func TestReconcileSyntheticTamperShim(t *testing.T) {
+	truncatedHonest := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. (r…"
+	tempWithReqID := "上游不接受当前模型或接口路径（HTTP 400）\nHTTP 400 invalid_request_error This model rejected a sampling parameter. Check temperature, top_p and top_k and remove unsupported fields. (request id: 20261223011639258930123)"
+
+	vHonest := Verdict{
+		MaxScore:            12,
+		ThinkLen:            570,
+		ThinkingText:        "step by step",
+		SignaturePresent:    true,
+		Signature:           testValidSig,
+		SigLen:              len(testValidSig),
+		SigClass:            "标准信封（无时间戳，密文 320 字节）",
+		SigFieldCount:       5,
+		Source:              "Q6",
+		OriginalReplay:      true,
+		SelfReport:          "I'm Claude, an AI assistant made by Anthropic.",
+		FamilyConsistent:    true,
+		TamperStatus:        400,
+		TamperError:         truncatedHonest,
+		TemperatureRejected: true,
+		TemperatureError:    tempWithReqID,
+		SigForged:           true,
+		SigForgeReason:      syntheticWrapperSplitReason,
+	}
+	if !ReconcileSyntheticTamperShim(&vHonest) {
+		t.Fatalf("expected truncated honest verdict to reconcile")
+	}
+	if vHonest.SigForged || vHonest.SigForgeReason != "" || vHonest.Score != 12 || !vHonest.Pass || !vHonest.TamperRejected || vHonest.AwSB == nil {
+		t.Fatalf("unexpected reconciled honest verdict: %+v", vHonest)
+	}
+
+	// Real short synthetic shim must remain untouched.
+	vRealShim := vHonest
+	vRealShim.SigForged = true
+	vRealShim.SigForgeReason = syntheticWrapperSplitReason
+	vRealShim.Score = 0
+	vRealShim.Pass = false
+	vRealShim.TamperRejected = false
+	vRealShim.TamperError = "上游拒绝请求参数，请核对模型及接口兼容性（HTTP 400）\nHTTP 400 invalid_request_error thinking signature verifier unavailable"
+	if ReconcileSyntheticTamperShim(&vRealShim) {
+		t.Fatalf("real short synthetic shim must not reconcile")
+	}
+	if !vRealShim.SigForged || vRealShim.Score != 0 {
+		t.Fatalf("real short shim state mutated: %+v", vRealShim)
+	}
+}

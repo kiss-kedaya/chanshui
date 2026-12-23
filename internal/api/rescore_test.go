@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -639,4 +640,131 @@ func TestRescoreClearsLegacyPelicanTemplateCloneAndUnflags(t *testing.T) {
 
 func gatewayMetricsForTest(answer string, ms int64) gateway.Metrics {
 	return gateway.Metrics{Answer: answer, Ms: ms, Status: 200}
+}
+
+func rescoreValidV4SigForTest() string {
+	pbVarint := func(tag int, v uint64) []byte {
+		out := []byte{byte(tag << 3)}
+		for v >= 0x80 {
+			out = append(out, byte(v)|0x80)
+			v >>= 7
+		}
+		return append(out, byte(v))
+	}
+	pbBytes := func(tag int, b []byte) []byte {
+		out := []byte{byte((tag << 3) | 2)}
+		v := uint64(len(b))
+		for v >= 0x80 {
+			out = append(out, byte(v)|0x80)
+			v >>= 7
+		}
+		out = append(out, byte(v))
+		return append(out, b...)
+	}
+	hdr := append(pbVarint(1, 20), pbVarint(3, 2)...)
+	hdr = append(hdr, pbVarint(7, 1)...)
+	hdr = append(hdr, pbBytes(8, []byte("thinking"))...)
+	cipher := make([]byte, 320)
+	for i := range cipher {
+		cipher[i] = byte(0x80 + (i*31)%113)
+	}
+	payload := pbBytes(1, hdr)
+	payload = append(payload, pbBytes(2, make([]byte, 12))...)
+	payload = append(payload, pbBytes(3, make([]byte, 12))...)
+	payload = append(payload, pbBytes(4, make([]byte, 48))...)
+	payload = append(payload, pbBytes(5, cipher)...)
+	outer := append(pbVarint(1, 4), pbBytes(2, payload)...)
+	outer = append(outer, pbVarint(3, 1)...)
+	return base64.StdEncoding.EncodeToString(outer)
+}
+
+func TestRescoreExoneratesTruncatedThinkingShimAndKeepsRealShim(t *testing.T) {
+	db := openRescoreDB(t)
+	sig := rescoreValidV4SigForTest()
+	truncatedHonest := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. (r…"
+	realShortShim := "上游拒绝请求参数，请核对模型及接口兼容性（HTTP 400）\nHTTP 400 invalid_request_error thinking signature verifier unavailable"
+	tempWithReqID := "上游不接受当前模型或接口路径（HTTP 400）\nHTTP 400 invalid_request_error This model rejected a sampling parameter. Check temperature, top_p and top_k and remove unsupported fields. (request id: 20261223011639258930123)"
+	strict15of17 := make([]any, 0, 17)
+	for i := 0; i < 15; i++ {
+		strict15of17 = append(strict15of17, map[string]any{"name": fmt.Sprintf("chk_%d", i), "pass": true, "status": 400})
+	}
+	strict15of17 = append(strict15of17,
+		map[string]any{"name": "count_tokens", "pass": false, "status": 404},
+		map[string]any{"name": "beta_docs_link", "pass": false, "status": 400},
+	)
+	seedThinking := func(tamperErr string) map[string]any {
+		return map[string]any{
+			"score": 0, "max_score": 12, "pass": false,
+			"think_len": 570, "thinking_text": "step by step",
+			"signature_present": true, "signature": sig, "sig_len": len(sig),
+			"sig_class": "标准信封（无时间戳，密文 320 字节）", "sig_field_count": 5,
+			"source": "Q6", "original_replay": true,
+			"self_report": "I'm Claude, an AI assistant made by Anthropic.", "family_consistent": true,
+			"tamper_status": 400, "tamper_rejected": false, "tamper_error": tamperErr,
+			"temperature_rejected": true, "temperature_error": tempWithReqID,
+			"sig_forged": true, "sig_forge_reason": "同阶段拒签报错封装与上游温度报错分裂（疑似本地拦截垫片）",
+			"strictness": strict15of17,
+		}
+	}
+	storedAC := &AntiCheatVerdict{
+		Detected:       true,
+		ConfirmedCount: 2,
+		PenalizedParts: []string{"strictness", "thinking"},
+		Signals: []AntiCheatSignal{
+			{Code: "thinking_forged_sig", Section: "thinking", Severity: "confirmed", Title: "伪造思维链签名", Detail: "同阶段拒签报错封装与上游温度报错分裂（疑似本地拦截垫片）"},
+			{Code: "thinking_shim_forged_400", Section: "thinking", Severity: "confirmed", Title: "伪造篡改拒签垫片", Detail: "同阶段拒签报错封装与上游温度报错分裂（疑似本地拦截垫片）"},
+		},
+	}
+
+	honestID := "f3000000000000000000000000000001"
+	honestRaw, honestOldScore := rescoreVerdictJSON(t, rescoreTestModel, honestEvidence(701), func(v *Verdict) {
+		v.Vision = map[string]any{"score": 100, "max": 100, "recognized": true, "recognized_score": 50, "answer_score": 50}
+		v.Web = map[string]any{"pass": true}
+		v.Thinking = seedThinking(truncatedHonest)
+		v.AntiCheat = storedAC
+	})
+	seedRescoreRow(t, db, honestID, "web", "2026-12-23T01:15:40Z", rescoreTestModel, honestRaw, honestOldScore)
+
+	shimID := "f3000000000000000000000000000002"
+	shimRaw, shimOldScore := rescoreVerdictJSON(t, rescoreTestModel, honestEvidence(801), func(v *Verdict) {
+		v.Vision = map[string]any{"score": 100, "max": 100, "recognized": true, "recognized_score": 50, "answer_score": 50}
+		v.Web = map[string]any{"pass": true}
+		v.Thinking = seedThinking(realShortShim)
+		v.AntiCheat = storedAC
+	})
+	seedRescoreRow(t, db, shimID, "web", "2026-12-23T01:16:40Z", rescoreTestModel, shimRaw, shimOldScore)
+
+	_, diffs := runRescoreForTest(t, db, RescoreModeAntiCheat, true)
+	dh := diffs[honestID]
+	if dh.Decision != "write" || !hasCode(dh.Removed, "thinking_forged_sig") || !hasCode(dh.Removed, "thinking_shim_forged_400") {
+		t.Fatalf("expected honest truncated-detail row exonerated, got %+v", dh)
+	}
+	if dh.NewScore == nil || *dh.NewScore != 99 || honestOldScore >= 90 {
+		t.Fatalf("expected score %d -> 99, got %+v", honestOldScore, dh)
+	}
+	vAfter, afterScore := loadVerdict(t, db, honestID)
+	if afterScore == nil || *afterScore != 99 {
+		t.Fatalf("persisted total_score = %v, want 99", afterScore)
+	}
+	if _, hasAC := vAfter["anticheat"]; hasAC {
+		t.Fatalf("expected anticheat cleared, got %+v", vAfter["anticheat"])
+	}
+	thAfter, _ := vAfter["thinking"].(map[string]any)
+	if thAfter["score"] != float64(12) || thAfter["pass"] != true || thAfter["sig_forged"] == true {
+		t.Fatalf("expected reconciled thinking 12/12 pass, got %+v", thAfter)
+	}
+
+	if ds, found := diffs[shimID]; found {
+		t.Fatalf("real short synthetic shim must stay unchanged, got diff %+v", ds)
+	}
+	vShimAfter, shimAfterScore := loadVerdict(t, db, shimID)
+	if shimAfterScore == nil || *shimAfterScore != shimOldScore {
+		t.Fatalf("real short shim score mutated: %v != %d", shimAfterScore, shimOldScore)
+	}
+	if acShim, _ := vShimAfter["anticheat"].(map[string]any); acShim == nil || acShim["detected"] != true {
+		t.Fatalf("real short shim must remain flagged in anticheat: %+v", vShimAfter["anticheat"])
+	}
+	if thShim, _ := vShimAfter["thinking"].(map[string]any); thShim == nil || thShim["sig_forged"] != true || thShim["score"] != float64(0) {
+		t.Fatalf("real short shim thinking must stay forged/0: %+v", vShimAfter["thinking"])
+	}
 }

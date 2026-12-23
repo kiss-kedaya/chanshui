@@ -530,6 +530,8 @@ func FriendlyError(status int, reason string, attempts int) string {
 
 var secretDetail = regexp.MustCompile(`(?i)sk-[A-Za-z0-9_-]{8,}|bearer\s+\S+|api[_-]?key["'\s:=]+\S+`)
 
+const safeDetailMaxRunes = 380
+
 func safeDetail(reason string) string {
 	text := strings.Join(strings.Fields(strings.TrimSpace(reason)), " ")
 	if text == "" {
@@ -537,8 +539,36 @@ func safeDetail(reason string) string {
 	}
 	text = Redact(secretDetail.ReplaceAllString(text, "[已隐藏]"))
 	runes := []rune(text)
-	if len(runes) > 280 {
-		text = string(runes[:280]) + "…"
+	if len(runes) <= safeDetailMaxRunes {
+		return text
 	}
-	return text
+	// Preserve a trailing relay "(request id: ...)" suffix when truncating
+	// verbose upstream errors so downstream wrapper-split checks and operators
+	// do not lose the request ID.
+	if suffix := trailingRequestIDSuffix(text); suffix != "" {
+		sRunes := []rune(suffix)
+		prefixMax := safeDetailMaxRunes - len(sRunes) - 2
+		if prefixMax > 0 && prefixMax < len(runes)-len(sRunes) {
+			return strings.TrimRight(string(runes[:prefixMax]), " ") + "… " + suffix
+		}
+	}
+	return string(runes[:safeDetailMaxRunes]) + "…"
+}
+
+func trailingRequestIDSuffix(text string) string {
+	lower := strings.ToLower(text)
+	idx := strings.LastIndex(lower, "(request id:")
+	if idx < 0 {
+		return ""
+	}
+	tail := strings.TrimSpace(text[idx:])
+	closeIdx := strings.IndexByte(tail, ')')
+	if closeIdx < 0 || len([]rune(tail[closeIdx+1:])) > 8 {
+		return ""
+	}
+	suffix := tail[:closeIdx+1]
+	if len([]rune(suffix)) > 64 {
+		return ""
+	}
+	return suffix
 }

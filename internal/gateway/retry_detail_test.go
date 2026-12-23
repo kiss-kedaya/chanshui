@@ -63,3 +63,41 @@ func TestFriendlyErrorStreamTruncationIsNotUpstream5xx(t *testing.T) {
 		t.Fatalf("断流不该报成上游侧故障: %q", got)
 	}
 }
+
+func TestFriendlyErrorPreservesTrailingRequestIDOnVerbose400(t *testing.T) {
+	reqID := "(request id: 202612230116392589301238268d9d6AbCdEf)"
+	verbose := "HTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. " + reqID
+	got := FriendlyError(400, verbose, 1)
+	_, detail, ok := strings.Cut(got, "\n")
+	if !ok {
+		t.Fatalf("missing detail: %q", got)
+	}
+	if !strings.Contains(detail, reqID) {
+		t.Fatalf("verbose 400 lost trailing request id: %q", detail)
+	}
+	if strings.HasSuffix(detail, "…") {
+		t.Fatalf("335-rune verbose 400 should not be truncated: %q", detail)
+	}
+
+	veryLong := "HTTP 400 invalid_request_error " + strings.Repeat("signature context validation guidance ", 14) + "bearer secret-token-value " + reqID
+	gotLong := FriendlyError(400, veryLong, 1)
+	_, detailLong, ok := strings.Cut(gotLong, "\n")
+	if !ok {
+		t.Fatalf("missing detail on veryLong: %q", gotLong)
+	}
+	if len([]rune(detailLong)) > safeDetailMaxRunes {
+		t.Fatalf("veryLong detail exceeded cap %d: len=%d %q", safeDetailMaxRunes, len([]rune(detailLong)), detailLong)
+	}
+	if !strings.HasSuffix(detailLong, "… "+reqID) {
+		t.Fatalf("veryLong detail must preserve trailing request id: %q", detailLong)
+	}
+	if strings.Contains(detailLong, "secret-token-value") {
+		t.Fatalf("secret leaked in veryLong detail: %q", detailLong)
+	}
+
+	noIDLong := "HTTP 400 invalid_request_error " + strings.Repeat("verbose validation hint ", 22)
+	_, detailNoID, ok := strings.Cut(FriendlyError(400, noIDLong, 1), "\n")
+	if !ok || !strings.HasSuffix(detailNoID, "…") || len([]rune(detailNoID)) != safeDetailMaxRunes+1 {
+		t.Fatalf("expected plain truncation at %d+1 runes, got len=%d %q", safeDetailMaxRunes, len([]rune(detailNoID)), detailNoID)
+	}
+}

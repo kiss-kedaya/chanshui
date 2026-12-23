@@ -80,6 +80,36 @@ func TestAntiCheatThinkingShimForged400BareAndWrapperSplitPattern(t *testing.T) 
 	}
 }
 
+func TestAntiCheatThinkingShimTruncatedVerboseErrorZeroFP(t *testing.T) {
+	truncatedHonest := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. (r…"
+	tempWithReqID := "上游不接受当前模型或接口路径（HTTP 400）\nHTTP 400 invalid_request_error This model rejected a sampling parameter. Check temperature, top_p and top_k and remove unsupported fields. (request id: 20261223011639258930123)"
+
+	vHonest := Verdict{
+		Thinking: map[string]any{
+			"score":             12,
+			"max_score":         12,
+			"tamper_error":      truncatedHonest,
+			"temperature_error": tempWithReqID,
+		},
+	}
+	if ac := evaluateAntiCheat(vHonest, "claude-opus-5-5"); ac != nil && ac.Detected {
+		t.Fatalf("truncated verbose honest 400 must not trigger anticheat, got %+v", ac)
+	}
+
+	vShortShim := Verdict{
+		Thinking: map[string]any{
+			"score":             12,
+			"max_score":         12,
+			"tamper_error":      "上游拒绝请求参数，请核对模型及接口兼容性（HTTP 400）\nHTTP 400 invalid_request_error thinking signature verifier unavailable…",
+			"temperature_error": tempWithReqID,
+		},
+	}
+	ac := evaluateAntiCheat(vShortShim, "claude-opus-5-5")
+	if ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "thinking_shim_forged_400") {
+		t.Fatalf("short synthetic shim with ellipsis must still trigger thinking_shim_forged_400, got %+v", ac)
+	}
+}
+
 func TestAntiCheatIdentityModelSplitAndCrossStagePoolMismatch(t *testing.T) {
 	t.Run("identity_signals_split", func(t *testing.T) {
 		v := Verdict{
