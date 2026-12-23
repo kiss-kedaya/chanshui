@@ -734,6 +734,21 @@ func TestRescoreExoneratesTruncatedThinkingShimAndKeepsRealShim(t *testing.T) {
 	})
 	seedRescoreRow(t, db, shimID, "web", "2026-12-23T01:16:40Z", rescoreTestModel, shimRaw, shimOldScore)
 
+	// Post-v0.1.172 padded 381-rune shim without request id must be caught, not exonerated.
+	paddedShim := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. Please remove the prefill and resend the complete request including every signed thinking block exactl…"
+	paddedID := "f3000000000000000000000000000003"
+	paddedRaw, paddedOldScore := rescoreVerdictJSON(t, rescoreTestModel, honestEvidence(901), func(v *Verdict) {
+		v.Vision = map[string]any{"score": 100, "max_score": 100, "recognized": true, "recognized_score": 50, "answer_score": 50}
+		v.Web = map[string]any{"pass": true}
+		v.Thinking = map[string]any{
+			"score": 12, "max_score": 12, "pass": true,
+			"tamper_status": 400, "tamper_rejected": true, "tamper_error": paddedShim,
+			"temperature_rejected": true, "temperature_error": tempWithReqID,
+			"strictness": strict15of17,
+		}
+	})
+	seedRescoreRow(t, db, paddedID, "web", "2026-12-23T02:51:00Z", rescoreTestModel, paddedRaw, paddedOldScore)
+
 	_, diffs := runRescoreForTest(t, db, RescoreModeAntiCheat, true)
 	dh := diffs[honestID]
 	if dh.Decision != "write" || !hasCode(dh.Removed, "thinking_forged_sig") || !hasCode(dh.Removed, "thinking_shim_forged_400") {
@@ -766,5 +781,10 @@ func TestRescoreExoneratesTruncatedThinkingShimAndKeepsRealShim(t *testing.T) {
 	}
 	if thShim, _ := vShimAfter["thinking"].(map[string]any); thShim == nil || thShim["sig_forged"] != true || thShim["score"] != float64(0) {
 		t.Fatalf("real short shim thinking must stay forged/0: %+v", vShimAfter["thinking"])
+	}
+
+	dp, foundPadded := diffs[paddedID]
+	if !foundPadded || dp.Decision != "write" || !hasCode(dp.Added, "thinking_shim_forged_400") || dp.NewScore == nil || *dp.NewScore >= paddedOldScore {
+		t.Fatalf("post-v0.1.172 padded 381-rune shim must be flagged by rescore, got found=%v diff=%+v", foundPadded, dp)
 	}
 }

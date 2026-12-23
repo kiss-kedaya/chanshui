@@ -100,4 +100,10 @@ func TestFriendlyErrorPreservesTrailingRequestIDOnVerbose400(t *testing.T) {
 	if !ok || !strings.HasSuffix(detailNoID, "…") || len([]rune(detailNoID)) != safeDetailMaxRunes+1 {
 		t.Fatalf("expected plain truncation at %d+1 runes, got len=%d %q", safeDetailMaxRunes, len([]rune(detailNoID)), detailNoID)
 	}
+
+	sseWrappedLong := `HTTP 400 data: {"error":{"type":"invalid_request_error","message":"` + strings.Repeat("verbose thinking signature check ", 15) + reqID + `"},"type":"error"}`
+	_, detailSSE, ok := strings.Cut(FriendlyError(400, sseWrappedLong, 1), "\n")
+	if !ok || !strings.HasSuffix(detailSSE, "… "+reqID) || len([]rune(detailSSE)) > safeDetailMaxRunes {
+		t.Fatalf("SSE-wrapped verbose 400 must preserve trailing request id within cap: len=%d %q", len([]rune(detailSSE)), detailSSE)
+	}
 }

@@ -197,6 +197,9 @@ type antiCheatOptions struct {
 	// trap existed: a lone trap-1 that now fails with a tampered/spliced
 	// anchor would have triggered trap-2 under current code.
 	legacySingleTrap bool
+	// legacyTruncatedTamperErr applies only to pre-v0.1.172 historical rescores
+	// where legacy 280-rune safeDetail truncation could chop "(request id: ...)".
+	legacyTruncatedTamperErr bool
 	// telemetry holds zero-cost wire events captured during a live audit run.
 	telemetry []gateway.ProbeCallEvent
 }
@@ -283,7 +286,7 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 		if th.ReplayConfessed || thinking.ConfessesLocalReplay(th.SelfReport) {
 			add("thinking_replay_confession", "thinking", "自述暴露本地回放服务", "续轮自述："+clipAntiCheat(th.SelfReport, 120))
 		}
-		if reason, forged := thinking.IsSyntheticTamperShim(th.TamperError, th.TemperatureError); forged {
+		if reason, forged := thinking.IsSyntheticTamperShimWithLegacyTrunc(th.TamperError, th.TemperatureError, opts.legacyTruncatedTamperErr); forged {
 			add("thinking_shim_forged_400", "thinking", "伪造篡改拒签垫片", reason)
 			if hasSignalCode(signals, "thinking_shim_forged_400") {
 				penalized["strictness"] = true

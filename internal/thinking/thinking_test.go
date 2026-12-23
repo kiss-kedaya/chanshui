@@ -783,12 +783,13 @@ func TestCheckZeroesScoreOnSyntheticTamperShim(t *testing.T) {
 }
 
 func TestIsSyntheticTamperShimTruncatedDetailZeroFPAndShortShimAntiEvasion(t *testing.T) {
-	// Negative (0 FP): verbose honest relay 400 truncated by legacy 280-rune
-	// safeDetail right inside "(r…" must NOT trigger wrapper-split forgery.
-	truncatedHonest := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. (r…"
 	tempWithReqID := "上游不接受当前模型或接口路径（HTTP 400）\nHTTP 400 invalid_request_error This model rejected a sampling parameter. Check temperature, top_p and top_k and remove unsupported fields. (request id: 20261223011639258930123)"
-	if reason, forged := IsSyntheticTamperShim(truncatedHonest, tempWithReqID); forged {
-		t.Fatalf("truncated verbose honest 400 must not trigger synthetic shim, got %q", reason)
+
+	// Negative (0 FP on live path): verbose honest relay 400 carrying trailing
+	// "(request id: ...)" (preserved by safeDetail even when >380 runes) must pass 12/12.
+	honestPreserved := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. (request id: 20261223011639258930123)"
+	if reason, forged := IsSyntheticTamperShim(honestPreserved, tempWithReqID); forged {
+		t.Fatalf("honest verbose 400 with preserved request id must not trigger synthetic shim, got %q", reason)
 	}
 
 	fc := &fakeCaller{
@@ -800,7 +801,7 @@ func TestIsSyntheticTamperShimTruncatedDetailZeroFPAndShortShimAntiEvasion(t *te
 			if req.Replay != nil && req.Replay.Signature == testValidSig {
 				return Metrics{Status: 200, Answer: "I'm Claude, made by Anthropic."}, nil
 			}
-			return Metrics{Status: 400, Err: truncatedHonest}, nil
+			return Metrics{Status: 400, Err: honestPreserved}, nil
 		},
 	}
 	v, err := Check(context.Background(), fc, "claude-opus-5-5")
@@ -808,7 +809,30 @@ func TestIsSyntheticTamperShimTruncatedDetailZeroFPAndShortShimAntiEvasion(t *te
 		t.Fatal(err)
 	}
 	if v.SigForged || !v.Pass || v.Score != 12 || !v.TamperRejected {
-		t.Fatalf("honest truncated verbose 400 should pass 12/12, got %+v", v)
+		t.Fatalf("honest verbose 400 with request id should pass 12/12, got %+v", v)
+	}
+
+	// Positive (anti-evasion on LIVE path): padded >380-rune synthetic shim
+	// without "(request id: ...)" clipped by safeDetail to 381 runes ending in "…"
+	// MUST STILL BE CAUGHT (regression for live red-team bypass).
+	padded381Shim := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. Please remove the prefill and resend the complete request including every signed thinking block exactl…"
+	if _, forged := IsSyntheticTamperShim(padded381Shim, tempWithReqID); !forged {
+		t.Fatalf("live padded 381-rune synthetic shim without request id must be caught")
+	}
+	// Even under legacy rescore flag, a 381-rune padded shim is NOT a legacy 281-rune clip.
+	if _, forged := IsSyntheticTamperShimWithLegacyTrunc(padded381Shim, tempWithReqID, true); !forged {
+		t.Fatalf("381-rune padded shim must be caught even with legacy 280-rune rescore flag")
+	}
+
+	// Positive (anti-evasion on LIVE path): crafted 281-rune shim ending in "…"
+	// without request id MUST STILL BE CAUGHT on live traffic, while legacy
+	// pre-v0.1.172 rescore exempts exact 281-rune clips.
+	legacy281Trunc := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. (r…"
+	if _, forged := IsSyntheticTamperShim(legacy281Trunc, tempWithReqID); !forged {
+		t.Fatalf("live path must not exempt 281-rune ellipsis string without request id")
+	}
+	if reason, forged := IsSyntheticTamperShimWithLegacyTrunc(legacy281Trunc, tempWithReqID, true); forged {
+		t.Fatalf("legacy pre-v0.1.172 281-rune truncated honest 400 must be exempted in rescore, got %q", reason)
 	}
 
 	// Positive (anti-evasion): a short synthetic shim manually appending "…"
@@ -819,10 +843,10 @@ func TestIsSyntheticTamperShimTruncatedDetailZeroFPAndShortShimAntiEvasion(t *te
 	}
 
 	// Positive (Rule 2 priority): confirmed synthetic suffix still triggers
-	// even if the message is >280 runes and ends with "…".
-	longRule2 := "HTTP 400 invalid_request_error Invalid `signature` in `thinking` block. Return the original signed block unchanged. " + strings.Repeat("padding text ", 18) + "…"
-	if _, forged := IsSyntheticTamperShim(longRule2, tempWithReqID); !forged {
-		t.Fatalf("Rule 2 synthetic suffix must still be caught even when truncated")
+	// even if the message is 281 runes and ends with "…" under legacy rescore.
+	longRule2 := "HTTP 400 invalid_request_error Invalid `signature` in `thinking` block. Return the original signed block unchanged. " + strings.Repeat("x", 164) + "…"
+	if _, forged := IsSyntheticTamperShimWithLegacyTrunc(longRule2, tempWithReqID, true); !forged {
+		t.Fatalf("Rule 2 synthetic suffix must still be caught even at 281 runes")
 	}
 }
 

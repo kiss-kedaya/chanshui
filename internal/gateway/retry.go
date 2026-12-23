@@ -563,11 +563,11 @@ func trailingRequestIDSuffix(text string) string {
 	}
 	tail := strings.TrimSpace(text[idx:])
 	closeIdx := strings.IndexByte(tail, ')')
-	if closeIdx < 0 || len([]rune(tail[closeIdx+1:])) > 8 {
+	if closeIdx < 0 || len([]rune(tail[closeIdx+1:])) > 48 {
 		return ""
 	}
 	suffix := tail[:closeIdx+1]
-	if len([]rune(suffix)) > 64 {
+	if len([]rune(suffix)) > 80 {
 		return ""
 	}
 	return suffix

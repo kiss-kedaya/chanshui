@@ -81,19 +81,51 @@ func TestAntiCheatThinkingShimForged400BareAndWrapperSplitPattern(t *testing.T) 
 }
 
 func TestAntiCheatThinkingShimTruncatedVerboseErrorZeroFP(t *testing.T) {
-	truncatedHonest := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. (r…"
+	legacy281Trunc := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. (r…"
+	padded381Shim := "上游不接受当前工具调用参数，已停止重复发送相同参数（HTTP 400）\nHTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. Please remove the prefill and resend the complete request including every signed thinking block exactl…"
+	honestPreserved := gateway.FriendlyError(400, "HTTP 400 invalid_request_error Claude could not verify a previous thinking signature. Preserve the model, tools and full history. Concatenate all signature_delta fragments in order for each block. If the history is incomplete, start a new conversation with a text summary only. (request id: 20261223011639258930123)", 1)
 	tempWithReqID := "上游不接受当前模型或接口路径（HTTP 400）\nHTTP 400 invalid_request_error This model rejected a sampling parameter. Check temperature, top_p and top_k and remove unsupported fields. (request id: 20261223011639258930123)"
 
+	// Live honest verbose 400 with request id preserved by safeDetail -> 0 FP.
 	vHonest := Verdict{
 		Thinking: map[string]any{
 			"score":             12,
 			"max_score":         12,
-			"tamper_error":      truncatedHonest,
+			"tamper_error":      honestPreserved,
 			"temperature_error": tempWithReqID,
 		},
 	}
 	if ac := evaluateAntiCheat(vHonest, "claude-opus-5-5"); ac != nil && ac.Detected {
-		t.Fatalf("truncated verbose honest 400 must not trigger anticheat, got %+v", ac)
+		t.Fatalf("live honest verbose 400 with request id must not trigger anticheat, got %+v", ac)
+	}
+
+	// Live padded 381-rune synthetic shim without request id -> MUST BE CAUGHT.
+	vPadded := Verdict{
+		Thinking: map[string]any{
+			"score":             12,
+			"max_score":         12,
+			"tamper_error":      padded381Shim,
+			"temperature_error": tempWithReqID,
+		},
+	}
+	if ac := evaluateAntiCheat(vPadded, "claude-opus-5-5"); ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "thinking_shim_forged_400") {
+		t.Fatalf("live padded 381-rune shim without request id must trigger thinking_shim_forged_400, got %+v", ac)
+	}
+
+	// Legacy pre-v0.1.172 rescore with exact 281-rune clip -> 0 FP; 381-rune still caught.
+	vLegacy281 := Verdict{
+		Thinking: map[string]any{
+			"score":             12,
+			"max_score":         12,
+			"tamper_error":      legacy281Trunc,
+			"temperature_error": tempWithReqID,
+		},
+	}
+	if ac := evaluateAntiCheatCore(vLegacy281, "claude-opus-5-5", nil, antiCheatOptions{legacyTruncatedTamperErr: true}); ac != nil && ac.Detected {
+		t.Fatalf("legacy pre-v0.1.172 281-rune truncated honest 400 must not trigger anticheat in rescore, got %+v", ac)
+	}
+	if ac := evaluateAntiCheatCore(vPadded, "claude-opus-5-5", nil, antiCheatOptions{legacyTruncatedTamperErr: true}); ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "thinking_shim_forged_400") {
+		t.Fatalf("381-rune padded shim must remain caught even with legacy rescore option, got %+v", ac)
 	}
 
 	vShortShim := Verdict{

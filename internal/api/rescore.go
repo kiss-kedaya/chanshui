@@ -40,6 +40,9 @@ var (
 	// Reports produced before v0.1.122 went live never fired a confirmation
 	// trap when trap-1 merely contained the anchor.
 	legacySingleTrapCutoff = "2026-12-14T21:30:00Z"
+	// Reports produced before v0.1.172 went live truncated verbose upstream
+	// errors at 280 runes in safeDetail without preserving "(request id: ...)".
+	legacySafeDetailCutoff = "2026-12-23T01:40:00Z"
 )
 
 var pelicanBindingFlagCodes = map[string]bool{
@@ -446,9 +449,10 @@ func (r *rescorer) rescoreRow(ctx context.Context, row history.RescoreRow) (hist
 	// decrypted thinking tokens and T3A dropped T1's thinking block.
 	stealthChanged := reconcileStealthVerdict(&v)
 
-	// Thinking: reconcile legacy wrapper-split false-positive sig_forged rows
-	// where safeDetail truncated a verbose upstream error's "(request id: ...)".
-	thinkingChanged := reconcileThinkingVerdict(&v)
+	// Thinking: reconcile pre-v0.1.172 wrapper-split false-positive sig_forged
+	// rows where legacy 280-rune safeDetail chopped trailing "(request id: ...)".
+	legacySafeDetailEra := row.CreatedAt != "" && row.CreatedAt < legacySafeDetailCutoff
+	thinkingChanged := legacySafeDetailEra && reconcileThinkingVerdict(&v)
 
 	// L1: cross-report replay pool, earlier reports only.
 	var replayHit *history.FingerprintReplayHit
@@ -458,7 +462,9 @@ func (r *rescorer) rescoreRow(ctx context.Context, row history.RescoreRow) (hist
 		}
 	}
 
-	acOpts := antiCheatOptions{}
+	acOpts := antiCheatOptions{
+		legacyTruncatedTamperErr: legacySafeDetailEra,
+	}
 	if r.opts.LegacySingleTrap && row.CreatedAt != "" && row.CreatedAt < legacySingleTrapCutoff {
 		acOpts.legacySingleTrap = true
 	}
