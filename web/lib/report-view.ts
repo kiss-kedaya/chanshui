@@ -280,12 +280,16 @@ export function fingerprintState(
   requested: string,
   family: string,
   topModel = "",
-  opts: { behavioral?: boolean; prob?: number } = {},
+  opts: { behavioral?: boolean; prob?: number; uncalibrated?: boolean } = {},
 ): FingerprintState {
   // Behavioral attribution has no numeric baseline, so it never judges a model.
   if (opts.behavioral) return "match";
   const differs = claimDiffers(requested, family, topModel);
   if (!differs) return "match";
+  // Single-provider local reference baselines inherit the upstream library's
+  // softmax temperature without cross-provider recalibration and explicitly
+  // disclaim standalone identity proof.
+  if (opts.uncalibrated) return "suspicious";
   return (opts.prob ?? 0) >= 0.999 ? "fake" : "suspicious";
 }
 
@@ -297,6 +301,7 @@ export function resolveFingerprintState(
   return fingerprintState(model || "", f.family || "", f.top_model || "", {
     behavioral: f.basis === "behavioral",
     prob: f.top_prob,
+    uncalibrated: f.reference?.calibration === "inherited_candidate_weights_not_recalibrated",
   });
 }
 

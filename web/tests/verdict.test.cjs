@@ -1003,6 +1003,60 @@ test("relay bracket prefixes and -thinking suffixes normalize identically to Go"
   assert.equal(fingerprintState("deepseek-v4.1-flash-abliterated", "qwen", "qwen4-max", { prob: 0.9995 }), "fake");
   assert.equal(fingerprintState("claude-opus-5-5-abliterated", "claude", "claude-sonnet-5.5", { prob: 0.9995 }), "fake");
   assert.equal(fingerprintState("claude-opus-5-5-unc", "claude", "claude-opus-4-6", { prob: 0.9995 }), "fake");
+
+  // Uncalibrated single-provider local reference baselines must stay "suspicious"
+  // (never red "fake" / zeroed points), while jointly calibrated models still mark "fake".
+  const { resolveFingerprintState, presentedTotal, reportVerdict } = scope.exports;
+  const uncalFP = {
+    basis: "numeric",
+    family: "deepseek",
+    family_name: "DeepSeek",
+    family_prob: 0.9996,
+    top_model: "deepseek-v4.1-flash-1214",
+    top_display: "DeepSeek-V4.1-Flash-1214",
+    top_prob: 0.9996,
+    used_outputs: 3,
+    low_confidence: false,
+    reference: {
+      training_samples: 60,
+      calibration: "inherited_candidate_weights_not_recalibrated",
+    },
+    results: [],
+    note: "",
+    evidence: [],
+  };
+  const uncalState = resolveFingerprintState("gemini-helium", uncalFP);
+  assert.equal(uncalState, "suspicious");
+  const uncalTotal = plain(presentedTotal(
+    50,
+    [part("fingerprint", 0, 50), part("vision", 25, 25), part("tools", 25, 25)],
+    uncalState,
+  ));
+  assert.equal(uncalTotal.score, 100);
+  assert.equal(uncalTotal.parts[0].contribution, 50);
+  const uncalVerdict = reportVerdict({ total: { score: 100, parts: uncalTotal.parts }, fingerprint: uncalFP }, uncalState, "gemini-helium");
+  assert.equal(uncalVerdict.level, "caution");
+  assert.equal(uncalVerdict.findings.some((f) => f.tone === "bad"), false);
+
+  // Positive (anti-bypass): jointly calibrated cross-family model without uncalibrated reference MUST still be "fake".
+  const calFP = {
+    ...uncalFP,
+    top_model: "deepseek-v4-flash",
+    top_display: "DeepSeek-V4-Flash",
+    reference: undefined,
+  };
+  const calState = resolveFingerprintState("gemini-helium", calFP);
+  assert.equal(calState, "fake");
+  const calTotal = plain(presentedTotal(
+    100,
+    [part("fingerprint", 50, 50), part("vision", 25, 25), part("tools", 25, 25)],
+    calState,
+  ));
+  assert.equal(calTotal.score, 50);
+  assert.equal(calTotal.parts[0].contribution, 0);
+  const calVerdict = reportVerdict({ total: { score: 50, parts: calTotal.parts }, fingerprint: calFP }, calState, "gemini-helium");
+  assert.equal(calVerdict.level, "fake");
+  assert.equal(calVerdict.findings.some((f) => f.tone === "bad"), true);
 });
 
 test("flagship Claude 5+ and GPT 6+ vision accuracy weight + OCR/hidden-cheat anti-tamper", () => {

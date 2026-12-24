@@ -843,6 +843,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []history.Summary{}
 	}
+	bank := s.currentBank()
 	for i := range items {
 		if items[i].TotalScore == nil {
 			continue
@@ -851,7 +852,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case items[i].AntiCheatFingerprint:
 			state = integrity.FingerprintFake
-		case !integrity.Confirmed(items[i].FingerprintBasis, items[i].FingerprintTopProb):
+		case !integrity.Confirmed(items[i].FingerprintBasis, items[i].FingerprintTopProb) || isUncalibratedLocalRef(bank, items[i].TopModel):
 			state = integrity.FingerprintMatch
 		case state != integrity.FingerprintMatch:
 			state = integrity.FingerprintFake

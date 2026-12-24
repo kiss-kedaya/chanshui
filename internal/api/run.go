@@ -302,9 +302,38 @@ type dynamicTrapRun struct {
 	attr    fingerprint.Attribution
 }
 
+const uncalibratedReferenceCalibration = "inherited_candidate_weights_not_recalibrated"
+
+func isUncalibratedLocalRef(bank *fingerprint.Bank, modelID string) bool {
+	if bank == nil || modelID == "" {
+		return false
+	}
+	ref := bank.NumericModel(modelID)
+	return ref != nil && ref.ReferenceSamples > 0
+}
+
+func isUncalibratedRefMap(fp map[string]any) bool {
+	if fp == nil {
+		return false
+	}
+	ref, ok := fp["reference"].(map[string]any)
+	if !ok {
+		return false
+	}
+	cal, _ := ref["calibration"].(string)
+	return cal == uncalibratedReferenceCalibration
+}
+
 func evalConfirmedTrapExposure(model, claimedFamily string, outs []fingerprint.Output, bank *fingerprint.Bank, minOutputs int) map[string]any {
 	combined := fingerprint.Attribute(outs, bank)
 	if combined.UsedOutputs < minOutputs {
+		return nil
+	}
+	// Single-provider local reference baselines inherit the upstream library's
+	// softmax temperature without cross-provider recalibration and explicitly
+	// disclaim standalone identity proof. Never allow them to stamp confirmed
+	// red anti-cheat ("fp_dynamic_trap_mismatch") on dynamic trap draws.
+	if isUncalibratedLocalRef(bank, combined.TopModel) {
 		return nil
 	}
 	if integrity.FingerprintState(model, combined.Family, combined.TopModel) != integrity.FingerprintFake {
@@ -635,7 +664,7 @@ func (s *Server) numericCore(ctx context.Context, g gateway.Client, q Request, e
 		out["dynamic_trap_exposed"] = dynamicTrapExposed
 	}
 	if ref := bank.NumericModel(a.TopModel); ref != nil && ref.ReferenceSamples > 0 {
-		out["reference"] = map[string]any{"training_samples": ref.ReferenceSamples, "aliases": ref.Aliases, "calibration": "inherited_candidate_weights_not_recalibrated"}
+		out["reference"] = map[string]any{"training_samples": ref.ReferenceSamples, "aliases": ref.Aliases, "calibration": uncalibratedReferenceCalibration}
 	}
 	if ctx.Err() != nil {
 		return out, ctx.Err()
@@ -2661,10 +2690,11 @@ func buildTotalFor(v Verdict, model string, selected map[string]bool) integrity.
 				lowConfidence, _ := m["low_confidence"].(bool)
 				got := integrity.FingerprintFamily(family)
 				prob, _ := m["top_prob"].(float64)
-				// Only a numeric baseline that pins a different model outright may
-				// cost points. Close candidates and thin samples keep the section
-				// whole, so it never scores on guesswork.
-				confirmed := !lowConfidence && integrity.Confirmed(basis, prob) &&
+				// Only a jointly calibrated numeric baseline that pins a different model
+				// outright may cost points. Close candidates, thin samples, and
+				// uncalibrated single-provider local references keep the section whole,
+				// so it never scores on guesswork.
+				confirmed := !lowConfidence && !isUncalibratedRefMap(m) && integrity.Confirmed(basis, prob) &&
 					integrity.FingerprintState(model, family, top) != integrity.FingerprintMatch
 				if used >= 3 && got != "" && got != "unknown" {
 					if confirmed {

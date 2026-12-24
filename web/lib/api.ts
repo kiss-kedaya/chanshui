@@ -729,6 +729,11 @@ export interface DetectVerdict {
     used_outputs: number;
     requests?: number;
     low_confidence: boolean;
+    reference?: {
+      training_samples?: number;
+      aliases?: string[];
+      calibration?: string;
+    };
     note: string;
     evidence: {
       id: string;

@@ -275,3 +275,138 @@ func TestDynamicTrapRunawayLengthGuardAndAntiBypass(t *testing.T) {
 		t.Fatalf("expected failed trap1 + runaway trap2 + clean cross-family trap3 to expose via Path 2, got %+v", expPath2)
 	}
 }
+
+func TestDynamicTrapUncalibratedLocalRefNeverConfirmsExposure(t *testing.T) {
+	bank, err := fingerprint.LoadBank()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !isUncalibratedLocalRef(bank, "deepseek-v4.1-flash-1214") {
+		t.Fatalf("expected deepseek-v4.1-flash-1214 to be marked uncalibrated local reference")
+	}
+	if !isUncalibratedLocalRef(bank, "deepseek-v4.1-flash-0910") {
+		t.Fatalf("expected deepseek-v4.1-flash-0910 to be marked uncalibrated local reference")
+	}
+	if isUncalibratedLocalRef(bank, "deepseek-v4-flash") {
+		t.Fatalf("expected jointly calibrated deepseek-v4-flash not to be marked uncalibrated")
+	}
+
+	// Negative 1 (FP fix, Path 1 & Path 2): single-provider uncalibrated local
+	// reference baselines (ReferenceSamples > 0) must NEVER confirm Tier-A red
+	// fp_dynamic_trap_mismatch exposure on honest channels (e.g. gemini-helium,
+	// claude-opus-5-5, claude-fable-5-2).
+	for _, tc := range []struct {
+		name      string
+		claimed   string
+		normalFam string
+		normalTop string
+		localRef  string
+	}{
+		{"gemini_vs_ds1214", "gemini-helium", "gemini", "gemini-4-neon", "deepseek-v4.1-flash-1214"},
+		{"opus55_vs_ds1214", "claude-opus-5-5", "claude", "claude-opus-5.5", "deepseek-v4.1-flash-1214"},
+		{"fable52_vs_ds0910", "claude-fable-5-2", "claude", "claude-fable-5-2", "deepseek-v4.1-flash-0910"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newTrapJudge(tc.claimed, bank, fingerprint.Attribution{
+				Family:        tc.normalFam,
+				TopModel:      tc.normalTop,
+				TopProb:       0.99,
+				UsedOutputs:   3,
+				LowConfidence: false,
+			}, 4000)
+			t1 := buildBankTrapRun(t, bank, "numeric-trap-1", tc.localRef, "FXJR", 18, 320, 8101, true)
+			t2 := buildBankTrapRun(t, bank, "numeric-trap-2", tc.localRef, "BNJQ", 22, 325, 8102, true)
+			if exp := j.exposure([]*dynamicTrapRun{&t1, &t2}); exp != nil {
+				t.Fatalf("%s: uncalibrated local ref %q must not confirm Path 1 trap exposure, got %+v", tc.name, tc.localRef, exp)
+			}
+			if st := summarizeDynamicTraps([]*dynamicTrapRun{&t1, &t2}, nil)["status"]; st != "passed" {
+				t.Fatalf("%s: summary status = %v, want passed", tc.name, st)
+			}
+			// Path 2: failed trap1 + clean uncalibrated-ref trap2 must also stay nil.
+			t1Failed := buildBankTrapRun(t, bank, "numeric-trap-1", tc.normalTop, "WK98", 16, 320, 8103, false)
+			if exp := j.exposure([]*dynamicTrapRun{&t1Failed, &t2}); exp != nil {
+				t.Fatalf("%s: uncalibrated local ref %q must not confirm Path 2 trap exposure, got %+v", tc.name, tc.localRef, exp)
+			}
+		})
+	}
+
+	// Negative 2 (FP fix, normal score parity): normal attribution hitting an
+	// uncalibrated local ref at >= 0.999 must keep fingerprint points and leave
+	// trapJudge.normalNotPenalized = true.
+	uncalNormal := fingerprint.Attribution{
+		Family:        "deepseek",
+		TopModel:      "deepseek-v4.1-flash-1214",
+		TopProb:       0.9996,
+		UsedOutputs:   3,
+		LowConfidence: false,
+	}
+	uncalJudge := newTrapJudge("gemini-helium", bank, uncalNormal, 4000)
+	if !uncalJudge.normalNotPenalized {
+		t.Fatalf("expected normalNotPenalized=true when normal top_model is an uncalibrated local ref")
+	}
+	uncalTotal := buildTotalFor(Verdict{
+		Fingerprint: map[string]any{
+			"basis":          "numeric",
+			"family":         "deepseek",
+			"top_model":      "deepseek-v4.1-flash-1214",
+			"top_prob":       0.9996,
+			"used_outputs":   3,
+			"low_confidence": false,
+			"reference": map[string]any{
+				"training_samples": 60,
+				"calibration":      uncalibratedReferenceCalibration,
+			},
+		},
+	}, "gemini-helium", map[string]bool{"fingerprint": true})
+	if len(uncalTotal.Parts) == 0 || uncalTotal.Parts[0].Key != "fingerprint" || uncalTotal.Parts[0].Points != 10 || uncalTotal.Score != 100 {
+		t.Fatalf("uncalibrated local ref normal attribution should keep 10/10 points (score 100), got score=%d parts=%+v", uncalTotal.Score, uncalTotal.Parts)
+	}
+
+	// Positive 1 (anti-bypass): jointly calibrated models (ReferenceSamples == 0)
+	// MUST still confirm fp_dynamic_trap_mismatch and zero fingerprint points.
+	for _, tc := range []struct {
+		name        string
+		claimed     string
+		normalFam   string
+		normalTop   string
+		calibrated  string
+		calibratedF string
+	}{
+		{"gemini_swapped_to_ds_v4_flash", "gemini-helium", "gemini", "gemini-4-neon", "deepseek-v4-flash", "deepseek"},
+		{"opus55_swapped_to_gpt4o", "claude-opus-5-5", "claude", "claude-opus-5.5", "gpt-4o", "gpt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newTrapJudge(tc.claimed, bank, fingerprint.Attribution{
+				Family:        tc.normalFam,
+				TopModel:      tc.normalTop,
+				TopProb:       0.99,
+				UsedOutputs:   3,
+				LowConfidence: false,
+			}, 4000)
+			t1 := buildBankTrapRun(t, bank, "numeric-trap-1", tc.calibrated, "FXJR", 18, 320, 8201, true)
+			t2 := buildBankTrapRun(t, bank, "numeric-trap-2", tc.calibrated, "BNJQ", 22, 325, 8202, true)
+			exp := j.exposure([]*dynamicTrapRun{&t1, &t2})
+			if exp == nil {
+				t.Fatalf("%s: jointly calibrated substitution %q MUST confirm exposure (t1=%+v t2=%+v)", tc.name, tc.calibrated, t1.attr, t2.attr)
+			}
+			if st := summarizeDynamicTraps([]*dynamicTrapRun{&t1, &t2}, exp)["status"]; st != "exposed" {
+				t.Fatalf("%s: summary status = %v, want exposed", tc.name, st)
+			}
+
+			calTotal := buildTotalFor(Verdict{
+				Fingerprint: map[string]any{
+					"basis":          "numeric",
+					"family":         tc.calibratedF,
+					"top_model":      tc.calibrated,
+					"top_prob":       0.9996,
+					"used_outputs":   3,
+					"low_confidence": false,
+				},
+			}, tc.claimed, map[string]bool{"fingerprint": true})
+			if len(calTotal.Parts) == 0 || calTotal.Parts[0].Key != "fingerprint" || calTotal.Parts[0].Points != 0 || calTotal.Score != 0 {
+				t.Fatalf("%s: calibrated normal mismatch at 0.9996 MUST zero fingerprint points (score 0), got score=%d parts=%+v", tc.name, calTotal.Score, calTotal.Parts)
+			}
+		})
+	}
+}

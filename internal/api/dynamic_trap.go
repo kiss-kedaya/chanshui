@@ -107,10 +107,12 @@ type trapJudge struct {
 func newTrapJudge(model string, bank *fingerprint.Bank, normal fingerprint.Attribution, medianNormalMs int64) trapJudge {
 	normalState := integrity.FingerprintState(model, normal.Family, normal.TopModel)
 	// Mirror buildTotalFor's exact penalty threshold: normal sampling only zeroes
-	// the fingerprint score when !LowConfidence && Confirmed(prob >= 0.999) &&
-	// normalState != FingerprintMatch. Anything below 0.999 keeps full points, so
-	// dynamic traps must remain eligible to confirm and expose substitutions.
+	// the fingerprint score when !LowConfidence && !uncalibratedRef &&
+	// Confirmed(prob >= 0.999) && normalState != FingerprintMatch. Anything below
+	// 0.999 (or uncalibrated) keeps full points, so dynamic traps must remain
+	// eligible to confirm and expose calibrated substitutions.
 	normalPenalized := !normal.LowConfidence &&
+		!isUncalibratedLocalRef(bank, normal.TopModel) &&
 		integrity.Confirmed("numeric", normal.TopProb) &&
 		normalState != integrity.FingerprintMatch
 	return trapJudge{
