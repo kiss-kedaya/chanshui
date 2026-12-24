@@ -11200,6 +11200,22 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "Временная ошибка / лимит апстрима HTTP 200 ({detail}) — без вывода",
   ],
   [
+    "SSE 流式上游波动/限流（{detail}），标不定",
+    "Transient SSE upstream error / rate limit ({detail}) — marked inconclusive",
+    "SSE 串流上游波動/限流（{detail}），標不定",
+    "SSE ストリーム上流の一時的エラー／レート制限（{detail}）のため判定保留",
+    "SSE 스트림 업스트림 일시 오류/한도 초과({detail})로 보류",
+    "Временная ошибка / лимит SSE-потока апстрима ({detail}) — без вывода",
+  ],
+  [
+    "上游鉴权/风控受限（{detail}），标不定",
+    "Upstream auth / risk-control restricted ({detail}) — marked inconclusive",
+    "上游鑑權/風控受限（{detail}），標不定",
+    "上流の認証／リスク制御による制限（{detail}）のため判定保留",
+    "업스트림 인증/리스크 제한({detail})으로 보류",
+    "Ограничение авторизации / антифрода апстрима ({detail}) — без вывода",
+  ],
+  [
     "HTTP 200 错误响应拒收越界采样参数（1P API 直连特征：{detail}）",
     "HTTP 200 error response rejected out-of-range sampling params (1P API direct trait: {detail})",
     "HTTP 200 錯誤回應拒收越界採樣參數（1P API 直連特徵：{detail}）",

@@ -247,6 +247,8 @@ test("backend static and template report strings translate across all non-zh loc
     "HTTP 200 错误响应严格拒绝非法协议枚举 (text.format.type / include)（invalid_value）",
     "HTTP 200 返回错误响应（invalid_request_error）",
     "HTTP 200 上游波动/限流（gateway_concurrency_limit: Concurrency limit exceeded），标不定",
+    "SSE 流式上游波动/限流（upstream_error: Upstream service temporarily unavailable），标不定",
+    "上游鉴权/风控受限（upstream_error: Upstream access forbidden），标不定",
     "HTTP 200 错误响应拒收越界采样参数（1P API 直连特征：unsupported_parameter）",
     "HTTP 200 上游波动/限流（gateway_concurrency_limit），跳过采样参数透传检查",
     "HTTP 200 上游波动/限流（gateway_concurrency_limit），跳过加密推理块检查",

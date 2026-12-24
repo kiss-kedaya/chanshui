@@ -467,6 +467,11 @@ func evalResponsesWire(res responsesResult, err error, mode string) (Check, bool
 			}
 			return chk, false
 		}
+		if isAuthStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
+			chk.Skipped = true
+			chk.Detail = fmt.Sprintf("上游鉴权/风控受限（%s），标不定", clipRedact(formatStreamErrDetail(res), 90))
+			return chk, false
+		}
 		chk.Pass = false
 		if res.IsSSE {
 			chk.Detail = fmt.Sprintf("SSE 返回失败事件（%s）", clipRedact(firstNonEmpty(formatStreamErrDetail(res), "response.failed"), 120))
@@ -660,6 +665,11 @@ func evalStructuralRejection(chk Check, res responsesResult, err error, probeLab
 				}
 				return chk, false, false
 			}
+			if isAuthStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
+				chk.Skipped = true
+				chk.Detail = fmt.Sprintf("上游鉴权/风控受限（%s），标不定", clipRedact(formatStreamErrDetail(res), 90))
+				return chk, false, false
+			}
 			// Non-transient SSE/JSON error or response.failed is a valid upstream rejection, not soft-landing.
 			chk.Pass = true
 			if res.IsSSE {
@@ -736,7 +746,8 @@ func runParamPassthrough(ctx context.Context, c gateway.Client, sem chan struct{
 	}
 	if res.Status == http.StatusOK {
 		if res.HasFailed && !res.HasCompleted && !res.HasIncomplete {
-			if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
+			if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) ||
+				isAuthStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
 				chk.Skipped = true
 				if res.IsSSE {
 					chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过采样参数透传检查", clipRedact(formatStreamErrDetail(res), 90))
@@ -808,7 +819,9 @@ func runEncryptedReasoning(ctx context.Context, c gateway.Client, sem chan struc
 		chk.Detail = fmt.Sprintf("加密推理块探针返回 HTTP %d（佐证项）", res.Status)
 		return chk
 	}
-	if res.HasFailed && !res.HasCompleted && !res.HasIncomplete && isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
+	if res.HasFailed && !res.HasCompleted && !res.HasIncomplete &&
+		(isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) ||
+			isAuthStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg)) {
 		chk.Skipped = true
 		if res.IsSSE {
 			chk.Detail = fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过加密推理块检查", clipRedact(formatStreamErrDetail(res), 90))
@@ -936,7 +949,8 @@ func evalEffortPair(lowRes responsesResult, lowErr error, highRes responsesResul
 			return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("%s 档返回 HTTP %d，跳过推理档位实效检查", label, res.Status)}
 		}
 		if res.HasFailed && !res.HasCompleted && !res.HasIncomplete {
-			if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
+			if isTransientStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) ||
+				isAuthStreamError(res.StreamErrType, res.StreamErrCode, res.StreamErrMsg) {
 				if res.IsSSE {
 					return true, effortEvalOutcome{state: "skip", status: res.Status, detail: fmt.Sprintf("SSE 流式上游波动/限流（%s），跳过推理档位实效检查", clipRedact(formatStreamErrDetail(res), 90))}
 				}
@@ -1574,7 +1588,7 @@ func isErrorLikeCode(code, msg string) bool {
 	case "", "ok", "success", "0", "200":
 		return false
 	}
-	if isTransientStreamError("", code, msg) {
+	if isTransientStreamError("", code, msg) || isAuthStreamError("", code, msg) {
 		return true
 	}
 	for _, kw := range []string{
@@ -1946,11 +1960,36 @@ func isTransientStreamError(errType, errCode, errMsg string) bool {
 	lower := strings.ToLower(errType + " " + errCode + " " + errMsg)
 	for _, kw := range []string{
 		"rate_limit", "rate limit", "too many requests", "overloaded",
-		"server_error", "internal_error", "service_unavailable", "timeout",
-		"capacity", "quota", "concurrency", "concurrent", "please retry later",
+		"server_error", "internal_error", "service_unavailable", "service unavailable",
+		"temporarily unavailable", "upstream_unavailable",
+		"upstream_http_429", "upstream_http_500", "upstream_http_502", "upstream_http_503", "upstream_http_504",
+		"bad gateway", "gateway timeout", "timeout",
+		"capacity", "quota", "usage_limit_reached", "usage limit",
+		"concurrency", "concurrent",
+		"currently busy", "server is busy", "servers are busy",
+		"please retry later", "try again later", "try again in a moment",
+		"upstream_http2_stream_error", "http/2 stream failed",
+		"upstream_stream_interrupted", "upstream_stream_read_error", "stream_interrupted",
+		"response stream was interrupted", "streaming request could not be completed",
+		"smart_route_stream_commit_failure",
 		"no available account", "no available channel", "no available upstream",
 		"no available provider", "no available node",
 		"限流", "并发", "繁忙", "超时", "无可用账号", "无可用渠道", "暂无可用",
+		"暂时异常", "请稍后重试", "服务暂时不可用", "响应已中断", "流式响应中途失败",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAuthStreamError(errType, errCode, errMsg string) bool {
+	lower := strings.ToLower(errType + " " + errCode + " " + errMsg)
+	for _, kw := range []string{
+		"upstream access forbidden", "access forbidden",
+		"upstream authentication failed", "authentication_error", "authentication failed",
+		"invalid_api_key", "billing_hard_limit",
 	} {
 		if strings.Contains(lower, kw) {
 			return true

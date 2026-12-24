@@ -1701,3 +1701,116 @@ func TestRunHTTP200JSONErrorsAndKeepaliveOnlySSE(t *testing.T) {
 		}
 	})
 }
+
+func TestRunTransientAndAuthSSEErrorsSkipZeroFPAndNoBypass(t *testing.T) {
+	t.Run("transient_and_auth_sse_errors_skip_wire_and_strictness_without_false_fail_or_false_pass", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			code       string
+			msg        string
+			wantDetail string
+		}{
+			{"temporarily_unavailable_without_retry_later", "upstream_error", "Upstream service temporarily unavailable", "SSE 流式上游波动/限流"},
+			{"temporarily_unavailable_with_is", "UP-1001", "Upstream service is temporarily unavailable (UP-1001)", "SSE 流式上游波动/限流"},
+			{"upstream_http_502", "upstream_http_502", "Upstream service temporarily unavailable", "SSE 流式上游波动/限流"},
+			{"upstream_unavailable_zh_stream_abort", "upstream_unavailable", "上游返回的流式数据异常，本次响应已中断。", "SSE 流式上游波动/限流"},
+			{"smart_route_commit_failure", "smart_route_stream_commit_failure", "智能路由流式响应中途失败。请重新发起请求。", "SSE 流式上游波动/限流"},
+			{"http2_stream_failed", "upstream_http2_stream_error", "Upstream HTTP/2 stream failed", "SSE 流式上游波动/限流"},
+			{"stream_interrupted", "upstream_stream_interrupted", "The streaming request could not be completed.", "SSE 流式上游波动/限流"},
+			{"servers_currently_busy", "busy", "Our servers are currently busy. Please try again in a moment.", "SSE 流式上游波动/限流"},
+			{"usage_limit_reached", "usage_limit_reached", "The usage limit has been reached", "SSE 流式上游波动/限流"},
+			{"upstream_access_forbidden_in_sse", "upstream_error", "Upstream access forbidden, please contact administrator", "上游鉴权/风控受限"},
+			{"upstream_auth_failed_in_sse", "upstream_error", "Upstream authentication failed, please contact administrator", "上游鉴权/风控受限"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte("event: error\n" +
+						fmt.Sprintf(`data: {"type":"error","error":{"type":%q,"code":%q,"message":%q}}`, tc.code, tc.code, tc.msg) + "\n\n"))
+				}))
+				defer srv.Close()
+
+				v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+				if v.SoftlandDetected || v.Status != "unknown" || v.HardTotal != 0 {
+					t.Fatalf("%s must skip cleanly (0/0 unknown), got status=%q softland=%v hard=%d/%d checks=%+v", tc.name, v.Status, v.SoftlandDetected, v.HardPassed, v.HardTotal, v.Checks)
+				}
+				for _, name := range []string{"responses_wire", "input_strictness", "protocol_strictness", "param_passthrough"} {
+					chk := findCheck(t, v.Checks, name)
+					if !chk.Skipped || chk.Pass {
+						t.Errorf("%s check %q = %+v, want skipped=true pass=false", tc.name, name, chk)
+					}
+				}
+				if wire := findCheck(t, v.Checks, "responses_wire"); !strings.Contains(wire.Detail, tc.wantDetail) {
+					t.Errorf("%s responses_wire detail = %q, want substring %q", tc.name, wire.Detail, tc.wantDetail)
+				}
+			})
+		}
+	})
+
+	t.Run("honest_codex_channel_transient_wire_still_official_and_masked_upstream_request_failed_still_passes_strictness", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if isInvalidInputPartReq(body) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"upstream_error","code":"upstream_error","message":"Upstream request failed"}}`))
+				return
+			}
+			if isInvalidProtocolEnumReq(body) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("event: error\n" +
+					`data: {"type":"error","error":{"type":"upstream_error","code":"upstream_error","message":"Upstream request failed"}}` + "\n\n"))
+				return
+			}
+			if body["temperature"] != nil {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(sseResponseCompleted("resp_codex_param", "response", "auto", 3500, 12, 0, 0, "")))
+				return
+			}
+			// Check 1 responses_wire encounters transient upstream outage (exact #71835 scenario).
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: error\n" +
+				`data: {"type":"error","error":{"type":"upstream_error","code":"upstream_error","message":"Upstream service temporarily unavailable"}}` + "\n\n"))
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-6.3-astra", 10)
+		if v.Status != "official" || v.HardPassed != 2 || v.HardTotal != 2 {
+			t.Fatalf("transient wire outage + real strictness rejections must yield official 2/2, got status=%q hard=%d/%d checks=%+v", v.Status, v.HardPassed, v.HardTotal, v.Checks)
+		}
+		if wire := findCheck(t, v.Checks, "responses_wire"); !wire.Skipped || wire.Pass {
+			t.Fatalf("responses_wire = %+v, want skipped", wire)
+		}
+		if pro := findCheck(t, v.Checks, "protocol_strictness"); !pro.Pass || pro.Skipped {
+			t.Fatalf("masked upstream_error: Upstream request failed must still pass protocol_strictness, got %+v", pro)
+		}
+	})
+
+	t.Run("non_transient_protocol_error_on_responses_wire_still_fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if isInvalidInputPartReq(body) || isInvalidProtocolEnumReq(body) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"invalid value"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: response.failed\n" +
+				`data: {"type":"response.failed","response":{"id":"resp_bad","object":"response","error":{"code":"invalid_request_error","message":"Unsupported endpoint /v1/responses"}}}` + "\n\n"))
+		}))
+		defer srv.Close()
+
+		v := Run(context.Background(), gateway.Client{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}, "gpt-4o", 10)
+		wire := findCheck(t, v.Checks, "responses_wire")
+		if wire.Pass || wire.Skipped {
+			t.Fatalf("genuine non-transient wire protocol error must still fail, got %+v", wire)
+		}
+		if v.Status != "suspicious" || v.HardPassed != 2 || v.HardTotal != 3 {
+			t.Fatalf("want suspicious 2/3, got status=%q hard=%d/%d", v.Status, v.HardPassed, v.HardTotal)
+		}
+	})
+}

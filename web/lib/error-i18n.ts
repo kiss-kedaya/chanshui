@@ -964,6 +964,14 @@ export function translateError(text: string, tr: Translator): string {
   if (gptHTTP200FluctStrict) {
     return tr("HTTP 200 上游波动/限流（{detail}），标不定", { detail: gptHTTP200FluctStrict[1] });
   }
+  const gptSSEFluctStrict = trimmed.match(/^SSE 流式上游波动\/限流（([\s\S]+)），标不定$/);
+  if (gptSSEFluctStrict) {
+    return tr("SSE 流式上游波动/限流（{detail}），标不定", { detail: gptSSEFluctStrict[1] });
+  }
+  const gptAuthRestricted = trimmed.match(/^上游鉴权\/风控受限（([\s\S]+)），标不定$/);
+  if (gptAuthRestricted) {
+    return tr("上游鉴权/风控受限（{detail}），标不定", { detail: gptAuthRestricted[1] });
+  }
   const gptStructBadreq = trimmed.match(/^(.+)返回 HTTP 200 软着陆伪装标记（badreq）$/);
   if (gptStructBadreq) {
     return tr("{probe}返回 HTTP 200 软着陆伪装标记（badreq）", {
