@@ -434,9 +434,9 @@ func TestPreflightAbortsOnBlockedOutboundSSRFAndRedirect(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name      string
-		errText   string
-		wantSub   string
+		name    string
+		errText string
+		wantSub string
 	}{
 		{
 			name:    "ssrf dns-resolved private ip",
