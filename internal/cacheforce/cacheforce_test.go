@@ -2,6 +2,7 @@ package cacheforce
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -125,5 +126,15 @@ func TestRunWrapsTransportErrorWithFriendlyError(t *testing.T) {
 	}
 	if strings.Contains(v.Error, "secret-relay.example.com") {
 		t.Fatalf("v.Error leaked upstream hostname: %q", v.Error)
+	}
+	if v.Steps == nil {
+		t.Fatal("v.Steps must be initialized to non-nil empty slice on early transport error")
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	if strings.Contains(string(raw), `"steps":null`) || !strings.Contains(string(raw), `"steps":[]`) {
+		t.Fatalf("serialized JSON must emit empty array for steps, got: %s", raw)
 	}
 }

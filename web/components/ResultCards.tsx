@@ -1272,7 +1272,7 @@ export default function ResultCards({
           </div>
           <p className="muted">{tr(integrity.reason || "")}</p>
           <div className="integrity-signals">
-            {integrity.signals.filter(s => s.applicable).map(signal => (
+            {(integrity.signals ?? []).filter(s => s.applicable).map(signal => (
               <div className="integrity-signal" key={signal.key}>
                 <span>{tr(signal.label)}</span>
                 <b className={!signal.known ? "warn" : signal.points && signal.points > 0 ? "good" : "bad"}>
@@ -2610,19 +2610,20 @@ export default function ResultCards({
             )}
           </span>
         </div>
-        {!q || (loading && q.per_question.length === 0) ? (
+        {!q || (loading && (q.per_question ?? []).length === 0) ? (
           <ResultSkeleton label={loading ? tr("推理测试中…") : tr("暂无结果")} active={loading} />
         ) : (
           (() => {
+            const iqItems = Array.isArray(q.per_question) ? q.per_question : [];
             const iqProbes = (probes || []).filter((p) => /^Q\d+$/i.test(p.id));
-            const doneIds = new Set(q.per_question.map((x) => x.id));
+            const doneIds = new Set(iqItems.map((x) => x.id));
             const pendingProbes = loading
               ? iqProbes.filter(
                   (p) => !doneIds.has(p.id) && (p.status === "running" || p.status === "queued"),
                 )
               : [];
-            const iqTotal = q.total_questions || iqProbes.length || q.per_question.length;
-            const iqDone = q.done_count ?? q.per_question.length;
+            const iqTotal = q.total_questions || iqProbes.length || iqItems.length;
+            const iqDone = q.done_count ?? iqItems.length;
             const iqInProgress = loading && !q.complete && iqTotal > iqDone;
             return (
               <>
@@ -2641,7 +2642,7 @@ export default function ResultCards({
                 </div>
                 {v.conversation && <ConversationPanel data={v.conversation} />}
                 <div className="question-list">
-                  {q.per_question.map((x, index) => {
+                  {iqItems.map((x, index) => {
                     const qCode = /^Q\d+$/i.test(x.id) ? x.id.toUpperCase() : `Q${index + 1}`;
                     return (
                       <details key={x.id} className="question">
@@ -2904,7 +2905,7 @@ export default function ResultCards({
             {knowledge.gap_note && <p className="knowledge-note">{trKnowledgeGap(knowledge.gap_note, tr)}</p>}
             {!!knowledge.rows?.length && (
               <ul className="knowledge-ladder">
-                {knowledge.rows.map((row) => (
+                {(knowledge.rows ?? []).map((row) => (
                   <li key={row.id}>
                     <b className={knowledgeMark(row, tr).cls}>{knowledgeMark(row, tr).text}</b>
                     <span>{row.happened_at || row.quarter}</span>
@@ -2996,7 +2997,7 @@ export default function ResultCards({
                       </tr>
                     </thead>
                     <tbody>
-                      {v.cache.samples.map((row) => (
+                      {(v.cache.samples ?? []).map((row) => (
                         <tr key={row.index}>
                           <td>#{row.index}</td>
                           <td>{cacheToken(row.read, row.read_reported)}</td>
@@ -3073,16 +3074,18 @@ export default function ResultCards({
             </div>
           )}
           {v.force_cache.conclusion ? <p className="muted">{trForceCacheConclusion(v.force_cache.conclusion, tr)}</p> : null}
-          <div className="check-rows force-cache-rows">
-            {v.force_cache.steps.map((s, index) => (
-              <span key={s.key + "-" + index} className="check-row">
-                <i>{tr(s.label) + " · " + (index % 2 === 0 ? tr("首写") : tr("重放"))}</i>
-                <b>
-                  input {s.input} · 5m {s.write_5m} · 1h {s.write_1h} · read {s.read}
-                </b>
-              </span>
-            ))}
-          </div>
+          {Array.isArray(v.force_cache.steps) && v.force_cache.steps.length > 0 && (
+            <div className="check-rows force-cache-rows">
+              {v.force_cache.steps.map((s, index) => (
+                <span key={s.key + "-" + index} className="check-row">
+                  <i>{tr(s.label) + " · " + (index % 2 === 0 ? tr("首写") : tr("重放"))}</i>
+                  <b>
+                    input {s.input} · 5m {s.write_5m} · 1h {s.write_1h} · read {s.read}
+                  </b>
+                </span>
+              ))}
+            </div>
+          )}
           {v.force_cache.note ? <p className="muted">{tr(v.force_cache.note)}</p> : null}
           {v.force_cache.error ? <ErrorFold text={v.force_cache.error} /> : null}
         </section>

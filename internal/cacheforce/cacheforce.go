@@ -61,7 +61,10 @@ const cacheBeta1h = ""
 // the replay shows whether it reads back. Three stages: no cache_control, 5m
 // ephemeral, and 1h ephemeral.
 func Run(ctx context.Context, c Caller, model string, timeoutSeconds int) Verdict {
-	v := Verdict{Note: "每步换唯一 nonce，正文约 8000 token，max_tokens=16。无 cache_control 时 input 很小却出现大额 cache write/read = 强制写缓存；正常透传应是大额 input、write=0、read=0。"}
+	v := Verdict{
+		Steps: []Step{},
+		Note:  "每步换唯一 nonce，正文约 8000 token，max_tokens=16。无 cache_control 时 input 很小却出现大额 cache write/read = 强制写缓存；正常透传应是大额 input、write=0、read=0。",
+	}
 	stages := []struct {
 		key   string
 		label string

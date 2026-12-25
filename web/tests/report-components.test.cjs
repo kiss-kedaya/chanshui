@@ -805,3 +805,35 @@ test("ResultCards renders GPTOfficialCard with channel_mode badge, new structura
   );
   assert.doesNotMatch(legacyEn, /[\u4e00-\u9fff]/, "English reconciled legacy GPTOfficialCard must not leak Chinese");
 });
+
+test("ResultCards survives null Go slices on cancelled/timeout reports (force_cache.steps=null, etc.)", () => {
+  const ResultCardsZh = loadWithMockedI18n("../components/ResultCards.tsx", "zh").default;
+  const ResultCardsEn = loadWithMockedI18n("../components/ResultCards.tsx", "en").default;
+  const nullableVerdict = {
+    protocol: "anthropic",
+    integrity: { score: 80, coverage: 100, available_weight: 80, applicable_weight: 80, status: "complete", reason: "", signals: null },
+    iq: { score: 0, max: 100, paper_max: 100, complete: false, note: "", per_question: null },
+    knowledge: { status: "unknown", correct: 0, total: 0, label: "知识≈未知", reason: "", rows: null },
+    cache: { pass: null, protocol: "messages", reason: "", samples: null },
+    force_cache: {
+      steps: null,
+      conclusion: "",
+      note: "每步换唯一 nonce",
+      error: "上游响应超时；已尝试 1 次\nPost \"https://*****.***/v1/messages\": context deadline exceeded",
+    },
+  };
+  const zhHtml = renderToStaticMarkup(
+    React.createElement(ResultCardsZh, { verdict: nullableVerdict, model: "claude-fable-5-2", loading: false }),
+  );
+  assert.match(zhHtml, /id="card-forcecache"/);
+  assert.match(zhHtml, /上游响应超时/);
+  assert.doesNotMatch(zhHtml, /force-cache-rows/);
+
+  const enHtml = renderToStaticMarkup(
+    React.createElement(ResultCardsEn, { verdict: nullableVerdict, model: "claude-fable-5-2", loading: false }),
+  );
+  assert.match(enHtml, /id="card-forcecache"/);
+  assert.match(enHtml, /Forced cache audit/);
+  assert.match(enHtml, /error-box error-fold/);
+  assert.doesNotMatch(enHtml, /force-cache-rows/);
+});
