@@ -388,6 +388,42 @@ func evalConfirmedTrapExposure(model, claimedFamily string, outs []fingerprint.O
 	}
 }
 
+func normalizeNumericProbeModel(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	for strings.HasPrefix(m, "[") {
+		end := strings.IndexByte(m, ']')
+		if end <= 0 || end+1 >= len(m) {
+			break
+		}
+		m = strings.TrimSpace(m[end+1:])
+	}
+	if idx := strings.LastIndexByte(m, '/'); idx >= 0 && idx+1 < len(m) {
+		m = strings.TrimSpace(m[idx+1:])
+	}
+	return m
+}
+
+func isLegacyShortOutputGemini(model string) bool {
+	m := normalizeNumericProbeModel(model)
+	if strings.HasPrefix(m, "gemini-1.") || strings.HasPrefix(m, "gemini-1-") || strings.HasPrefix(m, "gemini-pro") {
+		return true
+	}
+	return strings.HasPrefix(m, "gemini-2.0") && !strings.Contains(m, "thinking")
+}
+
+func isThinkingCapableQwen(model string) bool {
+	m := normalizeNumericProbeModel(model)
+	return strings.HasPrefix(m, "qwen3") || strings.HasPrefix(m, "qwen-3") ||
+		strings.HasPrefix(m, "qwen4") || strings.HasPrefix(m, "qwen-4")
+}
+
+func isThinkingCapableHunyuan(model string) bool {
+	m := normalizeNumericProbeModel(model)
+	return strings.HasPrefix(m, "hy4") || strings.HasPrefix(m, "hy-4") ||
+		strings.HasPrefix(m, "hunyuan-4") || strings.HasPrefix(m, "hunyuan-t1") ||
+		strings.HasPrefix(m, "hunyuan-a13b")
+}
+
 func numericProbeMaxTokens(bank *fingerprint.Bank, model string) int {
 	if ref := bank.NumericModel(model); ref != nil && ref.ReferenceSamples > 0 {
 		return 16384
@@ -395,6 +431,18 @@ func numericProbeMaxTokens(bank *fingerprint.Bank, model string) int {
 	switch integrity.ModelFamily(model) {
 	case "deepseek", "kimi", "glm", "minimax":
 		return 16384
+	case "gemini":
+		if !isLegacyShortOutputGemini(model) {
+			return 16384
+		}
+	case "qwen":
+		if isThinkingCapableQwen(model) {
+			return 16384
+		}
+	case "hunyuan":
+		if isThinkingCapableHunyuan(model) {
+			return 16384
+		}
 	}
 	return 4096
 }

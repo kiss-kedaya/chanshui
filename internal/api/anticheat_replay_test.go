@@ -762,12 +762,126 @@ func TestLayer2DynamicTrapCatchesStaticReplayAndHonestZeroFP(t *testing.T) {
 func TestNumericMaxTokensExtendedToKimiGLMMinimax(t *testing.T) {
 	s, _, _, _ := testSetup(t)
 	bank := s.currentBank()
-	for _, model := range []string{"deepseek-v4.1-flash", "kimi-k3", "moonshot-v1-8k", "glm-5.3-flashx", "minimax-m4"} {
+	want16k := []string{
+		"deepseek-v4.1-flash",
+		"kimi-k3",
+		"moonshot-v1-8k",
+		"glm-5.3-flashx",
+		"minimax-m4",
+		"gemini-2.5-pro",
+		"gemini-3.8-flash",
+		"gemini-4-neon",
+		"[8折-Express]gemini-4-neon",
+		"google/gemini-4-carbon",
+		"gemini-4-argon",
+		"gemini-4-hydrogen",
+		"gemini-helium",
+		"gemini-2.0-flash-thinking-exp",
+		"qwen3.8-flash",
+		"alibaba/qwen4-max",
+		"hy4-flash",
+		"tencent/hy4-preview",
+		"hunyuan-t1-latest",
+	}
+	for _, model := range want16k {
 		if got := numericProbeMaxTokens(bank, model); got != 16384 {
 			t.Fatalf("numericProbeMaxTokens(%q) = %d, want 16384", model, got)
 		}
 	}
-	if got := numericProbeMaxTokens(bank, "claude-opus-5"); got != 4096 {
-		t.Fatalf("numericProbeMaxTokens(claude-opus-5) = %d, want 4096", got)
+	want4k := []string{
+		"claude-opus-5",
+		"claude-opus-5-5",
+		"gpt-6.3-astra",
+		"gemini-1.5-pro",
+		"gemini-1.5-flash",
+		"gemini-2.0-flash",
+		"google/gemini-2.0-flash-001",
+		"gemini-pro",
+		"qwen-turbo",
+		"qwen2.5-72b-instruct",
+		"hunyuan-lite",
+		"hunyuan-standard",
+	}
+	for _, model := range want4k {
+		if got := numericProbeMaxTokens(bank, model); got != 4096 {
+			t.Fatalf("numericProbeMaxTokens(%q) = %d, want 4096", model, got)
+		}
+	}
+}
+
+func TestGeminiThinkingNumericProbeReceives16kMaxTokensAndPasses(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	var seq atomic.Int64
+	var sawLowCap atomic.Int64
+	var trapSaw16k atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			MaxTokens int `json:"max_tokens"`
+			Messages  []struct {
+				Content any `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var prompt string
+		if len(body.Messages) > 0 {
+			prompt, _ = body.Messages[len(body.Messages)-1].Content.(string)
+		}
+		k := seq.Add(1)
+		cnt := requestedCountFromPrompt(prompt, 330)
+		// Simulate official Gemini 4 Neon default thinking exhausting a 4096 cap.
+		var ans string
+		if body.MaxTokens < 16384 {
+			sawLowCap.Add(1)
+			ans = ""
+		} else {
+			ans = bankSampleSeeded(t, s, "gemini-4-neon", cnt, 8100+int64(k))
+			if anchor, pos, isTrap := solveDerivedTrapPrompt(prompt); isTrap {
+				trapSaw16k.Add(1)
+				ans = insertAnchorAfter(ans, anchor, pos)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{
+				map[string]any{
+					"message":       map[string]any{"role": "assistant", "content": ans},
+					"finish_reason": "stop",
+				},
+			},
+			"usage": map[string]any{"prompt_tokens": 80, "completion_tokens": 4800},
+		})
+	}))
+	defer up.Close()
+
+	res, err := s.numericCore(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: "gemini-4-neon", Timeout: 10}, true)
+	if err != nil {
+		t.Fatalf("numericCore(gemini-4-neon) returned error: %v", err)
+	}
+	setRealisticEvidenceMs(res, 6500)
+	if sawLowCap.Load() != 0 {
+		t.Fatalf("expected all gemini-4-neon numeric probes to send max_tokens=16384, saw %d lower caps", sawLowCap.Load())
+	}
+	if trapSaw16k.Load() < 1 {
+		t.Fatalf("expected dynamic trap probe to receive max_tokens=16384, got %d", trapSaw16k.Load())
+	}
+	fpMap, ok := res.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected fingerprint result type: %T", res)
+	}
+	if errText, _ := fpMap["error"].(string); errText != "" {
+		t.Fatalf("expected no fingerprint error, got %q", errText)
+	}
+	used, _ := asInt(fpMap["used_outputs"])
+	if used < 3 {
+		t.Fatalf("expected >=3 usable numeric samples, got %d", used)
+	}
+	if top, _ := fpMap["top_model"].(string); top != "gemini-4-neon" {
+		t.Fatalf("top_model = %q, want gemini-4-neon", top)
+	}
+	if ac := evaluateAntiCheat(Verdict{Fingerprint: res}, "gemini-4-neon"); ac != nil && ac.Detected {
+		t.Fatalf("honest gemini-4-neon must have 0 anti-cheat FP, got %+v", ac)
 	}
 }
