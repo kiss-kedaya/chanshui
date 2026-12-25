@@ -246,3 +246,95 @@ func TestNumericDeepSeekOmitsReasoningEffort(t *testing.T) {
 		t.Fatalf("basis = %v, want numeric", out["basis"])
 	}
 }
+
+func TestNumericMismatchNeverEarlyStopsAtThreeSamples(t *testing.T) {
+	s, _, _, _ := testSetup(t)
+	bank := s.currentBank()
+	claimed := "gpt-6.3-astra"
+	skewed := "gpt-5.6-luna"
+	genuineAns := bankSample(t, s, claimed, 315)
+	skewedAns := ""
+	var first3 fingerprint.Attribution
+	for seed := int64(1); seed <= 200; seed++ {
+		cand := bankSampleSeeded(t, s, skewed, 315, seed)
+		attr := fingerprint.Attribute([]fingerprint.Output{
+			{Text: cand, ExpectedCount: 315},
+			{Text: cand, ExpectedCount: 315},
+			{Text: cand, ExpectedCount: 315},
+		}, bank)
+		if attr.TopModel == skewed && attr.TopProb >= 0.999 {
+			skewedAns = cand
+			first3 = attr
+			break
+		}
+	}
+	if skewedAns == "" {
+		t.Fatalf("test precondition failed: no deterministic seed reached %s >= 0.999 on 3 samples", skewed)
+	}
+	if first3.TopModel != skewed || first3.TopProb < 0.999 {
+		t.Fatalf("test precondition failed: 3 skewed samples got %s (prob=%.6f), want %s >= 0.999", first3.TopModel, first3.TopProb, skewed)
+	}
+
+	t.Run("honest_recovers_after_three_sample_fluke", func(t *testing.T) {
+		var calls atomic.Int32
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			ans := genuineAns
+			if n <= 3 {
+				ans = skewedAns
+			}
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "completed",
+				"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": ans}}}},
+			})
+		}))
+		defer up.Close()
+
+		res, err := s.numeric(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: claimed, Timeout: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := res.(map[string]any)
+		used, _ := out["used_outputs"].(int)
+		if used <= 3 || calls.Load() <= 3 {
+			t.Fatalf("mismatched batch stopped prematurely at 3 samples: used=%d calls=%d top=%v prob=%v", used, calls.Load(), out["top_model"], out["top_prob"])
+		}
+		topProb, _ := out["top_prob"].(float64)
+		if out["top_model"] != claimed && topProb >= 0.999 {
+			t.Fatalf("3-sample fluke should not remain >= 0.999 after sampling genuine responses: top=%v prob=%.6f used=%d", out["top_model"], topProb, used)
+		}
+		tot := buildTotalFor(Verdict{Fingerprint: out}, claimed, map[string]bool{"fingerprint": true})
+		if tot.Score != 100 {
+			t.Fatalf("recovered honest channel should score 100, got %d (%+v)", tot.Score, tot.Parts)
+		}
+	})
+
+	t.Run("sustained_substitution_samples_to_10_and_zeroes", func(t *testing.T) {
+		var calls atomic.Int32
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "completed",
+				"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": skewedAns}}}},
+			})
+		}))
+		defer up.Close()
+
+		res, err := s.numeric(context.Background(), gateway.Client{BaseURL: up.URL}, Request{Model: claimed, Timeout: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := res.(map[string]any)
+		used, _ := out["used_outputs"].(int)
+		if used != 10 || calls.Load() != 10 {
+			t.Fatalf("sustained mismatch must sample full 10 before conviction: used=%d calls=%d top=%v prob=%v", used, calls.Load(), out["top_model"], out["top_prob"])
+		}
+		if out["top_model"] != skewed {
+			t.Fatalf("expected top_model=%s, got %v (prob=%v)", skewed, out["top_model"], out["top_prob"])
+		}
+		tot := buildTotalFor(Verdict{Fingerprint: out}, claimed, map[string]bool{"fingerprint": true})
+		if tot.Score != 0 {
+			t.Fatalf("sustained 10-sample substitution must zero fingerprint score, got %d (%+v)", tot.Score, tot.Parts)
+		}
+	})
+}
