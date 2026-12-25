@@ -633,39 +633,35 @@ func TestPelicanProbeIsOptInByDefaultForStandardAndPublicAPI(t *testing.T) {
 }
 
 func TestPelicanMaxTokensBudgetFallbackAndTruncationNote(t *testing.T) {
-	// 1. Verify budget mapping across flagship Claude 5+, older Claude, reasoning/chat/responses families.
-	for _, model := range []string{"claude-opus-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"} {
+	// 1. OpenAI-compatible chat & responses omit max_tokens (0); Anthropic messages uses native upper bound.
+	for _, model := range []string{"deepseek-flash", "deepseek-v4.1-flash", "glm-5.3-flashx", "kimi-k3", "minimax-m4", "gemini-4-neon", "claude-opus-5-5", "gpt-6.3-astra"} {
+		if got := pelicanMaxTokens(model, "chat"); got != 0 {
+			t.Fatalf("pelicanMaxTokens(%q, chat) = %d, want 0 (unbounded)", model, got)
+		}
+		if got := pelicanMaxTokens(model, "responses"); got != 0 {
+			t.Fatalf("pelicanMaxTokens(%q, responses) = %d, want 0 (unbounded)", model, got)
+		}
+	}
+	for _, model := range []string{"claude-opus-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-fable-5-2", "claude-opus-4-8"} {
+		if got := pelicanMaxTokens(model, "messages"); got != 128000 {
+			t.Fatalf("pelicanMaxTokens(%q, messages) = %d, want 128000", model, got)
+		}
+	}
+	for _, model := range []string{"claude-haiku-5-5", "claude-haiku-4-5", "claude-opus-4-5", "claude-sonnet-4-5"} {
 		if got := pelicanMaxTokens(model, "messages"); got != 64000 {
 			t.Fatalf("pelicanMaxTokens(%q, messages) = %d, want 64000", model, got)
 		}
-		if got := pelicanMaxTokens(model, "chat"); got != 64000 {
-			t.Fatalf("pelicanMaxTokens(%q, chat) = %d, want 64000", model, got)
-		}
-	}
-	for _, model := range []string{"claude-opus-4-8", "claude-haiku-4-5", "deepseek-v4.1-flash", "glm-5.3-flashx", "kimi-k3", "minimax-m4"} {
-		if got := pelicanMaxTokens(model, "chat"); got != 32768 {
-			t.Fatalf("pelicanMaxTokens(%q, chat) = %d, want 32768", model, got)
-		}
-	}
-	if got := pelicanMaxTokens("claude-opus-4-8", "messages"); got != 32768 {
-		t.Fatalf("pelicanMaxTokens(claude-opus-4-8, messages) = %d, want 32768", got)
-	}
-	if got := pelicanMaxTokens("gpt-6-astra", "responses"); got != 24576 {
-		t.Fatalf("pelicanMaxTokens(gpt-6-astra, responses) = %d, want 24576", got)
-	}
-	if got := pelicanMaxTokens("unknown-custom-model", "messages"); got != 12288 {
-		t.Fatalf("pelicanMaxTokens(unknown-custom-model, messages) = %d, want 12288", got)
 	}
 
-	// 2. Truncation with finish_reason="length" and 0B SVG surfaces honest truncation note.
-	t.Run("length_truncation_surfaces_honest_note", func(t *testing.T) {
+	// 2. Chat & Responses omit max_tokens / max_output_tokens on wire; upstream truncation still surfaces honest note without "max_tokens（0）".
+	t.Run("chat_omits_max_tokens_and_surfaces_honest_upstream_truncation_note", func(t *testing.T) {
 		s, _, _, _ := testSetup(t)
-		var sawMaxTokens atomic.Int64
+		var sawMaxTokensField atomic.Bool
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if mt, ok := body["max_tokens"].(float64); ok {
-				sawMaxTokens.Store(int64(mt))
+			if _, ok := body["max_tokens"]; ok {
+				sawMaxTokensField.Store(true)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []any{map[string]any{
@@ -675,7 +671,7 @@ func TestPelicanMaxTokensBudgetFallbackAndTruncationNote(t *testing.T) {
 					},
 					"finish_reason": "length",
 				}},
-				"usage": map[string]int{"prompt_tokens": 200, "completion_tokens": 32768},
+				"usage": map[string]int{"prompt_tokens": 200, "completion_tokens": 65536},
 			})
 		}))
 		defer up.Close()
@@ -688,8 +684,8 @@ func TestPelicanMaxTokensBudgetFallbackAndTruncationNote(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sawMaxTokens.Load() != 32768 {
-			t.Fatalf("expected DeepSeek pelican max_tokens=32768, got %d", sawMaxTokens.Load())
+		if sawMaxTokensField.Load() {
+			t.Fatal("expected DeepSeek chat pelican request to omit max_tokens completely")
 		}
 		ps, ok := res.(pelicanSummary)
 		if !ok {
@@ -698,62 +694,125 @@ func TestPelicanMaxTokensBudgetFallbackAndTruncationNote(t *testing.T) {
 		if ps.Status != "invalid_svg" || !ps.Truncated || ps.StopReason != "max_tokens" {
 			t.Fatalf("expected truncated invalid_svg with stop_reason=max_tokens, got %+v", ps)
 		}
-		if !strings.Contains(ps.Note, "max_tokens") || !strings.Contains(ps.Note, "截断") {
-			t.Fatalf("expected honest truncation note, got %q", ps.Note)
+		if !strings.Contains(ps.Note, "上游默认输出上限") || strings.Contains(ps.Note, "（0）") {
+			t.Fatalf("expected honest upstream-cap truncation note without 0, got %q", ps.Note)
 		}
 	})
 
-	// 3. Fallback from 32768 -> 12288 if upstream rejects high max_tokens with 400.
-	t.Run("max_tokens_400_falls_back_to_12288", func(t *testing.T) {
+	t.Run("responses_omits_max_output_tokens", func(t *testing.T) {
 		s, _, _, _ := testSetup(t)
-		var seen []int
+		var sawMaxOutputField atomic.Bool
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body struct {
-				MaxTokens int `json:"max_tokens"`
-			}
+			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			seen = append(seen, body.MaxTokens)
-			if body.MaxTokens > 16384 {
-				w.WriteHeader(400)
-				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"max_tokens must be <= 16384"}}`))
-				return
+			if _, ok := body["max_output_tokens"]; ok {
+				sawMaxOutputField.Store(true)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"choices": []any{map[string]any{
-					"message":       map[string]any{"content": samplePelicanHTML("1234", "#dbeafe", "#2563eb")},
-					"finish_reason": "stop",
+				"id":     "resp_pelican_unbounded",
+				"object": "response",
+				"status": "completed",
+				"output": []any{map[string]any{
+					"type": "message",
+					"role": "assistant",
+					"content": []any{map[string]any{
+						"type": "output_text",
+						"text": samplePelicanHTML("4242", "#dbeafe", "#2563eb"),
+					}},
 				}},
-				"usage": map[string]int{"prompt_tokens": 180, "completion_tokens": 410},
+				"usage": map[string]int{"input_tokens": 180, "output_tokens": 520},
 			})
 		}))
 		defer up.Close()
 
-		g, err := s.client(Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "glm-5.3-flashx", Timeout: 10})
+		g, err := s.client(Request{Protocol: "responses", BaseURL: up.URL, Key: "sk-test", Model: "gpt-6.3-astra", Timeout: 10})
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := s.runPelicanProbe(context.Background(), g, Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: "glm-5.3-flashx", Timeout: 10}, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "web", time.Now().UTC().Format(time.RFC3339), time.Now().Add(time.Hour).Unix(), nil)
+		res, err := s.runPelicanProbe(context.Background(), g, Request{Protocol: "responses", BaseURL: up.URL, Key: "sk-test", Model: "gpt-6.3-astra", Timeout: 10}, "dddddddddddddddddddddddddddddddd", "web", time.Now().UTC().Format(time.RFC3339), time.Now().Add(time.Hour).Unix(), nil)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if sawMaxOutputField.Load() {
+			t.Fatal("expected /v1/responses pelican request to omit max_output_tokens completely")
 		}
 		ps, ok := res.(pelicanSummary)
 		if !ok || ps.Status != "ok" || !ps.HasSVG {
-			t.Fatalf("expected successful fallback to 12288, got %+v", res)
-		}
-		if len(seen) != 2 || seen[0] != 32768 || seen[1] != 12288 {
-			t.Fatalf("expected max_tokens sequence [32768 12288], got %v", seen)
+			t.Fatalf("expected ok pelican on unbounded responses, got %+v", res)
 		}
 	})
 
-	// 4. Flagship Claude 5+ starts at 64000 and steps down 64000 -> 32768 -> 12288 when capped.
-	t.Run("claude5_max_tokens_steps_down_64000_to_32768_to_12288", func(t *testing.T) {
+	// 3. If a strict chat proxy rejects omitted max_tokens with 400, recover via 0 -> 64000 -> 32768 -> 12288 -> 8192.
+	t.Run("strict_proxy_requiring_max_tokens_recovers_and_steps_down", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			model string
+			cap   int
+			want  []int
+		}{
+			{name: "glm_required_cap_16384", model: "glm-5.3-flashx", cap: 16384, want: []int{0, 64000, 32768, 12288}},
+			{name: "deepseek_required_cap_8192", model: "deepseek-chat", cap: 8192, want: []int{0, 64000, 32768, 12288, 8192}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s, _, _, _ := testSetup(t)
+				var seen []int
+				up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					mt := 0
+					if v, ok := body["max_tokens"].(float64); ok {
+						mt = int(v)
+					}
+					seen = append(seen, mt)
+					if mt == 0 {
+						w.WriteHeader(400)
+						_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"max_tokens is required"}}`))
+						return
+					}
+					if mt > tc.cap {
+						w.WriteHeader(400)
+						_, _ = w.Write([]byte(fmt.Sprintf(`{"error":{"type":"invalid_request_error","message":"Invalid max_tokens value, valid range is [1, %d]"}}`, tc.cap)))
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"choices": []any{map[string]any{
+							"message":       map[string]any{"content": samplePelicanHTML("1234", "#dbeafe", "#2563eb")},
+							"finish_reason": "stop",
+						}},
+						"usage": map[string]int{"prompt_tokens": 180, "completion_tokens": 410},
+					})
+				}))
+				defer up.Close()
+
+				g, err := s.client(Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: tc.model, Timeout: 10})
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := s.runPelicanProbe(context.Background(), g, Request{Protocol: "chat", BaseURL: up.URL, Key: "sk-test", Model: tc.model, Timeout: 10}, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "web", time.Now().UTC().Format(time.RFC3339), time.Now().Add(time.Hour).Unix(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ps, ok := res.(pelicanSummary)
+				if !ok || ps.Status != "ok" || !ps.HasSVG {
+					t.Fatalf("expected successful fallback for %s, got %+v", tc.name, res)
+				}
+				if fmt.Sprint(seen) != fmt.Sprint(tc.want) {
+					t.Fatalf("expected max_tokens sequence %v, got %v", tc.want, seen)
+				}
+			})
+		}
+	})
+
+	// 4. Anthropic /v1/messages starts at 128000 and steps down 128000 -> 64000 -> 32768 -> 12288 when capped.
+	t.Run("claude5_max_tokens_steps_down_128000_to_64000_to_32768_to_12288", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			cap  int
 			want []int
 		}{
-			{name: "cap_32768", cap: 32768, want: []int{64000, 32768}},
-			{name: "cap_16384", cap: 16384, want: []int{64000, 32768, 12288}},
+			{name: "cap_64000", cap: 64000, want: []int{128000, 64000}},
+			{name: "cap_32768", cap: 32768, want: []int{128000, 64000, 32768}},
+			{name: "cap_16384", cap: 16384, want: []int{128000, 64000, 32768, 12288}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				s, _, _, _ := testSetup(t)

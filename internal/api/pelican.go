@@ -80,25 +80,24 @@ type pelicanSummary struct {
 	Error          string `json:"error,omitempty"`
 }
 
+// pelicanMaxTokens returns the max_tokens budget for Pelican SVG generation.
+// OpenAI-compatible /v1/chat/completions and /v1/responses treat max_tokens /
+// max_output_tokens as optional, so returning 0 omits the field completely and
+// avoids artificially truncating long-thinking models (e.g. DeepSeek V4.1 Flash
+// reasoning >32k tokens before emitting SVG HTML). Anthropic /v1/messages
+// requires a positive max_tokens field by wire schema, so it uses the model's
+// native upper bound (128000, or 64000 for 64k-capped Haiku/4.5) and steps down
+// automatically on 400/422.
 func pelicanMaxTokens(model, protocol string) int {
-	fam := integrity.ModelFamily(model)
-	// Flagship Claude 5+ (opus/sonnet/haiku/fable 5.x+) combines adaptive thinking
-	// with rich 5-element animated SVG HTML and frequently hit 32768 mid-drawing
-	// in production; Anthropic 1P supports >=64k output tokens, and capped proxies
-	// step down 64000 -> 32768 -> 12288 in runPelicanProbe.
-	if fam == "claude" && integrity.RequiresVisionAccuracy(model) {
+	if protocol != "messages" {
+		return 0
+	}
+	norm := normalizeNumericProbeModel(model)
+	if strings.Contains(norm, "haiku-5-5") || strings.Contains(norm, "haiku-5.5") ||
+		strings.Contains(norm, "4-5") || strings.Contains(norm, "4.5") {
 		return 64000
 	}
-	switch fam {
-	// Older Claude and other reasoning/chat families stay at 32768;
-	// upstreams that cap lower get the 400 -> 12288 fallback in runPelicanProbe.
-	case "claude", "deepseek", "glm", "kimi", "minimax", "qwen", "gemini", "grok", "seed", "step", "mimo", "hunyuan":
-		return 32768
-	}
-	if protocol == "chat" || protocol == "responses" {
-		return 24576
-	}
-	return 12288
+	return 128000
 }
 
 type pelicanSlidePayload struct {
@@ -216,19 +215,28 @@ func (s *Server) runPelicanProbe(
 			m, err = callPelican(prompt, nil, maxTokens)
 		}
 	}
-	// Fallback gracefully step-by-step (64000 -> 32768 -> 12288) if a proxy caps
-	// max_tokens below our higher reasoning/chat budget.
-	for _, fallbackTokens := range []int{32768, 12288} {
-		if maxTokens <= fallbackTokens || (m.Status != 400 && m.Status != 422) {
+	// Fallback gracefully if a strict proxy requires max_tokens on chat/responses
+	// (when omitted with maxTokens==0) or caps max_tokens below our ceiling
+	// (128000 -> 64000 -> 32768 -> 12288 -> 8192).
+	isMaxTokensParamErr := func(status int, errText string, callErr error) bool {
+		if status != 400 && status != 422 {
+			return false
+		}
+		if errText == "" && callErr != nil {
+			errText = callErr.Error()
+		}
+		lowerErr := strings.ToLower(errText)
+		return strings.Contains(lowerErr, "max_tokens") ||
+			strings.Contains(lowerErr, "max_output_tokens") ||
+			strings.Contains(lowerErr, "max_completion_tokens")
+	}
+	if maxTokens == 0 && isMaxTokensParamErr(m.Status, m.Err, err) {
+		maxTokens = 64000
+		m, err = callPelican(prompt, hist, maxTokens)
+	}
+	for _, fallbackTokens := range []int{64000, 32768, 12288, 8192} {
+		if maxTokens <= fallbackTokens || !isMaxTokensParamErr(m.Status, m.Err, err) {
 			continue
-		}
-		errMsg := m.Err
-		if errMsg == "" && err != nil {
-			errMsg = err.Error()
-		}
-		lowerErr := strings.ToLower(errMsg)
-		if !strings.Contains(lowerErr, "max_tokens") && !strings.Contains(lowerErr, "max_output_tokens") && !strings.Contains(lowerErr, "max_completion_tokens") {
-			break
 		}
 		maxTokens = fallbackTokens
 		m, err = callPelican(prompt, hist, maxTokens)
@@ -285,7 +293,11 @@ func (s *Server) runPelicanProbe(
 		case art.Truncated:
 			note = "模型返回的 HTML 超过 160 KB 上限，未予存储展示。"
 		case truncatedByTokens:
-			note = fmt.Sprintf("模型输出触及 max_tokens（%d）上限被截断（stop_reason=%s），未能在上限内输出完整的内联 SVG 动画代码。", maxTokens, m.StopReason)
+			if maxTokens > 0 {
+				note = fmt.Sprintf("模型输出触及 max_tokens（%d）上限被截断（stop_reason=%s），未能在上限内输出完整的内联 SVG 动画代码。", maxTokens, m.StopReason)
+			} else {
+				note = fmt.Sprintf("模型输出触及上游默认输出上限被截断（stop_reason=%s），未能在上限内输出完整的内联 SVG 动画代码。", m.StopReason)
+			}
 		case strings.EqualFold(m.StopReason, "refusal"):
 			note = "上游触发安全策略拒答（stop_reason=refusal），未生成内联 SVG 动画代码。"
 		default:
@@ -293,7 +305,11 @@ func (s *Server) runPelicanProbe(
 		}
 	} else if truncated {
 		if truncatedByTokens {
-			note = fmt.Sprintf("鹈鹕画图输出触及 max_tokens=%d 上限被截断（stop_reason=%s），已自动补全结尾标签，画面可能缺件；按截断样本处理，不进入画廊对比。", maxTokens, m.StopReason)
+			if maxTokens > 0 {
+				note = fmt.Sprintf("鹈鹕画图输出触及 max_tokens=%d 上限被截断（stop_reason=%s），已自动补全结尾标签，画面可能缺件；按截断样本处理，不进入画廊对比。", maxTokens, m.StopReason)
+			} else {
+				note = fmt.Sprintf("鹈鹕画图输出触及上游默认输出上限被截断（stop_reason=%s），已自动补全结尾标签，画面可能缺件；按截断样本处理，不进入画廊对比。", m.StopReason)
+			}
 		} else {
 			note = "鹈鹕画图输出不完整（缺少结尾闭合标签或存在未闭合分组），已自动补全，画面可能缺件；按截断样本处理，不进入画廊对比。"
 		}

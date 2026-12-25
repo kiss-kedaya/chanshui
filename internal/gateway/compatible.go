@@ -45,7 +45,9 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 	if protocol == "responses" {
 		path = "/responses"
 		body["input"] = messages
-		body["max_output_tokens"] = q.MaxTokens
+		if q.MaxTokens > 0 {
+			body["max_output_tokens"] = q.MaxTokens
+		}
 		if q.Effort != "" {
 			body["reasoning"] = map[string]string{"effort": q.Effort}
 		}
@@ -57,7 +59,9 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 		}
 	} else {
 		body["messages"] = messages
-		body["max_tokens"] = q.MaxTokens
+		if q.MaxTokens > 0 {
+			body["max_tokens"] = q.MaxTokens
+		}
 		if q.Stream {
 			body["stream_options"] = map[string]bool{"include_usage": true}
 		}
