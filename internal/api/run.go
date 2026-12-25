@@ -1815,6 +1815,9 @@ func isHardDeadHostError(errText string) bool {
 		"server misbehaving",
 		"tls:",
 		"x509:",
+		"不允许访问本地、内网或保留地址",
+		"目标地址不可用于公网检测",
+		"redirect blocked",
 	} {
 		if strings.Contains(lower, kw) {
 			return true

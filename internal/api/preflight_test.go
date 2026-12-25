@@ -417,3 +417,82 @@ func TestRetryPreservesPersistedClientMimicWithoutPreflight(t *testing.T) {
 		t.Fatal("retry run lost persisted Verdict.ClientMimic=claude_code")
 	}
 }
+
+type staticRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f staticRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPreflightAbortsOnBlockedOutboundSSRFAndRedirect(t *testing.T) {
+	if !isHardDeadHostError("目标地址不可用于公网检测；已尝试 1 次\ndo request: Post \"http://*****.***/v1/messages\": 不允许访问本地、内网或保留地址") {
+		t.Fatal("expected SSRF block message to trigger hard dead-host preflight abort")
+	}
+	if !isHardDeadHostError(`do request: Post "http://*****.***/v1/messages": redirect blocked`) {
+		t.Fatal("expected redirect blocked to trigger hard dead-host preflight abort")
+	}
+	if isHardDeadHostError("上游拒绝鉴权：不允许访问该模型") {
+		t.Fatal("unrelated model-permission text must not be classified as hard dead-host")
+	}
+
+	for _, tc := range []struct {
+		name      string
+		errText   string
+		wantSub   string
+	}{
+		{
+			name:    "ssrf dns-resolved private ip",
+			errText: "不允许访问本地、内网或保留地址",
+			wantSub: "整单失败：目标地址不可用于公网检测；已尝试 1 次",
+		},
+		{
+			name:    "redirect blocked",
+			errText: "redirect blocked",
+			wantSub: "整单失败：",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			s, _, _, _ := testSetup(t)
+			s.httpClient = &http.Client{
+				Transport: staticRoundTripper(func(*http.Request) (*http.Response, error) {
+					calls.Add(1)
+					return nil, fmt.Errorf("%s", tc.errText)
+				}),
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			task := &Task{
+				Source:  "web",
+				Status:  "running",
+				Verdict: Verdict{},
+				Probes: []Probe{
+					{ID: "fingerprint", Status: "queued"},
+					{ID: "injection", Status: "queued"},
+					{ID: "tools", Status: "queued"},
+				},
+				cancel:  cancel,
+				answers: map[string]QuestionResult{},
+			}
+			s.run(ctx, task, Request{Model: "test-model", BaseURL: "http://public.example/v1", Timeout: 5}, nil)
+			if calls.Load() != 1 {
+				t.Fatalf("expected exactly 1 preflight attempt without retries or downstream probes, got %d", calls.Load())
+			}
+			if task.Status != "partial" {
+				t.Fatalf("status = %q, want partial", task.Status)
+			}
+			if task.Verdict.Total != nil {
+				t.Fatalf("expected Verdict.Total == nil on SSRF/redirect preflight abort, got %+v", task.Verdict.Total)
+			}
+			if !strings.Contains(task.Verdict.AbortError, tc.wantSub) {
+				t.Fatalf("AbortError = %q, want substring %q", task.Verdict.AbortError, tc.wantSub)
+			}
+			if strings.Count(task.Verdict.AbortError, "已尝试") != 1 {
+				t.Fatalf("AbortError must not double-wrap FriendlyError: %q", task.Verdict.AbortError)
+			}
+			for _, probe := range task.Probes {
+				if probe.Status != "error" || !strings.Contains(probe.Error, "整单失败") {
+					t.Fatalf("expected probe aborted with 整单失败, got %+v", probe)
+				}
+			}
+		})
+	}
+}

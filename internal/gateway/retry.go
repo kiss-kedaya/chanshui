@@ -221,6 +221,9 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 		if isStreamSizeLimitError(m.Err) {
 			break
 		}
+		if m.Status == 0 && (isNonRetryableTransportError(m.Err) || (err != nil && isNonRetryableTransportError(err.Error()))) {
+			break
+		}
 		adapted := false
 		lowerErr := strings.ToLower(m.Err)
 		isParamErr := m.Status == 400 || m.Status == 422
@@ -367,6 +370,16 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 // or credentials. Callers must apply supported compatibility changes first.
 func PermanentRequestError(status int) bool {
 	return status >= 400 && status < 500 && status != 408 && status != 409 && status != 425 && status != 429
+}
+
+// isNonRetryableTransportError identifies deterministic local outbound security
+// blocks (SSRF guard / redirect block) that fail at transport layer (status 0)
+// and must never sleep-retry or amplify DNS lookups.
+func isNonRetryableTransportError(errText string) bool {
+	lower := strings.ToLower(errText)
+	return strings.Contains(lower, "不允许访问本地、内网或保留地址") ||
+		strings.Contains(lower, "目标地址不可用于公网检测") ||
+		strings.Contains(lower, "redirect blocked")
 }
 
 func requiresStream(reason string) bool {
