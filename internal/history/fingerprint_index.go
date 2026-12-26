@@ -164,16 +164,20 @@ func (s *Store) IndexFingerprintSamples(ctx context.Context, reportID, model str
 	if s == nil || s.db == nil || reportID == "" || len(samples) == 0 {
 		return nil
 	}
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return err
+	}
 	now := time.Now().Unix()
 	if expiresAt <= 0 {
 		expiresAt = now + int64(JobTTL.Seconds())
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(opCtx, nil)
 	if err != nil {
 		return fmt.Errorf("history: fp index tx: %w", err)
 	}
 	defer tx.Rollback()
-	if err := indexFingerprintSamplesTx(ctx, tx, reportID, model, now, expiresAt, samples); err != nil {
+	if err := indexFingerprintSamplesTx(opCtx, tx, reportID, model, now, expiresAt, samples); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -261,6 +265,10 @@ func (s *Store) findFingerprintReplayMatch(ctx context.Context, excludeReportID 
 	if s == nil || s.db == nil || len(samples) == 0 {
 		return nil, nil
 	}
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().Unix()
 
 	type candidateRow struct {
@@ -307,6 +315,9 @@ func (s *Store) findFingerprintReplayMatch(ctx context.Context, excludeReportID 
 		// running any further DB calls.
 		candByPK := map[int64]candidateRow{}
 		for start := 0; start < len(hashes); start += fpAnchorQueryBatchSize {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			end := start + fpAnchorQueryBatchSize
 			if end > len(hashes) {
 				end = len(hashes)
@@ -331,7 +342,7 @@ func (s *Store) findFingerprintReplayMatch(ctx context.Context, excludeReportID 
 				  AND s.report_id != ?
 				  AND s.expires_at > ?` + beforeClause + `
 				LIMIT 128`
-			rows, err := s.db.QueryContext(ctx, query, args...)
+			rows, err := s.db.QueryContext(opCtx, query, args...)
 			if err != nil {
 				return nil, fmt.Errorf("history: fp replay lookup: %w", err)
 			}

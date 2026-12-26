@@ -106,7 +106,7 @@ func (s *Server) cleanup() {
 		n, e := s.store.PurgeExpired(s.ctx, now)
 		if e != nil {
 			if s.ctx.Err() == nil {
-				log.Print("expired-job cleanup failed")
+				log.Printf("expired-job cleanup failed: %v", e)
 			}
 			break
 		}

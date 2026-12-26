@@ -44,6 +44,10 @@ func (s *Store) ListRescoreCandidates(ctx context.Context, afterID, untilID int6
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("history: store closed")
 	}
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if limit <= 0 {
 		limit = 100
 	}
@@ -68,7 +72,7 @@ func (s *Store) ListRescoreCandidates(ctx context.Context, afterID, untilID int6
 	}
 	query += ` ORDER BY id ASC LIMIT ?`
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(opCtx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("history: rescore query: %w", err)
 	}
@@ -109,14 +113,18 @@ func (s *Store) ApplyRescoreBatch(ctx context.Context, updates []RescoreUpdate) 
 	if s == nil || s.db == nil || len(updates) == 0 {
 		return 0, nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := s.db.BeginTx(opCtx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("history: rescore tx: %w", err)
 	}
 	defer tx.Rollback()
 	applied := 0
 	for _, u := range updates {
-		res, err := tx.ExecContext(ctx,
+		res, err := tx.ExecContext(opCtx,
 			`UPDATE detections SET verdict_json = ?, total_score = ? WHERE id = ? AND verdict_json = ?`,
 			u.NewVerdict, nullableInt(u.TotalScore), u.ID, u.OldVerdict,
 		)
@@ -154,7 +162,7 @@ func (s *Store) ApplyRescoreBatch(ctx context.Context, updates []RescoreUpdate) 
 			args = append(args, *u.PelicanExpected)
 		}
 		args = append(args, u.ReportID)
-		if _, err := tx.ExecContext(ctx, `UPDATE pelican_artworks SET `+set+` WHERE report_id = ?`, args...); err != nil {
+		if _, err := tx.ExecContext(opCtx, `UPDATE pelican_artworks SET `+set+` WHERE report_id = ?`, args...); err != nil {
 			return 0, fmt.Errorf("history: rescore pelican %s: %w", u.ReportID, err)
 		}
 	}

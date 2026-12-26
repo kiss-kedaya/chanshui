@@ -14,12 +14,16 @@ func (s *Store) AddPublicAuditAt(ctx context.Context, now time.Time) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("history: store closed")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(opCtx, nil)
 	if err != nil {
 		return fmt.Errorf("history: public audit tx: %w", err)
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE public_audits SET total = total + 1 WHERE id = 1`)
+	res, err := tx.ExecContext(opCtx, `UPDATE public_audits SET total = total + 1 WHERE id = 1`)
 	if err != nil {
 		return fmt.Errorf("history: public audit count: %w", err)
 	}
@@ -31,7 +35,7 @@ func (s *Store) AddPublicAuditAt(ctx context.Context, now time.Time) error {
 		return fmt.Errorf("history: public audit counter missing")
 	}
 	if _, err := tx.ExecContext(
-		ctx,
+		opCtx,
 		`INSERT INTO audit_daily_counts(day, web_count, api_count) VALUES (?, 0, 1)
 		 ON CONFLICT(day) DO UPDATE SET api_count = api_count + 1`,
 		DayKey(now),
@@ -48,8 +52,12 @@ func (s *Store) PublicAuditCount(ctx context.Context) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("history: store closed")
 	}
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return 0, err
+	}
 	var n int64
-	err := s.db.QueryRowContext(ctx, `SELECT total FROM public_audits WHERE id = 1`).Scan(&n)
+	err = s.db.QueryRowContext(opCtx, `SELECT total FROM public_audits WHERE id = 1`).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("history: public audit count: %w", err)
 	}

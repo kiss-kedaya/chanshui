@@ -86,6 +86,10 @@ func (s *Store) SavePelicanArtwork(ctx context.Context, art PelicanArtwork) erro
 	if s == nil || s.db == nil || art.ReportID == "" {
 		return nil
 	}
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return err
+	}
 	now := time.Now().Unix()
 	if art.ExpiresAt <= 0 {
 		art.ExpiresAt = now + int64(JobTTL.Seconds())
@@ -106,7 +110,7 @@ func (s *Store) SavePelicanArtwork(ctx context.Context, art PelicanArtwork) erro
 	if art.HasAnimation {
 		hasAnim = 1
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err = s.db.ExecContext(opCtx, `
 		INSERT INTO pelican_artworks(
 			report_id, model, model_canon, family, created_at, expires_at,
 			source, verdict_score, has_svg, has_animation, kline_status,
@@ -146,7 +150,11 @@ func (s *Store) UpdatePelicanScore(ctx context.Context, reportID string, score i
 	if s == nil || s.db == nil || reportID == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE pelican_artworks SET verdict_score=? WHERE report_id=?`, score, reportID)
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(opCtx, `UPDATE pelican_artworks SET verdict_score=? WHERE report_id=?`, score, reportID)
 	return err
 }
 
@@ -157,7 +165,11 @@ func (s *Store) UpdatePelicanVerdict(ctx context.Context, reportID string, score
 	if s == nil || s.db == nil || reportID == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE pelican_artworks SET verdict_score=?, flagged=? WHERE report_id=?`, score, boolInt(flagged), reportID)
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(opCtx, `UPDATE pelican_artworks SET verdict_score=?, flagged=? WHERE report_id=?`, score, boolInt(flagged), reportID)
 	return err
 }
 
@@ -169,7 +181,11 @@ func (s *Store) GetPelicanArtwork(ctx context.Context, reportID string) (*Pelica
 	if !ValidReportID(reportID) {
 		return nil, fmt.Errorf("history: invalid report ID")
 	}
-	row := s.db.QueryRowContext(ctx, `
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	row := s.db.QueryRowContext(opCtx, `
 		SELECT `+pelicanMetaColumns+`, html
 		FROM pelican_artworks
 		WHERE report_id = ? AND expires_at > ?`,
@@ -185,7 +201,11 @@ func (s *Store) GetPelicanArtwork(ctx context.Context, reportID string) (*Pelica
 }
 
 func (s *Store) queryPelicanMeta(ctx context.Context, sqlText string, args ...any) ([]PelicanArtwork, error) {
-	rows, err := s.db.QueryContext(ctx, sqlText, args...)
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(opCtx, sqlText, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -276,6 +296,10 @@ func (s *Store) GetPelicanHTMLBatch(ctx context.Context, reportIDs []string) (ma
 	if s == nil || s.db == nil || len(reportIDs) == 0 {
 		return out, nil
 	}
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
 	placeholders := strings.Repeat("?,", len(reportIDs))
 	placeholders = placeholders[:len(placeholders)-1]
 	args := make([]any, 0, len(reportIDs)+1)
@@ -283,7 +307,7 @@ func (s *Store) GetPelicanHTMLBatch(ctx context.Context, reportIDs []string) (ma
 		args = append(args, id)
 	}
 	args = append(args, time.Now().Unix())
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.db.QueryContext(opCtx,
 		`SELECT report_id, html FROM pelican_artworks WHERE report_id IN (`+placeholders+`) AND expires_at > ?`,
 		args...,
 	)

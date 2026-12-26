@@ -7,6 +7,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/history"
 	"github.com/kiss-kedaya/chanshui/internal/identity"
 	"github.com/kiss-kedaya/chanshui/internal/iq"
+	"log"
 	"math"
 	mathrand "math/rand"
 	"net/http"
@@ -184,6 +185,9 @@ type publicAuditRequest struct {
 func (s *Server) publicIndex(w http.ResponseWriter, r *http.Request) {
 	stats, err := s.store.AuditStats(r.Context())
 	if err != nil {
+		if r.Context().Err() == nil {
+			log.Printf("public index stats failed: %v", err)
+		}
 		reply(w, 503, map[string]string{"error": "公益次数暂时读不到"})
 		return
 	}
@@ -381,6 +385,9 @@ func (s *Server) publicCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 		cancel()
+		if r.Context().Err() == nil {
+			log.Printf("create public audit job failed: %v", err)
+		}
 		fail(503, "公益次数暂时记不上，请稍后重试", "5")
 		return
 	}

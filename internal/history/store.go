@@ -137,6 +137,42 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// detachCtx honors already-cancelled contexts before entering SQLite, then
+// strips cancellation for the short SQLite call itself.
+//
+// In modernc.org/sqlite@v1.29.10, cancelling a context mid-QueryContext races
+// with stmt.query's interruptOnDone hook: if ctx cancels right after SQLITE_ROW
+// transfers pstmt ownership to rows, the defer overwrites r=nil without calling
+// r.Close(), leaking an active prepared statement (WAL_READ_LOCK) and leaving
+// SQLite's db->u1.isInterrupted set permanently on our single-connection pool
+// (SetMaxOpenConns(1)). Keeping every SQLite statement non-interruptible and
+// fast makes that permanent connection-poisoning state unreachable.
+func detachCtx(ctx context.Context) (context.Context, error) {
+	if ctx == nil {
+		return context.Background(), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return context.WithoutCancel(ctx), nil
+}
+
+// Ping verifies that the underlying SQLite connection can still execute queries.
+func (s *Store) Ping(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("history: store closed")
+	}
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return err
+	}
+	var ok int
+	if err := s.db.QueryRowContext(opCtx, `SELECT 1`).Scan(&ok); err != nil {
+		return fmt.Errorf("history: ping: %w", err)
+	}
+	return nil
+}
+
 // Save inserts a record and returns its row id.
 func (s *Store) Save(rec Record) (int64, error) {
 	if s == nil || s.db == nil {

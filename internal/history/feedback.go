@@ -110,14 +110,28 @@ type Feedback struct {
 }
 
 func (s *Store) SaveFeedback(ctx context.Context, f Feedback) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("history: store closed")
+	}
 	if !ValidReportID(f.ID) {
 		return fmt.Errorf("invalid feedback ID")
 	}
-	_, e := s.db.ExecContext(ctx, "INSERT INTO feedback(id,created_at,kind,contact,message) VALUES(?,?,?,?,?)", f.ID, time.Now().Unix(), f.Kind, f.Contact, f.Message)
+	opCtx, e := detachCtx(ctx)
+	if e != nil {
+		return e
+	}
+	_, e = s.db.ExecContext(opCtx, "INSERT INTO feedback(id,created_at,kind,contact,message) VALUES(?,?,?,?,?)", f.ID, time.Now().Unix(), f.Kind, f.Contact, f.Message)
 	return e
 }
 func (s *Store) ListFeedback(ctx context.Context) ([]Feedback, error) {
-	rows, e := s.db.QueryContext(ctx, "SELECT id,created_at,kind,contact,message FROM feedback ORDER BY created_at DESC LIMIT 10000")
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("history: store closed")
+	}
+	opCtx, e := detachCtx(ctx)
+	if e != nil {
+		return nil, e
+	}
+	rows, e := s.db.QueryContext(opCtx, "SELECT id,created_at,kind,contact,message FROM feedback ORDER BY created_at DESC LIMIT 10000")
 	if e != nil {
 		return nil, e
 	}
@@ -133,11 +147,25 @@ func (s *Store) ListFeedback(ctx context.Context) ([]Feedback, error) {
 	return out, rows.Err()
 }
 func (s *Store) SaveRuntimeState(ctx context.Context, name string, raw json.RawMessage) error {
-	_, e := s.db.ExecContext(ctx, "INSERT INTO runtime_state(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", name, []byte(raw))
+	if s == nil || s.db == nil {
+		return fmt.Errorf("history: store closed")
+	}
+	opCtx, e := detachCtx(ctx)
+	if e != nil {
+		return e
+	}
+	_, e = s.db.ExecContext(opCtx, "INSERT INTO runtime_state(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", name, []byte(raw))
 	return e
 }
 func (s *Store) LoadRuntimeState(ctx context.Context, name string) (json.RawMessage, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("history: store closed")
+	}
+	opCtx, e := detachCtx(ctx)
+	if e != nil {
+		return nil, e
+	}
 	var raw []byte
-	e := s.db.QueryRowContext(ctx, "SELECT value FROM runtime_state WHERE name=?", name).Scan(&raw)
+	e = s.db.QueryRowContext(opCtx, "SELECT value FROM runtime_state WHERE name=?", name).Scan(&raw)
 	return raw, e
 }

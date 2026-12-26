@@ -37,11 +37,15 @@ func (s *Store) ReconcileDetectionsOnce(
 	if s == nil || s.db == nil || stateKey == "" || transform == nil {
 		return 0, 0, false, nil
 	}
-	if raw, loadErr := s.LoadRuntimeState(ctx, stateKey); loadErr == nil && len(raw) > 0 {
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if raw, loadErr := s.LoadRuntimeState(opCtx, stateKey); loadErr == nil && len(raw) > 0 {
 		return 0, 0, true, nil
 	}
 
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.db.QueryContext(opCtx, `
 		SELECT id, COALESCE(report_id, ''), model, total_score, verdict_json
 		FROM detections
 		WHERE verdict_json LIKE ?
@@ -102,7 +106,10 @@ func (s *Store) ReconcileDetectionsOnce(
 		})
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	if ctx != nil && ctx.Err() != nil {
+		return scanned, 0, false, ctx.Err()
+	}
+	tx, err := s.db.BeginTx(opCtx, nil)
 	if err != nil {
 		return scanned, 0, false, fmt.Errorf("history: reconcile begin tx: %w", err)
 	}
@@ -110,14 +117,14 @@ func (s *Store) ReconcileDetectionsOnce(
 
 	for _, u := range updates {
 		if u.totalScore != nil {
-			if _, execErr := tx.ExecContext(ctx,
+			if _, execErr := tx.ExecContext(opCtx,
 				`UPDATE detections SET verdict_json = ?, total_score = ? WHERE id = ?`,
 				u.verdict, *u.totalScore, u.id,
 			); execErr != nil {
 				return scanned, 0, false, fmt.Errorf("history: reconcile update row %d: %w", u.id, execErr)
 			}
 		} else {
-			if _, execErr := tx.ExecContext(ctx,
+			if _, execErr := tx.ExecContext(opCtx,
 				`UPDATE detections SET verdict_json = ? WHERE id = ?`,
 				u.verdict, u.id,
 			); execErr != nil {
@@ -135,7 +142,7 @@ func (s *Store) ReconcileDetectionsOnce(
 	if err != nil {
 		return scanned, 0, false, err
 	}
-	if _, err := tx.ExecContext(ctx,
+	if _, err := tx.ExecContext(opCtx,
 		`INSERT INTO runtime_state(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`,
 		stateKey, meta,
 	); err != nil {

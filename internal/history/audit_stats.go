@@ -132,19 +132,25 @@ func (s *Store) AuditStatsAt(ctx context.Context, now time.Time) (AuditStats, er
 	if s == nil || s.db == nil {
 		return AuditStats{}, fmt.Errorf("history: store closed")
 	}
+	opCtx, err := detachCtx(ctx)
+	if err != nil {
+		return AuditStats{}, err
+	}
 	day := DayKey(now)
 	startUnix, endUnix := dayWindowUnix(now)
+	loDay := time.Unix(startUnix, 0).UTC().Add(-24 * time.Hour).Format("2006-01-02")
+	hiDay := time.Unix(endUnix, 0).UTC().Add(48 * time.Hour).Format("2006-01-02")
 
 	var totalWebSeq int64
 	if err := s.db.QueryRowContext(
-		ctx,
+		opCtx,
 		`SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'detections'`,
 	).Scan(&totalWebSeq); err != nil {
 		totalWebSeq = 0
 	}
 	var totalWebMaxID int64
 	if err := s.db.QueryRowContext(
-		ctx,
+		opCtx,
 		`SELECT COALESCE(MAX(id), 0) FROM detections`,
 	).Scan(&totalWebMaxID); err != nil {
 		return AuditStats{}, fmt.Errorf("history: total web max id: %w", err)
@@ -156,7 +162,7 @@ func (s *Store) AuditStatsAt(ctx context.Context, now time.Time) (AuditStats, er
 
 	var totalAPI, persistedAPI int64
 	if err := s.db.QueryRowContext(
-		ctx,
+		opCtx,
 		`SELECT COALESCE(total, 0), COALESCE(persisted, 0) FROM public_audits WHERE id = 1`,
 	).Scan(&totalAPI, &persistedAPI); err != nil {
 		return AuditStats{}, fmt.Errorf("history: total api count: %w", err)
@@ -168,8 +174,8 @@ func (s *Store) AuditStatsAt(ctx context.Context, now time.Time) (AuditStats, er
 	}
 
 	var todayWeb, todayAPI int64
-	err := s.db.QueryRowContext(
-		ctx,
+	err = s.db.QueryRowContext(
+		opCtx,
 		`SELECT web_count, api_count FROM audit_daily_counts WHERE day = ?`,
 		day,
 	).Scan(&todayWeb, &todayAPI)
@@ -179,9 +185,12 @@ func (s *Store) AuditStatsAt(ctx context.Context, now time.Time) (AuditStats, er
 
 	var liveTodayWeb int64
 	if err := s.db.QueryRowContext(
-		ctx,
-		`SELECT COUNT(*) FROM detections WHERE source != 'api' AND unixepoch(created_at) >= ? AND unixepoch(created_at) < ?`,
-		startUnix, endUnix,
+		opCtx,
+		`SELECT COUNT(*) FROM detections
+		 WHERE created_at >= ? AND created_at < ?
+		   AND source != 'api'
+		   AND unixepoch(created_at) >= ? AND unixepoch(created_at) < ?`,
+		loDay, hiDay, startUnix, endUnix,
 	).Scan(&liveTodayWeb); err != nil {
 		return AuditStats{}, fmt.Errorf("history: live today web count: %w", err)
 	}

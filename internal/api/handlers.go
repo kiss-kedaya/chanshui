@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	mathrand "math/rand"
 	"net/http"
 	"net/url"
@@ -284,7 +285,16 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/seal", s.sealKey)
 	m.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		queued, running := s.runtimeCounts()
-		reply(w, 200, map[string]any{"status": "ok", "mode": "local", "draining": s.draining.Load(), "queued_jobs": queued, "active_jobs": running})
+		if s.store != nil {
+			if err := s.store.Ping(r.Context()); err != nil {
+				if r.Context().Err() == nil {
+					log.Printf("health db ping failed: %v", err)
+				}
+				reply(w, 503, map[string]any{"status": "degraded", "db_ok": false, "mode": "local", "draining": s.draining.Load(), "queued_jobs": queued, "active_jobs": running})
+				return
+			}
+		}
+		reply(w, 200, map[string]any{"status": "ok", "db_ok": true, "mode": "local", "draining": s.draining.Load(), "queued_jobs": queued, "active_jobs": running})
 	})
 	m.HandleFunc("GET /api/ready", func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
@@ -482,6 +492,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 func (s *Server) siteStats(w http.ResponseWriter, r *http.Request) {
 	stats, err := s.store.AuditStats(r.Context())
 	if err != nil {
+		if r.Context().Err() == nil {
+			log.Printf("site stats query failed: %v", err)
+		}
 		reply(w, 503, map[string]string{"error": "统计次数暂时读不到"})
 		return
 	}
@@ -659,6 +672,9 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 			s.activeByIP[ip] = n - 1
 		}
 		cancel()
+		if r.Context().Err() == nil {
+			log.Printf("create web job failed: %v", e)
+		}
 		reply(w, 503, map[string]string{"error": "任务存储繁忙，请稍后重试"})
 		return
 	}
@@ -837,6 +853,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	items, e := s.store.ListBefore(n, before)
 	if e != nil {
+		if r.Context().Err() == nil {
+			log.Printf("list history failed: %v", e)
+		}
 		reply(w, 500, map[string]string{"error": "历史读取失败"})
 		return
 	}

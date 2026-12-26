@@ -78,6 +78,9 @@ func migrateJobs(db *sql.DB) error {
 	if _, e = tx.Exec("CREATE INDEX IF NOT EXISTS detections_expiry ON detections(expires_at)"); e != nil {
 		return e
 	}
+	if _, e = tx.Exec("CREATE INDEX IF NOT EXISTS detections_created_source ON detections(created_at, source)"); e != nil {
+		return e
+	}
 	return tx.Commit()
 }
 
@@ -85,8 +88,15 @@ func migrateJobs(db *sql.DB) error {
 // input is the visitor identifier of the submitting browser (may be empty when
 // the client does not send one); it is hashed before storage, never kept raw.
 func (s *Store) CreateJob(ctx context.Context, r Record, progress json.RawMessage, controlHash, visitorHash string) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("history: store closed")
+	}
 	if !ValidReportID(r.ReportID) {
 		return 0, fmt.Errorf("invalid job ID")
+	}
+	opCtx, e := detachCtx(ctx)
+	if e != nil {
+		return 0, e
 	}
 	source := r.Source
 	if source == "" {
@@ -94,12 +104,12 @@ func (s *Store) CreateJob(ctx context.Context, r Record, progress json.RawMessag
 	}
 	now := time.Now()
 	expires := now.Add(JobTTL).Unix()
-	tx, e := s.db.BeginTx(ctx, nil)
+	tx, e := s.db.BeginTx(opCtx, nil)
 	if e != nil {
 		return 0, e
 	}
 	defer tx.Rollback()
-	res, e := tx.ExecContext(ctx, "INSERT INTO detections(report_id,created_at,base_url,model,status,expires_at,progress_json,control_hash,visitor_hash,verdict_json,questions_json,iq_max,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,100,?)", r.ReportID, r.CreatedAt, r.BaseURL, r.Model, "queued", expires, string(progress), controlHash, visitorHash, string(r.Verdict), string(r.Questions), source)
+	res, e := tx.ExecContext(opCtx, "INSERT INTO detections(report_id,created_at,base_url,model,status,expires_at,progress_json,control_hash,visitor_hash,verdict_json,questions_json,iq_max,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,100,?)", r.ReportID, r.CreatedAt, r.BaseURL, r.Model, "queued", expires, string(progress), controlHash, visitorHash, string(r.Verdict), string(r.Questions), source)
 	if e != nil {
 		return 0, e
 	}
@@ -108,7 +118,7 @@ func (s *Store) CreateJob(ctx context.Context, r Record, progress json.RawMessag
 		return 0, e
 	}
 	if source == "api" {
-		resPA, err := tx.ExecContext(ctx, `UPDATE public_audits SET total = total + 1, persisted = persisted + 1 WHERE id = 1`)
+		resPA, err := tx.ExecContext(opCtx, `UPDATE public_audits SET total = total + 1, persisted = persisted + 1 WHERE id = 1`)
 		if err != nil {
 			return 0, fmt.Errorf("history: public audit count: %w", err)
 		}
@@ -120,7 +130,7 @@ func (s *Store) CreateJob(ctx context.Context, r Record, progress json.RawMessag
 			return 0, fmt.Errorf("history: public audit counter missing")
 		}
 		if _, err := tx.ExecContext(
-			ctx,
+			opCtx,
 			`INSERT INTO audit_daily_counts(day, web_count, api_count) VALUES (?, 0, 1)
 			 ON CONFLICT(day) DO UPDATE SET api_count = api_count + 1`,
 			dayKeyFromCreatedAt(r.CreatedAt, now),
@@ -128,7 +138,7 @@ func (s *Store) CreateJob(ctx context.Context, r Record, progress json.RawMessag
 			return 0, fmt.Errorf("history: daily public audit count: %w", err)
 		}
 	} else {
-		if e := bumpDailyWebTx(ctx, tx, r.CreatedAt, now); e != nil {
+		if e := bumpDailyWebTx(opCtx, tx, r.CreatedAt, now); e != nil {
 			return 0, e
 		}
 	}
@@ -138,7 +148,14 @@ func (s *Store) CreateJob(ctx context.Context, r Record, progress json.RawMessag
 	return id, nil
 }
 func (s *Store) UpdateJob(ctx context.Context, r Record, progress json.RawMessage) error {
-	res, e := s.db.ExecContext(ctx, "UPDATE detections SET status=?,progress_json=?,verdict_json=?,iq_score=?,total_score=?,thinking_pass=?,family=?,control_hash=CASE WHEN ?='done' THEN '' ELSE control_hash END WHERE report_id=? AND expires_at>?", r.Status, string(progress), string(r.Verdict), nullableInt(r.IQScore), nullableInt(r.TotalScore), nullableBool(r.ThinkingPass), r.Family, r.Status, r.ReportID, time.Now().Unix())
+	if s == nil || s.db == nil {
+		return fmt.Errorf("history: store closed")
+	}
+	opCtx, e := detachCtx(ctx)
+	if e != nil {
+		return e
+	}
+	res, e := s.db.ExecContext(opCtx, "UPDATE detections SET status=?,progress_json=?,verdict_json=?,iq_score=?,total_score=?,thinking_pass=?,family=?,control_hash=CASE WHEN ?='done' THEN '' ELSE control_hash END WHERE report_id=? AND expires_at>?", r.Status, string(progress), string(r.Verdict), nullableInt(r.IQScore), nullableInt(r.TotalScore), nullableBool(r.ThinkingPass), r.Family, r.Status, r.ReportID, time.Now().Unix())
 	if e != nil {
 		return e
 	}
@@ -149,14 +166,21 @@ func (s *Store) UpdateJob(ctx context.Context, r Record, progress json.RawMessag
 	return e
 }
 func (s *Store) PurgeExpired(ctx context.Context, now time.Time) (int64, error) {
-	cutoff := now.Unix()
-	res, e := s.db.ExecContext(ctx, "DELETE FROM detections WHERE id IN (SELECT id FROM detections WHERE expires_at<=? ORDER BY expires_at LIMIT 500)", cutoff)
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("history: store closed")
+	}
+	opCtx, e := detachCtx(ctx)
 	if e != nil {
 		return 0, e
 	}
-	_, _ = s.db.ExecContext(ctx, "DELETE FROM fingerprint_sample_anchors WHERE sample_pk IN (SELECT id FROM fingerprint_samples WHERE expires_at<=? LIMIT 1000)", cutoff)
-	_, _ = s.db.ExecContext(ctx, "DELETE FROM fingerprint_samples WHERE id IN (SELECT id FROM fingerprint_samples WHERE expires_at<=? LIMIT 1000)", cutoff)
-	_, _ = s.db.ExecContext(ctx, "DELETE FROM pelican_artworks WHERE report_id IN (SELECT report_id FROM pelican_artworks WHERE expires_at<=? LIMIT 500)", cutoff)
+	cutoff := now.Unix()
+	res, e := s.db.ExecContext(opCtx, "DELETE FROM detections WHERE id IN (SELECT id FROM detections WHERE expires_at<=? ORDER BY expires_at LIMIT 500)", cutoff)
+	if e != nil {
+		return 0, e
+	}
+	_, _ = s.db.ExecContext(opCtx, "DELETE FROM fingerprint_sample_anchors WHERE sample_pk IN (SELECT id FROM fingerprint_samples WHERE expires_at<=? LIMIT 1000)", cutoff)
+	_, _ = s.db.ExecContext(opCtx, "DELETE FROM fingerprint_samples WHERE id IN (SELECT id FROM fingerprint_samples WHERE expires_at<=? LIMIT 1000)", cutoff)
+	_, _ = s.db.ExecContext(opCtx, "DELETE FROM pelican_artworks WHERE report_id IN (SELECT report_id FROM pelican_artworks WHERE expires_at<=? LIMIT 500)", cutoff)
 	return res.RowsAffected()
 }
 
