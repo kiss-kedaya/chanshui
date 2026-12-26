@@ -60,7 +60,11 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 	} else {
 		body["messages"] = messages
 		if q.MaxTokens > 0 {
-			body["max_tokens"] = q.MaxTokens
+			if q.useMaxCompletionTokens {
+				body["max_completion_tokens"] = q.MaxTokens
+			} else {
+				body["max_tokens"] = q.MaxTokens
+			}
 		}
 		if q.Stream {
 			body["stream_options"] = map[string]bool{"include_usage": true}

@@ -1034,4 +1034,169 @@ func TestAllowAdaptationWithNoRetry(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("chat_max_tokens_unsupported_adapts_once_with_allow_adaptation", func(t *testing.T) {
+		calls := 0
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, hasLegacy := body["max_tokens"]; hasLegacy {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}`))
+				return
+			}
+			if got, _ := body["max_completion_tokens"].(float64); got != 16 {
+				t.Fatalf("expected max_completion_tokens=16, got %#v", body["max_completion_tokens"])
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":19,"completion_tokens":2}}`))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", NoRetry: true, AllowAdaptation: true, RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", Prompt: "hi", MaxTokens: 16, SuppressDefaultEffort: true})
+		if err != nil || m.Err != "" || calls != 2 || m.Attempts != 2 || m.RawInputTokens != 19 || !m.UsagePresent {
+			t.Fatalf("expected single max_completion_tokens adaptation: calls=%d m=%+v err=%v", calls, m, err)
+		}
+	})
+}
+
+func TestChatMaxTokensFallbackToMaxCompletionTokens(t *testing.T) {
+	t.Run("chat_mode_switches_and_preserves_force_tool_and_effort", func(t *testing.T) {
+		var calls int
+		var sawLegacy, sawCompletion, sawToolChoice, sawEffort bool
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if r.URL.Path != "/v1/chat/completions" {
+				t.Fatalf("unexpected path %s", r.URL.Path)
+			}
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, ok := body["max_tokens"]; ok {
+				sawLegacy = true
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}`))
+				return
+			}
+			if mt, _ := body["max_completion_tokens"].(float64); mt == 256 {
+				sawCompletion = true
+			}
+			_, sawToolChoice = body["tool_choice"]
+			sawEffort = body["reasoning_effort"] == "high"
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message":       map[string]any{"tool_calls": []any{map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": "audit_echo", "arguments": `{"ok":true}`}}}},
+					"finish_reason": "tool_calls",
+				}},
+				"usage": map[string]int{"prompt_tokens": 21, "completion_tokens": 9},
+			})
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", DefaultEffort: "high", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{
+			Model:     "gpt-6.3-astra",
+			MaxTokens: 256,
+			Prompt:    "call tool",
+			Tools:     []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+			ForceTool: "audit_echo",
+		})
+		if err != nil || m.Err != "" || calls != 2 || !sawLegacy || !sawCompletion || !sawToolChoice || !sawEffort || len(m.ToolCalls) != 1 {
+			t.Fatalf("calls=%d legacy=%v comp=%v tool=%v effort=%v m=%+v err=%v", calls, sawLegacy, sawCompletion, sawToolChoice, sawEffort, m, err)
+		}
+	})
+
+	t.Run("auto_mode_responses_404_then_chat_max_completion_tokens", func(t *testing.T) {
+		var responsesCalls, chatCalls int
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/responses" {
+				responsesCalls++
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			chatCalls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, ok := body["max_tokens"]; ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}`))
+				return
+			}
+			if _, ok := body["max_completion_tokens"]; !ok {
+				t.Fatalf("expected max_completion_tokens on chat retry")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"42"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "auto", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", MaxTokens: 128, Prompt: "hi", SuppressDefaultEffort: true})
+		if err != nil || m.Err != "" || responsesCalls != 1 || chatCalls != 2 || m.Protocol != "chat" || m.Answer != "42" {
+			t.Fatalf("resp=%d chat=%d m=%+v err=%v", responsesCalls, chatCalls, m, err)
+		}
+	})
+
+	t.Run("honest_chat_relay_keeps_max_tokens_single_call", func(t *testing.T) {
+		var calls int
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, ok := body["max_tokens"]; !ok {
+				t.Fatalf("expected max_tokens on initial chat request")
+			}
+			if _, ok := body["max_completion_tokens"]; ok {
+				t.Fatalf("unexpected max_completion_tokens on initial chat request")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":1}}`))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", MaxTokens: 64, Prompt: "hi", SuppressDefaultEffort: true})
+		if err != nil || m.Err != "" || calls != 1 || m.Answer != "ok" {
+			t.Fatalf("calls=%d m=%+v err=%v", calls, m, err)
+		}
+	})
+
+	t.Run("numeric_budget_cap_400_does_not_switch_to_max_completion_tokens", func(t *testing.T) {
+		var calls int
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"max_tokens: 128000 exceeds model maximum 8192"}}`))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "deepseek-v4.1-flash", MaxTokens: 128000, Prompt: "hi", SuppressDefaultEffort: true})
+		if err != nil || m.Err == "" || calls != 1 {
+			t.Fatalf("numeric cap error must not trigger max_completion_tokens retry: calls=%d m=%+v err=%v", calls, m, err)
+		}
+	})
+
+	t.Run("stops_after_single_retry_if_max_completion_tokens_also_rejected", func(t *testing.T) {
+		var calls int
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}`))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{Model: "gpt-6.3-astra", MaxTokens: 64, Prompt: "hi", SuppressDefaultEffort: true})
+		if err != nil || m.Err == "" || calls != 2 {
+			t.Fatalf("expected exactly 2 calls without looping: calls=%d m=%+v err=%v", calls, m, err)
+		}
+	})
 }

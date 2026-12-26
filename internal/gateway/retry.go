@@ -255,6 +255,15 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 				adapted = true
 			}
 		}
+		// OpenAI /v1/chat/completions rejects legacy max_tokens on reasoning and
+		// GPT-5/6 models with HTTP 400 ("Unsupported parameter: 'max_tokens' is
+		// not supported with this model. Use 'max_completion_tokens' instead.").
+		// Switch to max_completion_tokens on the same chat path before dropping
+		// ForceTool or Effort.
+		if !adapted && isParamErr && protocol == "chat" && q.MaxTokens > 0 && !q.useMaxCompletionTokens && isMaxTokensToCompletionRejectionError(lowerErr) {
+			q.useMaxCompletionTokens = true
+			adapted = true
+		}
 		// Drop prompt_cache_key once if an OpenAI-compatible proxy rejects
 		// prompt_cache_key (or unknown/unrecognized non-tool/effort fields) on
 		// /v1/responses.
@@ -408,6 +417,38 @@ func isPromptCacheKeyRejectionError(lower string) bool {
 			!strings.Contains(lower, "thinking") &&
 			!strings.Contains(lower, "include") &&
 			!strings.Contains(lower, "action.sources")
+	}
+	return false
+}
+
+// isMaxTokensToCompletionRejectionError reports whether a 400/422 error on
+// /v1/chat/completions explicitly rejects max_tokens in favor of
+// max_completion_tokens (official OpenAI o-series and GPT-5/6 behavior).
+// Numeric range rejections (e.g. "max_tokens must be <= 8192") return false
+// so callers that shrink budgets (like pelican) handle them without wasting a retry.
+func isMaxTokensToCompletionRejectionError(lower string) bool {
+	if strings.Contains(lower, "max_completion_tokens") {
+		return strings.Contains(lower, "max_tokens") ||
+			strings.Contains(lower, "use 'max_completion_tokens'") ||
+			strings.Contains(lower, `use "max_completion_tokens"`) ||
+			strings.Contains(lower, "use max_completion_tokens") ||
+			strings.Contains(lower, "instead")
+	}
+	if !strings.Contains(lower, "max_tokens") {
+		return false
+	}
+	for _, kw := range []string{
+		"unsupported parameter",
+		"not supported",
+		"does not support",
+		"unsupported",
+		"unrecognized",
+		"unknown parameter",
+		"unknown field",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
 	}
 	return false
 }

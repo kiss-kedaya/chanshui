@@ -52,6 +52,7 @@ type CallRequest struct {
 	ForceTool                string
 	WebSearch                bool
 	suppressWebSearchInclude bool
+	useMaxCompletionTokens   bool
 	protocolOverride         string
 	Effort                   string
 	// SuppressDefaultEffort keeps the client-wide default out of this request.
