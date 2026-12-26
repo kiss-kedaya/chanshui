@@ -1004,6 +1004,32 @@ test("relay bracket prefixes and -thinking suffixes normalize identically to Go"
   assert.equal(fingerprintState("claude-opus-5-5-abliterated", "claude", "claude-sonnet-5.5", { prob: 0.9995 }), "fake");
   assert.equal(fingerprintState("claude-opus-5-5-unc", "claude", "claude-opus-4-6", { prob: 0.9995 }), "fake");
 
+  // Discount billing-tier suffixes & trailing relay bracket tags ([1m], [不补], [0.1])
+  assert.equal(canonModel("anthropic/claude-opus-5-6-discount"), "claudeopus56");
+  assert.equal(canonModel("claude-opus-5-6:discount"), "claudeopus56");
+  assert.equal(canonModel("anthropic/claude-opus-5-6-thinking-discount[1m]"), "claudeopus56");
+  assert.equal(canonModel("claude-opus-5-5[1m]"), "claudeopus55");
+  assert.equal(canonModel("[codex] gpt-6.3-astra  [不补]"), "gpt63astra");
+  assert.equal(canonModel("[薄][次]gemini-4-neon[0.1]"), "gemini4neon");
+  assert.equal(fingerprintState("anthropic/claude-opus-5-6-discount", "claude", "claude-opus-5.6", { prob: 0.999998 }), "match");
+  assert.equal(fingerprintState("claude-opus-5-6:discount", "claude", "claude-opus-5.6", { prob: 0.9999 }), "match");
+  assert.equal(fingerprintState("claude-opus-5-5[1m]", "claude", "claude-opus-5.5", { prob: 0.9999 }), "match");
+  assert.equal(fingerprintState("[codex] gpt-6.3-astra  [不补]", "gpt", "gpt-6.3-astra", { prob: 0.9995 }), "match");
+  assert.equal(fingerprintState("[薄][次]gemini-4-neon[0.1]", "gemini", "gemini-4-neon", { prob: 0.9995 }), "match");
+  const reconciledDiscount = plain(scope.exports.presentedTotal(
+    59,
+    [part("fingerprint", 0, 26), part("vision", 15, 15), part("injection", 15, 15), part("tools", 10, 10), part("web", 5, 5), part("thinking", 7, 9), part("strictness", 3, 6), part("deep", 13, 14)],
+    fingerprintState("anthropic/claude-opus-5-6-discount", "claude", "claude-opus-5.6", { prob: 0.999998 }),
+  ));
+  assert.equal(reconciledDiscount.score, 85);
+  assert.equal(reconciledDiscount.parts[0].contribution, 26);
+  // Anti-evasion: real version/line/family swaps behind -discount / [1m] / [不补] MUST still be caught
+  assert.equal(fingerprintState("anthropic/claude-opus-5-6-discount", "claude", "claude-opus-5.5", { prob: 0.9995 }), "fake");
+  assert.equal(fingerprintState("anthropic/claude-opus-5-6-discount", "claude", "claude-sonnet-5.6", { prob: 0.9995 }), "fake");
+  assert.equal(fingerprintState("anthropic/claude-opus-5-6-discount", "gpt", "gpt-6.3-astra", { prob: 0.9995 }), "fake");
+  assert.equal(fingerprintState("claude-opus-5-5[1m]", "claude", "claude-sonnet-5", { prob: 0.99935 }), "fake");
+  assert.equal(fingerprintState("[codex] gpt-6.3-astra  [不补]", "gpt", "gpt-5.6-luna", { prob: 0.9995 }), "fake");
+
   // Uncalibrated single-provider local reference baselines must stay "suspicious"
   // (never red "fake" / zeroed points), while jointly calibrated models still mark "fake".
   const { resolveFingerprintState, presentedTotal, reportVerdict } = scope.exports;

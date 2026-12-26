@@ -182,6 +182,17 @@ func TestFingerprintState(t *testing.T) {
 		{"deepseek-v4.1-flash-abliterated", "qwen", "qwen4-max", FingerprintFake},
 		{"claude-opus-5-5-abliterated", "claude", "claude-sonnet-5.5", FingerprintFake},
 		{"claude-opus-5-5-unc", "claude", "claude-opus-4-6", FingerprintSuspicious},
+		{"anthropic/claude-opus-5-6-discount", "claude", "claude-opus-5.6", FingerprintMatch},
+		{"claude-opus-5-6:discount", "claude", "claude-opus-5.6", FingerprintMatch},
+		{"anthropic/claude-opus-5-6-thinking-discount[1m]", "claude", "claude-opus-5.6", FingerprintMatch},
+		{"claude-opus-5-5[1m]", "claude", "claude-opus-5.5", FingerprintMatch},
+		{"[codex] gpt-6.3-astra  [不补]", "gpt", "gpt-6.3-astra", FingerprintMatch},
+		{"[薄][次]gemini-4-neon[0.1]", "gemini", "gemini-4-neon", FingerprintMatch},
+		{"anthropic/claude-opus-5-6-discount", "claude", "claude-opus-5.5", FingerprintSuspicious},
+		{"anthropic/claude-opus-5-6-discount", "claude", "claude-sonnet-5.6", FingerprintFake},
+		{"anthropic/claude-opus-5-6-discount", "gpt", "gpt-6.3-astra", FingerprintFake},
+		{"claude-opus-5-5[1m]", "claude", "claude-sonnet-5", FingerprintFake},
+		{"[codex] gpt-6.3-astra  [不补]", "gpt", "gpt-5.6-luna", FingerprintSuspicious},
 		{"claude-opus-5-5-high", "claude", "claude-opus-5.5", FingerprintMatch},
 		{"claude-opus-5-5-thinking:free", "claude", "claude-opus-5.5", FingerprintMatch},
 		{"claude-opus-5-5-high", "claude", "claude-sonnet-5.5", FingerprintFake},
@@ -244,6 +255,8 @@ func TestRequiresVisionAccuracy(t *testing.T) {
 		{"claude-6-opus", true},
 		{"[kiro]claude-opus-5-5-thinking", true},
 		{"anthropic/claude-fable-5-2", true},
+		{"anthropic/claude-opus-5-6-discount", true},
+		{"claude-opus-5-5[1m]", true},
 		// GPT 6+ (must score full K-line vision accuracy, weight 15)
 		{"gpt-6", true},
 		{"gpt-6-sol", true},
@@ -288,6 +301,26 @@ func TestRequiresVisionAccuracy(t *testing.T) {
 	for _, tc := range cases {
 		if got := RequiresVisionAccuracy(tc.model); got != tc.want {
 			t.Errorf("RequiresVisionAccuracy(%q) = %v, want %v", tc.model, got, tc.want)
+		}
+	}
+}
+
+func TestStripRoutingVariantSuffixBoundaries(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"claude-opus-5-6-discount", "claude-opus-5-6"},
+		{"claude-opus-5-6:discount", "claude-opus-5-6"},
+		{"claude-opus-5-5[1m]", "claude-opus-5-5"},
+		{"gpt-6.3-astra  [不补]", "gpt-6.3-astra"},
+		{"claude-opus-5-5[1m][不补]", "claude-opus-5-5"},
+		{"claude-opus-5-6[1m]-discount", "claude-opus-5-6"},
+		{"[1m]", "[1m]"},
+		{"-discount", "-discount"},
+		{"claude-opus-5-5[broken", "claude-opus-5-5[broken"},
+		{"claude-opus-5-5]", "claude-opus-5-5]"},
+		{"claude-opus-5-5[a[b]", "claude-opus-5-5[a"},
+	} {
+		if got := StripRoutingVariantSuffix(tc.in); got != tc.want {
+			t.Errorf("StripRoutingVariantSuffix(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

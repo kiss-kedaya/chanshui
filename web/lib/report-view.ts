@@ -79,7 +79,12 @@ function unqualifiedModel(model: string): string {
     m = m.slice(end + 1).trim();
   }
   const slash = m.lastIndexOf("/");
-  if (slash >= 0) m = m.slice(slash + 1);
+  if (slash >= 0) m = m.slice(slash + 1).trim();
+  while (m.startsWith("[")) {
+    const end = m.indexOf("]");
+    if (end <= 0 || end + 1 >= m.length) break;
+    m = m.slice(end + 1).trim();
+  }
   return m;
 }
 
@@ -96,6 +101,8 @@ const ROUTING_VARIANT_SUFFIXES = [
   ":floor",
   ":free",
   "-free",
+  ":discount",
+  "-discount",
   "-minimal",
   "-medium",
   "-xhigh",
@@ -112,9 +119,19 @@ function stripRoutingVariantSuffix(model: string): string {
     let stripped = false;
     for (const suffix of ROUTING_VARIANT_SUFFIXES) {
       if (m.endsWith(suffix) && m.length > suffix.length) {
-        m = m.slice(0, -suffix.length);
+        m = m.slice(0, -suffix.length).trim();
         stripped = true;
         break;
+      }
+    }
+    if (!stripped && m.endsWith("]")) {
+      const open = m.lastIndexOf("[");
+      if (open > 0) {
+        const trimmed = m.slice(0, open).trim();
+        if (trimmed) {
+          m = trimmed;
+          stripped = true;
+        }
       }
     }
     if (!stripped) return m;

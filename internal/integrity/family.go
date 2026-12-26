@@ -164,6 +164,8 @@ var routingVariantSuffixes = []string{
 	":floor",
 	":free",
 	"-free",
+	":discount",
+	"-discount",
 	"-minimal",
 	"-medium",
 	"-xhigh",
@@ -175,19 +177,29 @@ var routingVariantSuffixes = []string{
 }
 
 // StripRoutingVariantSuffix strips well-known aggregator/relay routing,
-// free-tier, thinking-mode, reasoning-effort, and open-weight refusal-ablation
-// suffixes (e.g. ":free", "-free", "-thinking", "-high", ":nitro",
-// "-abliterated", "-uncensored", "-unc") without touching real model tier
-// names such as "-pro", "-max", "-lite", "-mini", "-flash", or "-fast".
+// free/discount billing-tier, thinking-mode, reasoning-effort, open-weight
+// refusal-ablation suffixes (e.g. ":free", "-free", "-discount", ":discount",
+// "-thinking", "-high", ":nitro", "-abliterated", "-uncensored", "-unc"),
+// and trailing relay bracket tags (e.g. "[1m]", "[不补]", "[0.1]") without
+// touching real model tier names such as "-pro", "-max", "-lite", "-mini",
+// "-flash", or "-fast".
 func StripRoutingVariantSuffix(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
 	for {
 		stripped := false
 		for _, suffix := range routingVariantSuffixes {
 			if strings.HasSuffix(m, suffix) && len(m) > len(suffix) {
-				m = strings.TrimSuffix(m, suffix)
+				m = strings.TrimSpace(strings.TrimSuffix(m, suffix))
 				stripped = true
 				break
+			}
+		}
+		if !stripped && strings.HasSuffix(m, "]") {
+			if open := strings.LastIndexByte(m, '['); open > 0 {
+				if trimmed := strings.TrimSpace(m[:open]); trimmed != "" {
+					m = trimmed
+					stripped = true
+				}
 			}
 		}
 		if !stripped {
