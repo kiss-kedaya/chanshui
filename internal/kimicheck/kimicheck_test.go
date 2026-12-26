@@ -33,6 +33,10 @@ func TestDetectGeneration(t *testing.T) {
 		"kimi-k2-thinking":                  "k2.5+",
 		"kimi-k2-0905-preview":              "k2",
 		"moonshot-v1-128k":                  "moonshot-v1",
+		"[量]moonshot-v1-128k":               "moonshot-v1",
+		"[vip]kimi-k3.2-flash":              "k3",
+		"[ais][按次]kimi-k2.5":                "k2.5+",
+		"[量]kimi-k2-0905-preview":           "k2",
 		"accounts/fireworks/models/kimi-k3": "k3",
 	}
 	for model, want := range cases {

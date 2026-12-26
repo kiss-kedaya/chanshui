@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/kiss-kedaya/chanshui/internal/integrity"
 )
 
 // RawResponse mirrors gateway.ChatRawResult so kimicheck stays decoupled from
@@ -71,10 +73,7 @@ var (
 // contracts (exact lai_v9 prompt_tokens groundtruth and messages[].tools
 // dynamic tools) never cause false negatives on K2 / K2.5 / Moonshot-v1.
 func DetectGeneration(model string) string {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if i := strings.LastIndexByte(m, '/'); i >= 0 {
-		m = m[i+1:]
-	}
+	m := integrity.StripModelPrefixes(model)
 	switch {
 	case k3GenRe.MatchString(m):
 		return "k3"

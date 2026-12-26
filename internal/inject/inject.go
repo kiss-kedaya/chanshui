@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/integrity"
 	"github.com/kiss-kedaya/chanshui/internal/polygen"
 	"math"
 	"sort"
@@ -636,10 +637,7 @@ func gptPointTotal(m gateway.Metrics) int {
 }
 
 func gptProbeEffort(model string) string {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if i := strings.LastIndexByte(m, '/'); i >= 0 {
-		m = m[i+1:]
-	}
+	m := integrity.StripModelPrefixes(model)
 	for _, prefix := range []string{"gpt-6", "o1", "o3", "o4"} {
 		if strings.HasPrefix(m, prefix) {
 			return "low"

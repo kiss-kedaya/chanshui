@@ -748,6 +748,21 @@ func TestCompactMultiTurnCachedTokensAndUnsupportedSkip(t *testing.T) {
 	if !uChk.Skipped || uChk.Pass {
 		t.Fatalf("400 not supported should skip compact: %+v", uChk)
 	}
+
+	// Relay bracket prefixes must not break legacy vs modern compact tokenizer classification.
+	for _, tc := range []struct {
+		model string
+		want  bool
+	}{
+		{"[量]claude-opus-4", true},
+		{"[vip][按次]claude-opus-4-6", true},
+		{"[CCmax按量2]claude-opus-5-5", false},
+		{"anthropic/[vip]claude-sonnet-5-6", false},
+	} {
+		if got := isLegacyCompactTokenizer(tc.model); got != tc.want {
+			t.Fatalf("isLegacyCompactTokenizer(%q) = %v, want %v", tc.model, got, tc.want)
+		}
+	}
 }
 
 func TestEffortScalingNoBetaDisplayAndRefusalTinySkip(t *testing.T) {

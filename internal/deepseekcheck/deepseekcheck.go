@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/kiss-kedaya/chanshui/internal/integrity"
 )
 
 // RawResponse mirrors gateway.ChatRawResult so deepseekcheck stays decoupled
@@ -112,10 +114,7 @@ func isOfficialToolCallID(id string) (bool, string) {
 // deviation rather than a hard failure so future official rollouts never cause
 // false negatives on genuine keys.
 func expectedFingerprint(model string) string {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if i := strings.Index(m, "/"); i >= 0 {
-		m = m[i+1:]
-	}
+	m := integrity.StripModelPrefixes(model)
 	switch {
 	case m == "deepseek-v4-pro" || strings.HasPrefix(m, "deepseek-v4-pro-"):
 		return "d400d062347a13495558bb956f2a0a0c"

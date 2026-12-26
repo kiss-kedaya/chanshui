@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/integrity"
 	"github.com/kiss-kedaya/chanshui/internal/polygen"
 )
 
@@ -265,10 +266,7 @@ func isCompactUnsupported(errText string) bool {
 }
 
 func isLegacyCompactTokenizer(model string) bool {
-	id := strings.ToLower(strings.TrimSpace(model))
-	if i := strings.LastIndexByte(id, '/'); i >= 0 {
-		id = id[i+1:]
-	}
+	id := integrity.StripModelPrefixes(model)
 	norm := strings.ReplaceAll(id, ".", "-")
 	if strings.HasPrefix(norm, "claude-2") ||
 		strings.HasPrefix(norm, "claude-3") ||

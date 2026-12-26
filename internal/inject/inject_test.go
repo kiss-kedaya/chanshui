@@ -1051,3 +1051,22 @@ func TestEstimateVisibleInjectionClampsNonPositiveIntercept(t *testing.T) {
 		}
 	})
 }
+
+func TestGPTProbeEffortStripsRelayBracketPrefixes(t *testing.T) {
+	cases := []struct {
+		model string
+		want  string
+	}{
+		{"gpt-6.3-astra", "low"},
+		{"[量]gpt-6.3-astra", "low"},
+		{"[ais][按次]o3-mini", "low"},
+		{"openai/[vip]gpt-6.2-sol", "low"},
+		{"[vip]gpt-4o", ""},
+		{"[量]claude-opus-5-5", ""},
+	}
+	for _, tc := range cases {
+		if got := gptProbeEffort(tc.model); got != tc.want {
+			t.Errorf("gptProbeEffort(%q) = %q, want %q", tc.model, got, tc.want)
+		}
+	}
+}

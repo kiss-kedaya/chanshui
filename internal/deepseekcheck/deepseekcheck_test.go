@@ -630,3 +630,21 @@ func TestParamStrictnessSkipsThinStrict400UnderRateLimits(t *testing.T) {
 		t.Fatalf("pool exhaustion 400 must skip param_strictness instead of falsely passing, got ck=%+v soft=%v", ckPool, softPool)
 	}
 }
+
+func TestExpectedFingerprintStripsBracketAndNestedProviderPrefixes(t *testing.T) {
+	cases := []struct {
+		model string
+		want  string
+	}{
+		{"[量]deepseek-flash", "73542ed2c8053d571c85d712aa4ac397"},
+		{"[ais][按次]deepseek-v4.1-flash-1017", "bc19ba97cbe016479903222bb1578db6"},
+		{"Pro/deepseek-ai/deepseek-v4-pro", "d400d062347a13495558bb956f2a0a0c"},
+		{"[vip]deepseek-ai/deepseek-v4.1-flash-1214", "73542ed2c8053d571c85d712aa4ac397"},
+		{"[量]unknown-model", ""},
+	}
+	for _, tc := range cases {
+		if got := expectedFingerprint(tc.model); got != tc.want {
+			t.Errorf("expectedFingerprint(%q) = %q, want %q", tc.model, got, tc.want)
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
+	"github.com/kiss-kedaya/chanshui/internal/integrity"
 )
 
 type Check struct {
@@ -397,10 +398,7 @@ func messageInput(text string) []map[string]any {
 }
 
 func isReasoningModel(model string) bool {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if i := strings.LastIndexByte(m, '/'); i >= 0 {
-		m = m[i+1:]
-	}
+	m := integrity.StripModelPrefixes(model)
 	// Exclude non-reasoning chat/instant/search/audio/realtime snapshots (e.g.
 	// gpt-5-chat-latest, gpt-5.1-chat-latest, gpt-5.2-chat-latest, gpt-5.3-chat-latest).
 	for _, nonReason := range []string{"-chat", "-instant", "-search", "-audio", "-realtime"} {

@@ -117,7 +117,11 @@ func lineName(value string) string {
 	return ""
 }
 
-func unqualifiedModel(model string) string {
+// StripModelPrefixes normalizes a claimed model name for family/capability
+// matching by lowercasing, stripping leading relay bracket tags (e.g.
+// "[量]gpt-6.3-astra", "[ais][按次]claude-opus-5-5"), and stripping any
+// provider/namespace path prefix (e.g. "Pro/openai/o3-mini").
+func StripModelPrefixes(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
 	// 剥离中转渠道方括号前缀（如 [ent-0.1]gemini-4-argon、[kiro]claude-haiku-5-5-thinking）。
 	for strings.HasPrefix(m, "[") {
@@ -130,9 +134,21 @@ func unqualifiedModel(model string) string {
 	// 网关会把供应商前缀一起带回来（deepseek-ai/DeepSeek-...），
 	// 只比模型本体，否则同样的模型会被当成另一个名字。
 	if i := strings.LastIndexByte(m, '/'); i >= 0 {
-		m = m[i+1:]
+		m = strings.TrimSpace(m[i+1:])
+	}
+	// Handle provider-then-bracket forms such as "openai/[vip]gpt-6.3-astra".
+	for strings.HasPrefix(m, "[") {
+		end := strings.IndexByte(m, ']')
+		if end <= 0 || end+1 >= len(m) {
+			break
+		}
+		m = strings.TrimSpace(m[end+1:])
 	}
 	return m
+}
+
+func unqualifiedModel(model string) string {
+	return StripModelPrefixes(model)
 }
 
 var routingVariantSuffixes = []string{
