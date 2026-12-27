@@ -1114,7 +1114,7 @@ func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, se
 			ultraFastSamples = append(ultraFastSamples, fmt.Sprintf("%s(%d个数/%dms)", ev.ID, parsedCount, ev.Ms))
 		}
 		if !isCyclicWrapRunaway(cyclicFullCount, ev.ExpectedCount) {
-			if period, tailLen, tailDistinct, ok := detectCyclicWrap(cyclicNums); ok {
+			if period, tailLen, tailDistinct, ok := detectCyclicWrap(cyclicNums); ok && hasInBudgetCyclicTail(cyclicNums, period, ev.ExpectedCount) {
 				cyclicHits = append(cyclicHits, fmt.Sprintf("%s(周期P=%d,回绕尾长%d/去重%d)", ev.ID, period, tailLen, tailDistinct))
 			}
 		}
@@ -1411,6 +1411,32 @@ func hasSignalCode(signals []AntiCheatSignal, code string) bool {
 // ring-buffer cheaters wrap arr[i%P] specifically to match expected_count.
 func isCyclicWrapRunaway(parsedCount, expectedCount int) bool {
 	return expectedCount > 0 && parsedCount*10 > expectedCount*11
+}
+
+// hasInBudgetCyclicTail reports whether a detected modular wraparound
+// (nums[i] == nums[i%period]) already accumulates at least 12 wrapped elements
+// (>= 10 distinct values) inside the requested expectedCount budget. When
+// expectedCount > 0 and period is at or near expectedCount (e.g. an honest LLM
+// emits 350 integers for expected=347, loses one out-of-range value to P=349,
+// and induction-head copies 19 numbers from line 1 before EOS), the wrap tail
+// only reaches >= 12 by overshooting expectedCount — never static ring-buffer
+// padding sized to reach expectedCount.
+func hasInBudgetCyclicTail(nums []int, period, expectedCount int) bool {
+	if expectedCount <= 0 {
+		return true
+	}
+	limit := len(nums)
+	if expectedCount < limit {
+		limit = expectedCount
+	}
+	if limit-period < 12 {
+		return false
+	}
+	seen := make(map[int]struct{}, limit-period)
+	for _, v := range nums[period:limit] {
+		seen[v] = struct{}{}
+	}
+	return len(seen) >= 10
 }
 
 // detectCyclicWrap detects exact modular wraparound a[i] == a[i%P] where a

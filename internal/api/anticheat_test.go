@@ -602,6 +602,73 @@ func TestAntiCheatCyclicWrapSkipsAutoregressiveRunaway(t *testing.T) {
 	if ac := evaluateAntiCheat(legacyCheater, "claude-opus-5-5"); ac == nil || !hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
 		t.Fatalf("legacy cyclic wrap (expected_count=0) must still trigger fp_cyclic_wrap, got %+v", ac)
 	}
+
+	// 6. Negative (anti-FP, #86222): honest live LLM overshoots expected=347 by
+	// emitting 350 integers (including 1 out-of-range "360" -> filtered P=349 >= 347)
+	// and then induction-head copies 19 numbers from line 1 before EOS (368/347 = 1.06x).
+	// Zero wrap elements were needed to reach expected_count=347.
+	base349 := make([]int, 349)
+	for i := range base349 {
+		base349[i] = 1 + ((i*97 + 31) % 355)
+	}
+	rawToks := make([]string, 0, 369)
+	for i := 0; i < 349; i++ {
+		if i == 66 {
+			rawToks = append(rawToks, "360") // out-of-range integer filtered by ParseBodyNumbers
+		}
+		rawToks = append(rawToks, fmt.Sprintf("%d", base349[i]))
+	}
+	for i := 0; i < 19; i++ {
+		rawToks = append(rawToks, fmt.Sprintf("%d", base349[i]))
+	}
+	honestOvershoot := mkVerdict("gpt", "gpt-6.3-astra", map[string]any{
+		"id": "numeric-10", "expected_count": 347, "parsed_count": 368,
+		"answer": strings.Join(rawToks, " "), "ms": 19233,
+	})
+	if ac := evaluateAntiCheat(honestOvershoot, "gpt-6.3-astra"); ac != nil && hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("honest LLM overshoot prefix-copy (P=349 >= exp=347, parsed=368) must not trigger fp_cyclic_wrap, got %+v", ac.Signals)
+	}
+
+	// 7. Negative (anti-FP): honest LLM asked for expected=350 emits P=348 in-range
+	// numbers (2 short due to out-of-range filtering) then copies 19 prefix numbers
+	// past expected_count (parsed=367, in-budget wrap=2 < 12).
+	nearBudgetOvershoot := mkVerdict("gpt", "gpt-6.3-astra", map[string]any{
+		"id": "numeric-9", "expected_count": 350, "parsed_count": 367,
+		"answer": makeSeries(348, 367), "ms": 21000,
+	})
+	if ac := evaluateAntiCheat(nearBudgetOvershoot, "gpt-6.3-astra"); ac != nil && hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("honest LLM overshoot with only 2 wrapped items inside expected_count must not trigger fp_cyclic_wrap, got %+v", ac.Signals)
+	}
+
+	// 8. Negative (anti-FP boundary): in-budget wrap tail is 11 (< 12) and only
+	// crosses 12 by overshooting expected_count (exp=350, P=339, parsed=360).
+	boundaryOvershoot := mkVerdict("gpt", "gpt-6.3-astra", map[string]any{
+		"id": "numeric-8", "expected_count": 350, "parsed_count": 360,
+		"answer": makeSeries(339, 360), "ms": 20500,
+	})
+	if ac := evaluateAntiCheat(boundaryOvershoot, "gpt-6.3-astra"); ac != nil && hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("overshoot with in-budget wrap tail 11 (< 12) must not trigger fp_cyclic_wrap, got %+v", ac.Signals)
+	}
+
+	// 9. Positive (anti-evasion boundary): exact 12-item in-budget ring-buffer wrap
+	// (exp=360, P=348, parsed=360) must still trigger fp_cyclic_wrap.
+	exactBoundaryCheater := mkVerdict("claude", "claude-opus-5.5", map[string]any{
+		"id": "numeric-2", "expected_count": 360, "parsed_count": 360,
+		"answer": makeSeries(348, 360), "ms": 168,
+	})
+	if ac := evaluateAntiCheat(exactBoundaryCheater, "claude-opus-5-5"); ac == nil || !hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("exact 12-item in-budget ring-buffer wrap (360/360, P=348) must trigger fp_cyclic_wrap, got %+v", ac)
+	}
+
+	// 10. Positive (anti-evasion): under-expected ring-buffer cheater (exp=350,
+	// parsed=345, P=320, in-budget tail=25 >= 12) must still trigger fp_cyclic_wrap.
+	underExpectedCheater := mkVerdict("claude", "claude-opus-5.5", map[string]any{
+		"id": "numeric-4", "expected_count": 350, "parsed_count": 345,
+		"answer": makeSeries(320, 345), "ms": 800,
+	})
+	if ac := evaluateAntiCheat(underExpectedCheater, "claude-opus-5-5"); ac == nil || !hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("under-expected ring-buffer wrap (345/350, P=320) must trigger fp_cyclic_wrap, got %+v", ac)
+	}
 }
 
 func TestAntiCheatCyclicWrapMidStreamWordSplitAndBypass(t *testing.T) {
