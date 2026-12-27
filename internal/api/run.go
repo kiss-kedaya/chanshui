@@ -331,9 +331,10 @@ func evalConfirmedTrapExposure(model, claimedFamily string, outs []fingerprint.O
 	}
 	// Single-provider local reference baselines inherit the upstream library's
 	// softmax temperature without cross-provider recalibration and explicitly
-	// disclaim standalone identity proof. Never allow them to stamp confirmed
-	// red anti-cheat ("fp_dynamic_trap_mismatch") on dynamic trap draws.
-	if isUncalibratedLocalRef(bank, combined.TopModel) {
+	// disclaim standalone identity proof. Never allow them — on either the
+	// exposed winner side or the claimed model side — to stamp confirmed red
+	// anti-cheat ("fp_dynamic_trap_mismatch") on dynamic trap draws.
+	if isUncalibratedLocalRef(bank, combined.TopModel) || isUncalibratedLocalRef(bank, model) {
 		return nil
 	}
 	if integrity.FingerprintState(model, combined.Family, combined.TopModel) != integrity.FingerprintFake {

@@ -95,17 +95,19 @@ func buildDynamicTrapRun(trap fingerprint.DynamicTrap, m gateway.Metrics, errTex
 // runs. All predicates are pure so the historical rescore can replay them on
 // persisted evidence with exactly the live semantics.
 type trapJudge struct {
-	model              string
-	claimedFamily      string
-	bank               *fingerprint.Bank
-	normal             fingerprint.Attribution
-	normalMatched      bool
-	normalNotPenalized bool
-	medianNormalMs     int64
+	model               string
+	claimedFamily       string
+	bank                *fingerprint.Bank
+	normal              fingerprint.Attribution
+	normalMatched       bool
+	normalNotPenalized  bool
+	claimedUncalibrated bool
+	medianNormalMs      int64
 }
 
 func newTrapJudge(model string, bank *fingerprint.Bank, normal fingerprint.Attribution, medianNormalMs int64) trapJudge {
 	normalState := integrity.FingerprintState(model, normal.Family, normal.TopModel)
+	normalMatched := !normal.LowConfidence && normalState == integrity.FingerprintMatch
 	// Mirror buildTotalFor's exact penalty threshold: normal sampling only zeroes
 	// the fingerprint score when !LowConfidence && !uncalibratedRef &&
 	// Confirmed(prob >= 0.999) && normalState != FingerprintMatch. Anything below
@@ -115,14 +117,26 @@ func newTrapJudge(model string, bank *fingerprint.Bank, normal fingerprint.Attri
 		!isUncalibratedLocalRef(bank, normal.TopModel) &&
 		integrity.Confirmed("numeric", normal.TopProb) &&
 		normalState != integrity.FingerprintMatch
+	// Single-provider local reference baselines (ReferenceSamples > 0) reuse one
+	// plain-prompt environment template across all 12 OrderedBlocks slots and
+	// inherit the upstream softmax beta without cross-provider recalibration.
+	// When the claimed model itself (or the matched normal baseline, e.g.
+	// deepseek-v4.1-flash -> deepseek-v4.1-flash-1214) is uncalibrated, dynamic
+	// trap prompt framing asymmetrically depresses its z-score relative to the
+	// 12-env calibrated bank. Anchor compliance (ignored/tampered/spliced) and
+	// replay-pool checks remain 100% active, but numeric probability divergence
+	// must not stamp Tier-A red fp_dynamic_trap_mismatch.
+	claimedUncalibrated := isUncalibratedLocalRef(bank, model) ||
+		(normalMatched && isUncalibratedLocalRef(bank, normal.TopModel))
 	return trapJudge{
-		model:              model,
-		claimedFamily:      integrity.ModelFamily(model),
-		bank:               bank,
-		normal:             normal,
-		normalMatched:      !normal.LowConfidence && normalState == integrity.FingerprintMatch,
-		normalNotPenalized: !normalPenalized,
-		medianNormalMs:     medianNormalMs,
+		model:               model,
+		claimedFamily:       integrity.ModelFamily(model),
+		bank:                bank,
+		normal:              normal,
+		normalMatched:       normalMatched,
+		normalNotPenalized:  !normalPenalized,
+		claimedUncalibrated: claimedUncalibrated,
+		medianNormalMs:      medianNormalMs,
 	}
 }
 
@@ -143,7 +157,7 @@ func (j trapJudge) permanentErr(tr *dynamicTrapRun) bool {
 }
 
 func (j trapJudge) diverged(tr *dynamicTrapRun) bool {
-	if !j.cleanObey(tr) || !tr.usable || tr.runaway || !j.normalNotPenalized || tr.attr.UsedOutputs == 0 {
+	if j.claimedUncalibrated || !j.cleanObey(tr) || !tr.usable || tr.runaway || !j.normalNotPenalized || tr.attr.UsedOutputs == 0 {
 		return false
 	}
 	if integrity.FingerprintState(j.model, tr.attr.Family, tr.attr.TopModel) != integrity.FingerprintFake {
@@ -172,7 +186,7 @@ func (j trapJudge) diverged(tr *dynamicTrapRun) bool {
 }
 
 func (j trapJudge) weakAttr(tr *dynamicTrapRun) bool {
-	return j.cleanObey(tr) && tr.usable && !tr.runaway && j.normalMatched &&
+	return !j.claimedUncalibrated && j.cleanObey(tr) && tr.usable && !tr.runaway && j.normalMatched &&
 		j.normal.TopProb >= 0.98 && tr.attr.UsedOutputs > 0 && tr.attr.TopProb < 0.45 &&
 		j.medianNormalMs > 0 && tr.ms > 2*j.medianNormalMs
 }
@@ -184,7 +198,7 @@ func (j trapJudge) needsConfirm(tr *dynamicTrapRun) bool {
 // singleExposed reports whether one clean trap output alone reaches the strict
 // single-sample confirmed-substitution bar.
 func (j trapJudge) singleExposed(tr *dynamicTrapRun) bool {
-	if tr == nil || !tr.usable || tr.runaway {
+	if j.claimedUncalibrated || tr == nil || !tr.usable || tr.runaway {
 		return false
 	}
 	return evalConfirmedTrapExposure(j.model, j.claimedFamily, []fingerprint.Output{tr.out}, j.bank, 1) != nil
@@ -208,7 +222,7 @@ func (j trapJudge) needsTrap3(trap1, trap2 *dynamicTrapRun) bool {
 // substitution) and Path 2 (a failed trap corroborating one clean trap at the
 // ultra-strict single-sample bar). It only fires once a confirmation trap ran.
 func (j trapJudge) exposure(traps []*dynamicTrapRun) map[string]any {
-	if len(traps) < 2 {
+	if j.claimedUncalibrated || len(traps) < 2 {
 		return nil
 	}
 	var cleanUsable []*dynamicTrapRun
