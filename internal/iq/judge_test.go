@@ -388,3 +388,79 @@ func TestParseNumVariableSubscriptsAndLiveOutputs(t *testing.T) {
 		t.Fatalf("lastNum with bar labels = (%v, %v), want 2145", got, err)
 	}
 }
+
+func TestParseNumAndJudgeLaTeXMathDelimiters(t *testing.T) {
+	// Positive cases: LaTeX \(...\) / \[...\] / $...$ with trailing prose numbers
+	// must NOT be stripped by parenClauseRe.
+	posCases := []struct {
+		in   string
+		want float64
+	}{
+		// Live production false-negative verbatim outputs (#87917 Q8, #85917 Q6)
+		{`\(k_1+k_2=22\)，例如选 16 个 Circle 和 6 个 Star。`, 22},
+		{`最小 \(k_1+k_2=21\)，取 9 个 Circle 和 12 个 Star。`, 21},
+		// Braced subscripts, display math, nested parens, spacing escapes
+		{`\(k_{1}+k_{2}=22\)，例如选 16 个 Circle 和 6 个 Star。`, 22},
+		{`\[k_1 + k_2 = 21\]，其中 k_1=9, k_2=12`, 21},
+		{`\(\min(k_1 + k_2) = 22\)，例如选 16 个 Circle 和 6 个 Star。`, 22},
+		{`\(\min(k_1 + k_2) = 22\)（\(k_1 = 16, k_2 = 6\)）`, 22},
+		{`\(21\)（\(k_1 = 9, k_2 = 12\)）`, 21},
+		{`\(21\) (k_1 = 9, k_2 = 12)`, 21},
+		{`\(k_1 = 9,\ k_2 = 12\)，共 \(21\) 颗`, 21},
+		{`不是 \(29\)，最小 \(k_1+k_2=21\)`, 21},
+		{`\(k_1 + k_2 = 9 + 12 = 21\)`, 21},
+		{`$$21$$`, 21},
+		{`\(-5\)`, -5},
+		{`Q6（\(21\)）`, 21},
+	}
+	for _, c := range posCases {
+		got, err := parseNum(c.in)
+		if err != nil || !numEq(got, c.want) {
+			t.Fatalf("parseNum(%q) = (%v, %v), want (%v, nil)", c.in, got, err, c.want)
+		}
+	}
+
+	// Negative / anti-false-rescue cases: wrong answer inside \(...\) must NOT
+	// be rescued to the right answer.
+	q6 := GenCandyClassic(newRand(42), EncodingURL)
+	if earned, half, _ := Judge(q6, "最终答案: \\(k1=16,\\ k2=11,\\ k1+k2=27\\)"); earned != 0 || half {
+		t.Fatalf("wrong LaTeX sum 27 must score 0, got (%d, %v)", earned, half)
+	}
+	if earned, half, tags := Judge(q6, "最终答案: \\(29\\)（不是 \\(21\\)）"); earned != 6 || !half || len(tags) == 0 || tags[0] != "替代建模" {
+		t.Fatalf("LaTeX trap 29 (not 21) must score half-credit trap, got (%d, %v, %v)", earned, half, tags)
+	}
+	if earned, half, _ := Judge(q6, "最终答案: 29（不是 \\(k_1+k_2=21\\)）"); earned != 6 || !half {
+		t.Fatalf("wrong 29 with negated LaTeX 21 in parens must NOT rescue to 12, got (%d, %v)", earned, half)
+	}
+
+	// End-to-end Judge on verbatim #85917 Q6 & #87917 Q8 outputs.
+	if earned, half, tags := Judge(q6, "推理略……\n最终答案: 最小 \\(k_1+k_2=21\\)，取 9 个 Circle 和 12 个 Star。"); earned != 12 || half {
+		t.Fatalf("Judge(Q6, verbatim #85917) = (%d, %v, %v), want (12, false, nil)", earned, half, tags)
+	}
+	q8 := Question{
+		ID:       "Q8",
+		Title:    "糖果变体",
+		MaxScore: 12,
+		Answer:   "22",
+		Tags:     []string{"库存:5,10,5:5,10,5"},
+	}
+	if earned, half, tags := Judge(q8, "推理略……\n最终答案: \\(k_1+k_2=22\\)，例如选 16 个 Circle 和 6 个 Star。"); earned != 12 || half {
+		t.Fatalf("Judge(Q8, verbatim #87917) = (%d, %v, %v), want (12, false, nil)", earned, half, tags)
+	}
+	if earned, half, tags := Judge(q8, "最终答案: \\(k_1+k_2=21\\)，例如选 9 个 Circle 和 12 个 Star。"); earned != 0 || half || len(tags) == 0 || tags[0] != "疑似套用经典答案" {
+		t.Fatalf("Judge(Q8, classic trap 21 in LaTeX) = (%d, %v, %v), want (0, false, [疑似套用经典答案])", earned, half, tags)
+	}
+
+	// Slotless lastNum with braced LaTeX subscripts and math delimiters.
+	if got, err := lastNum(`综合两种情况，最小值为 \(k_{1}+k_{2}=21\)。`); err != nil || !numEq(got, 21) {
+		t.Fatalf("lastNum LaTeX = (%v, %v), want 21", got, err)
+	}
+
+	// Probability with LaTeX \(...\) and \dfrac / negation.
+	q4 := Question{ID: "Q4", MaxScore: 12, Answer: "1/10", Tags: []string{"实例:bayes-son-k2"}}
+	for _, form := range []string{`\(\frac{1}{10}\)`, `\(\dfrac{1}{10}\)`, `不是 \(1/2\)，而是 \(\frac{1}{10}\)`} {
+		if earned, half, _ := Judge(q4, "最终答案: "+form); earned != 12 || half {
+			t.Fatalf("Judge(Q4, %q) = (%d, %v), want (12, false)", form, earned, half)
+		}
+	}
+}

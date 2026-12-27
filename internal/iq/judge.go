@@ -81,7 +81,31 @@ var (
 	arithContinueRe   = regexp.MustCompile(`^[+\-*/×÷=≈]\s*[\da-zA-Z(（]`)
 	singleVarAssignRe = regexp.MustCompile(`(?i)\b[a-z]+_?\d+\s*=\s*-?\d+(?:,\d{3})*(?:\.\d+)?`)
 	varSubscriptRe    = regexp.MustCompile(`(?i)\b[a-z]+_?\d+\b`)
+	latexBracedSubRe  = regexp.MustCompile(`(?i)\b([a-z]+)_\{(\d+)\}`)
+	latexReplacer     = strings.NewReplacer(
+		`\(`, " ",
+		`\)`, " ",
+		`\[`, " ",
+		`\]`, " ",
+		`$$`, " ",
+		`$`, " ",
+		`\qquad`, " ",
+		`\quad`, " ",
+		`\,`, " ",
+		`\;`, " ",
+		`\:`, " ",
+		`\!`, " ",
+		`\ `, " ",
+	)
 )
+
+// unwrapLaTeX removes LaTeX inline/display math delimiters and spacing escapes
+// so that "\(...\)" is not mistaken by parenClauseRe for a parenthetical
+// breakdown, and normalizes braced variable subscripts like "k_{1}" to "k_1".
+func unwrapLaTeX(s string) string {
+	s = latexReplacer.Replace(s)
+	return latexBracedSubRe.ReplaceAllString(s, "${1}_${2}")
+}
 
 func hasNumericToken(s string) bool {
 	stripped := varSubscriptRe.ReplaceAllString(s, ";")
@@ -175,7 +199,7 @@ func parseNumBody(s string) (float64, error) {
 // s and parses it to float64. Chinese numerals (零..九十九, incl. 两=2, 二十一)
 // are accepted when no arabic number is present.
 func parseNum(s string) (float64, error) {
-	s = stripMarkdown(s)
+	s = unwrapLaTeX(stripMarkdown(s))
 	// 1. Strip negative-assertion clauses ("不是 29", "并非 17", etc.).
 	s = negNumClauseRe.ReplaceAllString(s, ";")
 	// 2. Strip parenthetical breakdowns when the outer text still has a number.
@@ -213,8 +237,9 @@ func parseNum(s string) (float64, error) {
 // (x%), or decimal (0.xxx) into float64 in [0, 1]. When last is true, takes
 // the final probability in s (used for slotless chain-tail fallback).
 func parseProb(s string, last bool) (float64, error) {
+	s = unwrapLaTeX(stripMarkdown(s))
 	s = negProbClauseRe.ReplaceAllString(s, "")
-	cleaned := strings.NewReplacer(",", "", "，", "", "$", "", "\\frac{", "", "}{", "/", "}", "").Replace(stripMarkdown(s))
+	cleaned := strings.NewReplacer(",", "", "，", "", "\\dfrac{", "", "\\tfrac{", "", "\\frac{", "", "}{", "/", "}", "").Replace(s)
 	if ms := fracRe.FindAllStringSubmatch(cleaned, -1); len(ms) > 0 {
 		m := ms[0]
 		if last {
@@ -408,7 +433,7 @@ func fullForExpectedNumber(q Question, full, slot, tail string) (int, bool) {
 }
 
 func lastNum(s string) (float64, error) {
-	s = stripMarkdown(s)
+	s = unwrapLaTeX(stripMarkdown(s))
 	s = negNumClauseRe.ReplaceAllString(s, ";")
 	s = varSubscriptRe.ReplaceAllString(s, ";")
 	cleaned := strings.NewReplacer(",", "", "，", "", " ", "", "\t", "").Replace(s)
