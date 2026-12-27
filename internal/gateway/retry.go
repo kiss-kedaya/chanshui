@@ -172,6 +172,7 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 	effortUsed := ""
 	effortFallback := false
 	triedEnabledThinking := false
+	triedNoneEffort := false
 	autoEffort := q.Effort == "" && !q.SuppressDefaultEffort && c.DefaultEffort != ""
 	if autoEffort {
 		q.Effort = c.DefaultEffort
@@ -276,6 +277,19 @@ func (c *Client) CallMessages(ctx context.Context, q CallRequest) (Metrics, erro
 		// keeping the probe on native /v1/responses instead of downgrading to chat.
 		if !adapted && isParamErr && protocol == "responses" && q.WebSearch && !q.suppressWebSearchInclude && isWebSearchIncludeRejectionError(lowerErr) {
 			q.suppressWebSearchInclude = true
+			adapted = true
+		}
+		// OpenAI /v1/chat/completions rejects function tools on reasoning models
+		// (e.g. gpt-6.2-astra / gpt-6.3-astra) unless reasoning_effort is
+		// explicitly set to "none" ("Function tools with reasoning_effort are
+		// not supported ... set reasoning_effort to 'none'"). Dropping the
+		// parameter leaves the model's non-none default active and keeps
+		// returning HTTP 400, so retry once with reasoning_effort="none" while
+		// preserving ForceTool.
+		if !adapted && isParamErr && protocol == "chat" && len(q.Tools) > 0 && !triedNoneEffort && q.Effort != "none" && isChatToolsReasoningEffortNoneRequiredError(lowerErr) {
+			triedNoneEffort = true
+			q.Effort = "none"
+			effortFallback = true
 			adapted = true
 		}
 		// Drop Effort on the current protocol when the 400/422 explicitly
@@ -471,6 +485,21 @@ func isWebSearchIncludeRejectionError(lower string) bool {
 		}
 	}
 	return false
+}
+
+// isChatToolsReasoningEffortNoneRequiredError reports whether a 400/422 error
+// on /v1/chat/completions with function tools explicitly instructs setting
+// reasoning_effort to "none" (official OpenAI GPT-5/6 chat completions rule).
+func isChatToolsReasoningEffortNoneRequiredError(lower string) bool {
+	if !strings.Contains(lower, "reasoning_effort") {
+		return false
+	}
+	return strings.Contains(lower, "reasoning_effort to 'none'") ||
+		strings.Contains(lower, `reasoning_effort to "none"`) ||
+		strings.Contains(lower, "reasoning_effort='none'") ||
+		strings.Contains(lower, `reasoning_effort="none"`) ||
+		strings.Contains(lower, "reasoning_effort=none") ||
+		(strings.Contains(lower, "function tools") && strings.Contains(lower, "none"))
 }
 
 // isEffortRejectionError reports whether a 400/422 error explicitly rejects

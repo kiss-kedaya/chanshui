@@ -1200,3 +1200,200 @@ func TestChatMaxTokensFallbackToMaxCompletionTokens(t *testing.T) {
 		}
 	})
 }
+
+func TestChatToolsReasoningEffortNoneAdaptation(t *testing.T) {
+	const officialErr = `{"error":{"type":"invalid_request_error","message":"Function tools with reasoning_effort are not supported for gpt-6.3-astra in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'."}}`
+
+	t.Run("chat_tools_adapts_to_reasoning_effort_none_preserving_force_tool", func(t *testing.T) {
+		var calls int
+		var efforts []any
+		var sawToolChoiceOnRetry bool
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			efforts = append(efforts, body["reasoning_effort"])
+			if body["reasoning_effort"] != "none" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(officialErr))
+				return
+			}
+			_, sawToolChoiceOnRetry = body["tool_choice"]
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message":       map[string]any{"tool_calls": []any{map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": "audit_echo", "arguments": `{"ok":true}`}}}},
+					"finish_reason": "tool_calls",
+				}},
+				"usage": map[string]int{"prompt_tokens": 24, "completion_tokens": 11},
+			})
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", DefaultEffort: "medium", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{
+			Model:     "gpt-6.3-astra",
+			MaxTokens: 512,
+			Prompt:    "call tool",
+			Tools:     []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+			ForceTool: "audit_echo",
+		})
+		if err != nil || m.Err != "" || calls != 2 || !sawToolChoiceOnRetry || m.Effort != "none" || !m.EffortFallback || len(m.ToolCalls) != 1 {
+			t.Fatalf("calls=%d efforts=%v toolChoice=%v m=%+v err=%v", calls, efforts, sawToolChoiceOnRetry, m, err)
+		}
+		if efforts[0] != "medium" || efforts[1] != "none" {
+			t.Fatalf("efforts = %#v, want [medium none]", efforts)
+		}
+	})
+
+	t.Run("chains_max_completion_tokens_then_reasoning_effort_none", func(t *testing.T) {
+		var calls int
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, ok := body["max_tokens"]; ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}`))
+				return
+			}
+			if body["reasoning_effort"] != "none" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(officialErr))
+				return
+			}
+			if _, ok := body["tool_choice"]; !ok {
+				t.Fatalf("expected tool_choice preserved across max_completion_tokens + reasoning_effort=none adaptations")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message":       map[string]any{"tool_calls": []any{map[string]any{"id": "call_2", "type": "function", "function": map[string]any{"name": "audit_echo", "arguments": `{"ok":true}`}}}},
+					"finish_reason": "tool_calls",
+				}},
+				"usage": map[string]int{"prompt_tokens": 20, "completion_tokens": 8},
+			})
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", DefaultEffort: "medium", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{
+			Model:     "gpt-6.2-astra",
+			MaxTokens: 512,
+			Prompt:    "call tool",
+			Tools:     []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+			ForceTool: "audit_echo",
+		})
+		if err != nil || m.Err != "" || calls != 3 || m.Effort != "none" || !m.EffortFallback || len(m.ToolCalls) != 1 {
+			t.Fatalf("calls=%d m=%+v err=%v", calls, m, err)
+		}
+	})
+
+	t.Run("suppressed_default_effort_still_sets_none_when_required", func(t *testing.T) {
+		var calls int
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["reasoning_effort"] != "none" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(officialErr))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message":       map[string]any{"tool_calls": []any{map[string]any{"id": "call_3", "type": "function", "function": map[string]any{"name": "audit_echo", "arguments": `{}`}}}},
+					"finish_reason": "tool_calls",
+				}},
+				"usage": map[string]int{"prompt_tokens": 18, "completion_tokens": 6},
+			})
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", DefaultEffort: "medium", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{
+			Model:                 "gpt-6.3-astra",
+			MaxTokens:             512,
+			Prompt:                "call tool",
+			SuppressDefaultEffort: true,
+			Tools:                 []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+		})
+		if err != nil || m.Err != "" || calls != 2 || m.Effort != "none" || !m.EffortFallback {
+			t.Fatalf("calls=%d m=%+v err=%v", calls, m, err)
+		}
+	})
+
+	t.Run("generic_effort_rejection_still_omits_reasoning_effort", func(t *testing.T) {
+		var calls int
+		var sawNone bool
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["reasoning_effort"] == "none" {
+				sawNone = true
+			}
+			if _, ok := body["reasoning_effort"]; ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Unrecognized request argument supplied: reasoning_effort"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message":       map[string]any{"tool_calls": []any{map[string]any{"id": "call_4", "type": "function", "function": map[string]any{"name": "audit_echo", "arguments": `{}`}}}},
+					"finish_reason": "tool_calls",
+				}},
+				"usage": map[string]int{"prompt_tokens": 16, "completion_tokens": 5},
+			})
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", DefaultEffort: "medium", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{
+			Model:     "gpt-6.3-astra",
+			MaxTokens: 512,
+			Prompt:    "call tool",
+			Tools:     []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+		})
+		if err != nil || m.Err != "" || calls != 2 || sawNone || m.Effort != "" || !m.EffortFallback {
+			t.Fatalf("generic rejection must omit reasoning_effort instead of sending none: calls=%d sawNone=%v m=%+v err=%v", calls, sawNone, m, err)
+		}
+	})
+
+	t.Run("terminates_cleanly_if_none_is_also_rejected", func(t *testing.T) {
+		var calls int
+		var efforts []any
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			efforts = append(efforts, body["reasoning_effort"])
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(officialErr))
+		}))
+		defer s.Close()
+
+		c := Client{BaseURL: s.URL, Mode: "chat", DefaultEffort: "medium", RetryDelay: time.Millisecond}
+		m, err := c.CallMessages(context.Background(), CallRequest{
+			Model:     "gpt-6.3-astra",
+			MaxTokens: 512,
+			Prompt:    "call tool",
+			Tools:     []ToolDefinition{{Name: "audit_echo", Parameters: map[string]any{"type": "object"}}},
+			ForceTool: "audit_echo",
+		})
+		if err != nil || m.Err == "" || calls != 4 {
+			t.Fatalf("expected 4 bounded attempts (medium -> none -> omit -> drop ForceTool): calls=%d efforts=%v m=%+v err=%v", calls, efforts, m, err)
+		}
+		if efforts[0] != "medium" || efforts[1] != "none" || efforts[2] != nil || efforts[3] != nil {
+			t.Fatalf("unexpected effort sequence: %#v", efforts)
+		}
+	})
+}

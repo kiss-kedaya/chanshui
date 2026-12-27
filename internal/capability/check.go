@@ -84,6 +84,9 @@ func Tools(ctx context.Context, c gateway.Client, model string, timeout int) (Re
 	c.PinProtocol(m.Protocol)
 	q.ForceTool = ""
 	q.Stream = m.Protocol == "responses"
+	if m.Protocol == "chat" && m.EffortFallback && m.Effort == "none" {
+		q.Effort = "none"
+	}
 	q.ToolReply = &gateway.ToolReply{Call: m.ToolCalls[0], Output: token}
 	follow, err := c.CallMessages(ctx, q)
 	r.Attempts += follow.Attempts

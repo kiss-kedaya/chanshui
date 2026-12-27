@@ -409,3 +409,43 @@ func respondToolRoundtrip(t *testing.T, w http.ResponseWriter, body map[string]a
 	}
 	return true
 }
+
+func TestToolsChatReasoningEffortNoneRoundtrip(t *testing.T) {
+	var totalCalls int
+	var efforts []any
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalCalls++
+		var body map[string]any
+		if e := json.NewDecoder(r.Body).Decode(&body); e != nil {
+			t.Fatal(e)
+		}
+		efforts = append(efforts, body["reasoning_effort"])
+		if body["reasoning_effort"] != "none" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Function tools with reasoning_effort are not supported for gpt-6.3-astra in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'."}}`))
+			return
+		}
+		if respondToolRoundtrip(t, w, body, "chat") {
+			return
+		}
+		toolName, nonce, sum := extractToolNameAndArgs(t, body, "chat", true)
+		raw, _ := json.Marshal(map[string]any{"nonce": nonce, "sum": sum})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"message":       map[string]any{"content": "", "tool_calls": []any{map[string]any{"id": "call_test", "type": "function", "function": map[string]string{"name": toolName, "arguments": string(raw)}}}},
+				"finish_reason": "tool_calls",
+			}},
+		})
+	}))
+	defer s.Close()
+
+	res, err := Tools(context.Background(), gateway.Client{BaseURL: s.URL, Mode: "chat", DefaultEffort: "medium"}, "gpt-6.3-astra", 10)
+	if err != nil || res.Pass == nil || !*res.Pass || res.Status != "pass" {
+		t.Fatalf("expected chat tools roundtrip pass after reasoning_effort=none adaptation, got res=%+v err=%v", res, err)
+	}
+	// Turn 1: medium (400) -> none (200); Turn 2: directly reuses none (200) -> 3 calls total.
+	if totalCalls != 3 || len(efforts) != 3 || efforts[0] != "medium" || efforts[1] != "none" || efforts[2] != "none" {
+		t.Fatalf("expected 3 calls with efforts [medium none none], got totalCalls=%d efforts=%#v", totalCalls, efforts)
+	}
+}
