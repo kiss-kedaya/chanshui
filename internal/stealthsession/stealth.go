@@ -44,6 +44,7 @@ type Verdict struct {
 	StickyEstablished bool         `json:"sticky_established,omitempty"`
 	NegativeTokenJump bool         `json:"negative_token_jump,omitempty"`
 	StickySigFlip     bool         `json:"sticky_sig_flip,omitempty"`
+	PrefixPreserved   bool         `json:"prefix_preserved,omitempty"`
 	PoolNamedModel    string       `json:"pool_named_model,omitempty"`
 	Turns             []TurnRecord `json:"turns,omitempty"`
 	Note              string       `json:"note,omitempty"`
@@ -102,6 +103,39 @@ func HasPhysicalNegativeTokenJump(turns []TurnRecord) (NegativeTokenJumpInfo, bo
 		return NegativeTokenJumpInfo{FromLabel: "T2", FromBilled: t2.BilledIn, ToLabel: "T3A", ToBilled: t3a.BilledIn}, true
 	}
 	return NegativeTokenJumpInfo{}, false
+}
+
+// IsConversationBindingMismatchError reports whether an Anthropic HTTP 400
+// signature error is a preserved-thinking conversation-prefix binding mismatch
+// ("The block is bound to a different conversation").
+func IsConversationBindingMismatchError(errText string) bool {
+	return strings.Contains(strings.ToLower(errText), "bound to a different conversation")
+}
+
+// IsLegacyUnpreservedBindingMismatch detects pre-v0.1.192 Stage 0 verdicts
+// where T3A omitted T1's thinking block while replaying T2's signature and
+// Anthropic 1P rejected T3A with a preserved-thinking conversation-binding 400.
+// Genuine cross-pool signature switches return plain "Invalid signature in
+// thinking block" without conversation-binding wording, and v0.1.192+ runs set
+// PrefixPreserved=true so T1's thinking block is always preserved verbatim.
+func IsLegacyUnpreservedBindingMismatch(v Verdict) bool {
+	if v.PrefixPreserved || !v.StickySigFlip {
+		return false
+	}
+	var t1HasSig, t2HasSig bool
+	var t3a *TurnRecord
+	for i := range v.Turns {
+		r := &v.Turns[i]
+		switch r.Role {
+		case "t1_review":
+			t1HasSig = r.HasSig
+		case "t2_followup":
+			t2HasSig = r.HasSig
+		case "t3a_checkmate":
+			t3a = r
+		}
+	}
+	return t1HasSig && t2HasSig && t3a != nil && t3a.Status == 400 && IsConversationBindingMismatchError(t3a.Err)
 }
 
 // Run executes the Stage 0 "Stealth-First" 3-turn sticky-session audit before
@@ -237,9 +271,15 @@ func Run(ctx context.Context, c gateway.Client, model string, timeout int) Verdi
 	}
 	est3Text := turn1Prompt + "\n" + t1Answer + "\n" + turn2FollowUp + "\n" + t2Answer + "\n" + turn3Prompt
 	if isClaude && m2.Signature != "" {
+		t1History := gateway.ConversationMessage{Role: "assistant", Content: t1Answer}
+		if m1.Signature != "" {
+			t1History.Thinking = m1.ThinkingText
+			t1History.Signature = m1.Signature
+			v.PrefixPreserved = true
+		}
 		req3a.History = []gateway.ConversationMessage{
 			{Role: "user", Content: turn1Prompt},
-			{Role: "assistant", Content: t1Answer},
+			t1History,
 		}
 		req3a.PriorUser = turn2FollowUp
 		req3a.PriorThinking = m2.ThinkingText
@@ -248,7 +288,11 @@ func Run(ctx context.Context, c gateway.Client, model string, timeout int) Verdi
 		req3a.StopOnInvalidSignature = true
 		req3a.Thinking = &gateway.ThinkingConfig{Type: "adaptive", Display: "summarized"}
 		req3a.PromptCacheControl = &gateway.CacheControl{}
-		est3Text = turn1Prompt + "\n" + t1Answer + "\n" + turn2FollowUp + "\n" + m2.ThinkingText + "\n" + t2Answer + "\n" + turn3Prompt
+		if m1.Signature != "" {
+			est3Text = turn1Prompt + "\n" + m1.ThinkingText + "\n" + t1Answer + "\n" + turn2FollowUp + "\n" + m2.ThinkingText + "\n" + t2Answer + "\n" + turn3Prompt
+		} else {
+			est3Text = turn1Prompt + "\n" + t1Answer + "\n" + turn2FollowUp + "\n" + m2.ThinkingText + "\n" + t2Answer + "\n" + turn3Prompt
+		}
 	} else {
 		req3a.History = []gateway.ConversationMessage{
 			{Role: "user", Content: turn1Prompt},

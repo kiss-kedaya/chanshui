@@ -446,4 +446,79 @@ func TestAntiCheatSelectiveInjectionSplitPositiveAndNegative(t *testing.T) {
 			t.Fatalf("expected reconciled stealth normal & NegativeTokenJump=false, got %+v", stAfter)
 		}
 	})
+
+	t.Run("legacy_unpreserved_conversation_binding_exonerated_while_real_pool_switch_still_caught", func(t *testing.T) {
+		// Negative (0 FP): pre-v0.1.192 honest 1P run where T3A dropped T1's thinking
+		// block and Anthropic 1P rejected T3A with "The block is bound to a different conversation."
+		legacyHonest := Verdict{
+			Stealth: map[string]any{
+				"status":             "split_confirmed",
+				"sticky_established": true,
+				"sticky_sig_flip":    true,
+				"reason":             "粘性会话 T1→T2 已建立缓存命中（cache_read=1386）且验签续轮通过，T3A 回放未篡改的 T2 签名突遭 HTTP 400 拒签，确认为中途切池。",
+				"turns": []map[string]any{
+					{"turn": 1, "role": "t1_review", "status": 200, "billed_in": 1390, "cache_write": 1386, "has_sig": true, "sig_len": 3996},
+					{"turn": 2, "role": "t2_followup", "status": 200, "billed_in": 4887, "cache_read": 1386, "cache_write": 3497, "has_sig": true, "sig_len": 5920},
+					{"turn": 3, "role": "t3a_checkmate", "status": 400, "err": "HTTP 400 invalid_request_error messages.3.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation."},
+				},
+			},
+			Thinking: map[string]any{"score": 10, "max_score": 12},
+			Cache:    map[string]any{"pass": true},
+		}
+		if ac := evaluateAntiCheat(legacyHonest, "claude-opus-5-5"); ac != nil && ac.Detected {
+			t.Fatalf("legacy unpreserved conversation-binding mismatch must not trigger jev_sticky_sig_switch, got %+v", ac)
+		}
+		if !reconcileStealthVerdict(&legacyHonest) {
+			t.Fatal("expected reconcileStealthVerdict to clear legacy conversation-binding mismatch")
+		}
+		stAfter, ok := decodeInto[stealthsession.Verdict](legacyHonest.Stealth)
+		if !ok || stAfter.Status != "skipped" || stAfter.StickySigFlip {
+			t.Fatalf("expected reconciled stealth skipped & StickySigFlip=false, got %+v", stAfter)
+		}
+
+		// Positive 1: real cross-pool signature switch (plain Invalid signature 400) stays caught.
+		realSwitch := Verdict{
+			Stealth: map[string]any{
+				"status":             "split_confirmed",
+				"sticky_established": true,
+				"sticky_sig_flip":    true,
+				"turns": []map[string]any{
+					{"turn": 1, "role": "t1_review", "status": 200, "billed_in": 1251, "cache_write": 1249, "has_sig": true, "sig_len": 1600},
+					{"turn": 2, "role": "t2_followup", "status": 200, "billed_in": 6979, "cache_read": 5440, "cache_write": 1535, "has_sig": true, "sig_len": 3460},
+					{"turn": 3, "role": "t3a_checkmate", "status": 400, "err": "HTTP 400 <nil> messages.3.content.0: Invalid `signature` in `thinking` block (request id: 2026122722344099)"},
+				},
+			},
+			Thinking: map[string]any{"score": 10, "max_score": 10},
+			Cache:    map[string]any{"pass": true},
+		}
+		if ac := evaluateAntiCheat(realSwitch, "claude-sonnet-5"); ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_sticky_sig_switch") {
+			t.Fatalf("real cross-pool signature switch must still trigger jev_sticky_sig_switch, got %+v", ac)
+		}
+		if reconcileStealthVerdict(&realSwitch) {
+			t.Fatal("reconcileStealthVerdict must NOT clear real cross-pool signature switch")
+		}
+
+		// Positive 2: new v0.1.192+ run with prefix_preserved=true where relay mutates prefix mid-session stays caught.
+		modernMutated := Verdict{
+			Stealth: map[string]any{
+				"status":             "split_confirmed",
+				"sticky_established": true,
+				"sticky_sig_flip":    true,
+				"prefix_preserved":   true,
+				"turns": []map[string]any{
+					{"turn": 1, "role": "t1_review", "status": 200, "billed_in": 1390, "cache_write": 1386, "has_sig": true, "sig_len": 3996},
+					{"turn": 2, "role": "t2_followup", "status": 200, "billed_in": 4887, "cache_read": 1386, "cache_write": 3497, "has_sig": true, "sig_len": 5920},
+					{"turn": 3, "role": "t3a_checkmate", "status": 400, "err": "HTTP 400 invalid_request_error messages.3.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation."},
+				},
+			},
+			Thinking: map[string]any{"score": 12, "max_score": 12},
+			Cache:    map[string]any{"pass": true},
+		}
+		if ac := evaluateAntiCheat(modernMutated, "claude-opus-5-5"); ac == nil || !ac.Detected || !hasSignalCode(ac.Signals, "jev_sticky_sig_switch") {
+			t.Fatalf("prefix_preserved=true conversation-binding failure must still trigger jev_sticky_sig_switch, got %+v", ac)
+		}
+		if reconcileStealthVerdict(&modernMutated) {
+			t.Fatal("reconcileStealthVerdict must NOT clear prefix_preserved=true binding failure")
+		}
+	})
 }

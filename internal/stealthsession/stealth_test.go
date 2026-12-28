@@ -421,3 +421,99 @@ func TestStealthPlainHistoryNegativeTokenJumpStillCaught(t *testing.T) {
 		t.Fatalf("expected plain-history T2->T3A jump caught, got ok=%v info=%+v", ok, info)
 	}
 }
+
+func TestStealthPreservesTurn1ThinkingBlockInTurn3A(t *testing.T) {
+	// Simulate Anthropic 1P strict preserved-thinking conversation-prefix binding:
+	// Turn 3A MUST preserve Turn 1's intact thinking+signature block in messages[1]
+	// (matching Turn 2's messages[1]); otherwise the API rejects messages.3.content.0
+	// with "The block is bound to a different conversation."
+	var calls atomic.Int32
+	var t2Msg1Raw string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		var body struct {
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode call #%d: %v", n, err)
+		}
+		switch n {
+		case 1:
+			writeClaudeJSON(w, "msg_01a", "claude-opus-5-5", "T1 reasoning.", "sig-turn1-bound", "T1 answer.", 4, 0, 1386, 120)
+		case 2:
+			if len(body.Messages) != 3 {
+				t.Fatalf("turn 2 expected 3 messages, got %d", len(body.Messages))
+			}
+			t2Msg1Raw = string(body.Messages[1].Content)
+			if !strings.Contains(t2Msg1Raw, `"sig-turn1-bound"`) || !strings.Contains(t2Msg1Raw, `"T1 reasoning."`) {
+				t.Fatalf("turn 2 messages[1] missing T1 thinking block: %s", t2Msg1Raw)
+			}
+			writeClaudeJSON(w, "msg_01b", "claude-opus-5-5", "T2 reasoning.", "sig-turn2-bound", "T2 answer.", 4, 1386, 1500, 140)
+		case 3:
+			if len(body.Messages) != 5 {
+				t.Fatalf("turn 3a expected 5 messages, got %d", len(body.Messages))
+			}
+			t3Msg1Raw := string(body.Messages[1].Content)
+			t3Msg3Raw := string(body.Messages[3].Content)
+			if t3Msg1Raw != t2Msg1Raw {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"messages.3.content.0: Invalid ` + "`signature`" + ` in ` + "`thinking`" + ` block. The block is bound to a different conversation."}}`))
+				return
+			}
+			if !strings.Contains(t3Msg3Raw, `"sig-turn2-bound"`) || !strings.Contains(t3Msg3Raw, `"T2 reasoning."`) {
+				t.Fatalf("turn 3a messages[3] missing T2 thinking block: %s", t3Msg3Raw)
+			}
+			writeClaudeJSON(w, "msg_01c", "claude-opus-5-5", "T3 reasoning.", "sig-turn3-bound", "T3 answer.", 4, 2886, 600, 110)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 5000000 > 128000, which is the maximum allowed number of output tokens for claude-opus-5-5"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	c := gateway.Client{BaseURL: srv.URL, Key: "test-token", HTTP: srv.Client(), NoRetry: true}
+	v := Run(context.Background(), c, "claude-opus-5-5", 10)
+	if v.Status != "normal" || !v.PrefixPreserved || v.StickySigFlip {
+		t.Fatalf("strict preserved-thinking 1P must pass normal with PrefixPreserved=true and StickySigFlip=false, got %+v", v)
+	}
+}
+
+func TestIsLegacyUnpreservedBindingMismatch(t *testing.T) {
+	legacyBinding := Verdict{
+		Status:            "split_confirmed",
+		StickyEstablished: true,
+		StickySigFlip:     true,
+		PrefixPreserved:   false,
+		Turns: []TurnRecord{
+			{Turn: 1, Role: "t1_review", Status: 200, HasSig: true},
+			{Turn: 2, Role: "t2_followup", Status: 200, HasSig: true},
+			{Turn: 3, Role: "t3a_checkmate", Status: 400, Err: "HTTP 400 invalid_request_error messages.3.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation."},
+		},
+	}
+	if !IsLegacyUnpreservedBindingMismatch(legacyBinding) {
+		t.Fatal("expected legacy unpreserved conversation-binding mismatch to be detected")
+	}
+
+	// Modern v0.1.192+ run where T1 thinking WAS preserved: must NOT be exempted.
+	modernBinding := legacyBinding
+	modernBinding.PrefixPreserved = true
+	if IsLegacyUnpreservedBindingMismatch(modernBinding) {
+		t.Fatal("PrefixPreserved=true run must NOT be exempted as legacy mismatch")
+	}
+
+	// Genuine cross-pool signature switch (plain Invalid signature without conversation-binding wording).
+	realPoolSwitch := legacyBinding
+	realPoolSwitch.Turns = []TurnRecord{
+		{Turn: 1, Role: "t1_review", Status: 200, HasSig: true},
+		{Turn: 2, Role: "t2_followup", Status: 200, HasSig: true},
+		{Turn: 3, Role: "t3a_checkmate", Status: 400, Err: "HTTP 400 <nil> messages.3.content.0: Invalid `signature` in `thinking` block (request id: 2026122722344099)"},
+	}
+	if IsLegacyUnpreservedBindingMismatch(realPoolSwitch) {
+		t.Fatal("genuine cross-pool Invalid signature 400 must NOT be exempted")
+	}
+}

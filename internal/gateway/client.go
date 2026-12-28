@@ -108,7 +108,16 @@ func betaHeader(req CallRequest) string {
 	for _, b := range req.Betas {
 		add(b)
 	}
-	if req.PriorSignature != "" && req.Thinking != nil && req.Thinking.Type == "enabled" {
+	hasSignedThinking := req.PriorSignature != ""
+	if !hasSignedThinking {
+		for _, m := range req.History {
+			if m.Role == "assistant" && m.Signature != "" {
+				hasSignedThinking = true
+				break
+			}
+		}
+	}
+	if hasSignedThinking && req.Thinking != nil && req.Thinking.Type == "enabled" {
 		add("interleaved-thinking-2025-05-14")
 	}
 	if req.Thinking != nil && req.Thinking.Display == "updates" {
@@ -120,6 +129,8 @@ func betaHeader(req CallRequest) string {
 type ConversationMessage struct {
 	Role         string
 	Content      string
+	Thinking     string
+	Signature    string
 	Images       []Image
 	CacheControl *CacheControl
 }
@@ -288,7 +299,16 @@ func (c *Client) callMessagesOnce(ctx context.Context, req CallRequest) (Metrics
 	}
 	for _, message := range req.History {
 		var content any
-		if len(message.Images) > 0 {
+		if message.Role == "assistant" && message.Signature != "" {
+			text := strings.TrimSpace(message.Content)
+			if text == "" {
+				text = "Done."
+			}
+			content = []any{
+				map[string]any{"type": "thinking", "thinking": message.Thinking, "signature": message.Signature},
+				map[string]any{"type": "text", "text": text},
+			}
+		} else if len(message.Images) > 0 {
 			content = userContent(nil, message.Content, message.CacheControl, message.Images)
 		} else {
 			content = messageContent(message.Content, message.CacheControl)

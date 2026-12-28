@@ -983,45 +983,68 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 //     back to "normal".
 //   - Downgrades standalone negative_token_jump (without StickySigFlip) from
 //     red "split_confirmed" to observational "pool_hop".
+//   - Clears pre-v0.1.192 StickySigFlip false positives where T3A omitted T1's
+//     thinking block and triggered Anthropic 1P's preserved-thinking
+//     conversation-binding error ("The block is bound to a different conversation").
 func reconcileStealthVerdict(v *Verdict) bool {
 	if v == nil || v.Stealth == nil {
 		return false
 	}
 	st, ok := decodeInto[stealthsession.Verdict](v.Stealth)
-	if !ok || !st.NegativeTokenJump || len(st.Turns) < 2 {
+	if !ok || len(st.Turns) < 2 {
 		return false
 	}
-	jumpInfo, stillJump := stealthsession.HasPhysicalNegativeTokenJump(st.Turns)
-	if stillJump {
-		if st.StickySigFlip || st.Status != "split_confirmed" {
-			return false
-		}
-		st.Status = "pool_hop"
-		st.Reason = fmt.Sprintf("同会话计费输入出现跨档回落（%s=%d → %s=%d，差值 %d > 150），常见于 API Key 与 OAuth 混合号池切号或选择性注入剥离，仅作观察提示不单独判假。", jumpInfo.FromLabel, jumpInfo.FromBilled, jumpInfo.ToLabel, jumpInfo.ToBilled, jumpInfo.FromBilled-jumpInfo.ToBilled)
-		v.Stealth = st
-		return true
+	changed := false
+	clearedBindingMismatch := false
+	if stealthsession.IsLegacyUnpreservedBindingMismatch(st) {
+		st.StickySigFlip = false
+		clearedBindingMismatch = true
+		changed = true
 	}
-	st.NegativeTokenJump = false
-	if !st.StickySigFlip && st.Status == "split_confirmed" {
-		st.Status = "normal"
-		var t1, t2, t3a *stealthsession.TurnRecord
-		for i := range st.Turns {
-			switch st.Turns[i].Role {
-			case "t1_review":
-				t1 = &st.Turns[i]
-			case "t2_followup":
-				t2 = &st.Turns[i]
-			case "t3a_checkmate":
-				t3a = &st.Turns[i]
+	if st.NegativeTokenJump {
+		jumpInfo, stillJump := stealthsession.HasPhysicalNegativeTokenJump(st.Turns)
+		if stillJump {
+			if !st.StickySigFlip && st.Status == "split_confirmed" {
+				st.Status = "pool_hop"
+				st.Reason = fmt.Sprintf("同会话计费输入出现跨档回落（%s=%d → %s=%d，差值 %d > 150），常见于 API Key 与 OAuth 混合号池切号或选择性注入剥离，仅作观察提示不单独判假。", jumpInfo.FromLabel, jumpInfo.FromBilled, jumpInfo.ToLabel, jumpInfo.ToBilled, jumpInfo.FromBilled-jumpInfo.ToBilled)
+				changed = true
+			}
+		} else {
+			st.NegativeTokenJump = false
+			changed = true
+			if !st.StickySigFlip && st.Status == "split_confirmed" {
+				if clearedBindingMismatch {
+					st.Status = "skipped"
+					st.Reason = "Stage 0 T3A 历史版本未保留 T1 思维链块触发 Anthropic 原厂前缀绑定校验（HTTP 400），已按非切池跳过（0 误杀）。"
+				} else {
+					st.Status = "normal"
+					var t1, t2, t3a *stealthsession.TurnRecord
+					for i := range st.Turns {
+						switch st.Turns[i].Role {
+						case "t1_review":
+							t1 = &st.Turns[i]
+						case "t2_followup":
+							t2 = &st.Turns[i]
+						case "t3a_checkmate":
+							t3a = &st.Turns[i]
+						}
+					}
+					if t1 != nil && t2 != nil && t3a != nil {
+						if st.StickyEstablished {
+							st.Reason = fmt.Sprintf("三轮粘性代码审阅会话正常（T2 缓存命中 %d tok，T2→T3A 计费 %d→%d），未发现切池或负增长。", t2.CacheRead, t2.BilledIn, t3a.BilledIn)
+						} else {
+							st.Reason = fmt.Sprintf("三轮代码审阅会话输入计费单调正常（T1=%d → T2=%d → T3A=%d），未建立强缓存粘性或为无粘性负载均衡，按正常放行。", t1.BilledIn, t2.BilledIn, t3a.BilledIn)
+						}
+					}
+				}
 			}
 		}
-		if t1 != nil && t2 != nil && t3a != nil {
-			if st.StickyEstablished {
-				st.Reason = fmt.Sprintf("三轮粘性代码审阅会话正常（T2 缓存命中 %d tok，T2→T3A 计费 %d→%d），未发现切池或负增长。", t2.CacheRead, t2.BilledIn, t3a.BilledIn)
-			} else {
-				st.Reason = fmt.Sprintf("三轮代码审阅会话输入计费单调正常（T1=%d → T2=%d → T3A=%d），未建立强缓存粘性或为无粘性负载均衡，按正常放行。", t1.BilledIn, t2.BilledIn, t3a.BilledIn)
-			}
-		}
+	} else if clearedBindingMismatch && !st.StickySigFlip && st.Status == "split_confirmed" {
+		st.Status = "skipped"
+		st.Reason = "Stage 0 T3A 历史版本未保留 T1 思维链块触发 Anthropic 原厂前缀绑定校验（HTTP 400），已按非切池跳过（0 误杀）。"
+	}
+	if !changed {
+		return false
 	}
 	v.Stealth = st
 	return true

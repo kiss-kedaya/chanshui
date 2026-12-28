@@ -103,6 +103,7 @@ type acStealthSession struct {
 	StickyEstablished bool                        `json:"sticky_established"`
 	NegativeTokenJump bool                        `json:"negative_token_jump"`
 	StickySigFlip     bool                        `json:"sticky_sig_flip"`
+	PrefixPreserved   bool                        `json:"prefix_preserved"`
 	PoolNamedModel    string                      `json:"pool_named_model"`
 	Turns             []stealthsession.TurnRecord `json:"turns"`
 }
@@ -459,7 +460,15 @@ func evaluateAntiCheatCore(v Verdict, model string, replayHit *history.Fingerpri
 			// warning unless corroborated by a cryptographic/model-split proof.
 			addWarn("jev_sticky_token_drop", "injection", "同会话输入 Token 异常负增长", detail)
 		}
-		if stealth.StickySigFlip {
+		stickySigFlip := stealth.StickySigFlip
+		if stickySigFlip && stealthsession.IsLegacyUnpreservedBindingMismatch(stealthsession.Verdict{
+			StickySigFlip:   stealth.StickySigFlip,
+			PrefixPreserved: stealth.PrefixPreserved,
+			Turns:           stealth.Turns,
+		}) {
+			stickySigFlip = false
+		}
+		if stickySigFlip {
 			detail := strings.TrimSpace(stealth.Reason)
 			if detail == "" {
 				detail = "粘性会话 T1→T2 已建立缓存命中并验签续轮通过，T3A 回放未篡改的 T2 签名突遭 400 拒签，确认为中途切池。"
