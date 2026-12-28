@@ -806,14 +806,15 @@ func detectVisionHiddenCheat(q *acQuestion) (string, string) {
 }
 
 type trapSpliceMetrics struct {
-	Evaluated    bool
-	PreInPost    float64
-	HpInTp       float64
-	PostDup      float64
-	Gap          float64
-	Spliced      bool
-	Extreme      bool
-	NewlineBreak bool
+	Evaluated      bool
+	PreInPost      float64
+	PreInFirstHalf float64
+	HpInTp         float64
+	PostDup        float64
+	Gap            float64
+	Spliced        bool
+	Extreme        bool
+	NewlineBreak   bool
 }
 
 type dynamicTrapEval struct {
@@ -871,7 +872,10 @@ func hasAnchorNewlineBreak(answer, anchor string, want int) bool {
 // (preInPost) against the symmetric control collision inside the post-anchor
 // stream itself (hpInTp). A spliced independent low-duplicate synthetic tail
 // yields high preInPost (>=0.60) alongside tiny hpInTp (<=0.15) and postDup
-// (<=0.05), giving gap = preInPost - hpInTp >= 0.45.
+// (<=0.05), giving gap = preInPost - hpInTp >= 0.45, AND collides uniformly
+// into the first half of post (preInFirstHalf >= 0.30). Honest autoregressive
+// models that remember pre near the anchor and only recycle forgotten earliest
+// values in the far tail exhibit low preInFirstHalf (<0.30) and are excluded.
 func detectAnchorSplice(answer, anchor string, want int, pre, post []int) trapSpliceMetrics {
 	if len(post) < 150 || len(pre) == 0 || len(pre) >= len(post) {
 		return trapSpliceMetrics{}
@@ -896,6 +900,19 @@ func detectAnchorSplice(answer, anchor string, want int, pre, post []int) trapSp
 	preInPost := float64(preHit) / float64(len(setPre))
 	postDup := float64(len(post)-len(setPost)) / float64(len(post))
 
+	half := len(post) / 2
+	setFirstHalf := make(map[int]struct{}, half)
+	for _, v := range post[:half] {
+		setFirstHalf[v] = struct{}{}
+	}
+	firstHalfHit := 0
+	for v := range setPre {
+		if _, ok := setFirstHalf[v]; ok {
+			firstHalfHit++
+		}
+	}
+	preInFirstHalf := float64(firstHalfHit) / float64(len(setPre))
+
 	k := len(pre)
 	hp := post[:k]
 	tp := post[k:]
@@ -918,21 +935,22 @@ func detectAnchorSplice(answer, anchor string, want int, pre, post []int) trapSp
 	}
 	hpInTp := float64(hpHit) / float64(len(setHp))
 	gap := preInPost - hpInTp
-	spliced := postDup <= 0.05 && preInPost >= 0.60 && hpInTp <= 0.15 && gap >= 0.45
+	spliced := postDup <= 0.05 && preInPost >= 0.60 && hpInTp <= 0.15 && gap >= 0.45 && preInFirstHalf >= 0.30
 	extreme := spliced && gap >= 0.65 && preInPost >= 0.70 && postDup <= 0.03
 	newlineBreak := false
 	if extreme {
 		newlineBreak = hasAnchorNewlineBreak(answer, anchor, want)
 	}
 	return trapSpliceMetrics{
-		Evaluated:    true,
-		PreInPost:    preInPost,
-		HpInTp:       hpInTp,
-		PostDup:      postDup,
-		Gap:          gap,
-		Spliced:      spliced,
-		Extreme:      extreme,
-		NewlineBreak: newlineBreak,
+		Evaluated:      true,
+		PreInPost:      preInPost,
+		PreInFirstHalf: preInFirstHalf,
+		HpInTp:         hpInTp,
+		PostDup:        postDup,
+		Gap:            gap,
+		Spliced:        spliced,
+		Extreme:        extreme,
+		NewlineBreak:   newlineBreak,
 	}
 }
 
@@ -1023,6 +1041,7 @@ func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, se
 	valid := make([]parsedSample, 0, len(fp.Evidence))
 	ultraFastSamples := []string{}
 	cyclicHits := []string{}
+	obeyedTraps := 0
 	failedTraps := []string{}
 	tamperedTraps := []string{}
 	splicedTraps := []string{}
@@ -1061,7 +1080,9 @@ func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, se
 			fullParsedCount = len(nums)
 		}
 		if ev.Trap && ev.Anchor != "" {
-			if te.Failed {
+			if te.ObeyedValid && !te.Splice.Spliced {
+				obeyedTraps++
+			} else if te.Failed {
 				switch {
 				case te.Splice.Spliced:
 					desc := fmt.Sprintf("%s(锚点%s,preInPost=%.0f%%,hpInTp=%.0f%%,gap=%.2f,postDup=%.1f%%)", ev.ID, ev.Anchor, te.Splice.PreInPost*100, te.Splice.HpInTp*100, te.Splice.Gap, te.Splice.PostDup*100)
@@ -1133,7 +1154,11 @@ func checkFingerprintAntiCheat(model string, fp acFingerprint, add func(code, se
 	}
 
 	switch {
-	case (len(failedTraps) >= 2 && len(splicedTraps) >= 1) || len(extremeNewlineSpliced) >= 1:
+	// A lone extreme+newlineBreak sample may only fire when no confirmation trap
+	// obeyed cleanly (e.g. legacy 1-trap reports or errored trap-2). Models that
+	// naturally format lists 10-per-line can occasionally trip NewlineBreak on
+	// trap-1 while cleanly passing trap-2.
+	case (len(failedTraps) >= 2 && len(splicedTraps) >= 1) || (len(extremeNewlineSpliced) >= 1 && obeyedTraps == 0):
 		details := splicedTraps
 		if len(extremeNewlineSpliced) >= 1 && len(failedTraps) < 2 {
 			details = extremeNewlineSpliced

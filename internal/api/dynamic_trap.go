@@ -286,7 +286,9 @@ func summarizeDynamicTraps(traps []*dynamicTrapRun, exposed map[string]any) map[
 	switch {
 	case exposed != nil:
 		trapStatus = "exposed"
-	case (missed >= 2 && spliced >= 1) || extremeSplice:
+	// Mirror checkFingerprintAntiCheat: a lone extreme+newlineBreak sample must
+	// not override a cleanly passing confirmation trap (obeyed >= 1).
+	case (missed >= 2 && spliced >= 1) || (extremeSplice && obeyed == 0):
 		trapStatus = "spliced"
 	case missed >= 2 && tampered >= 1:
 		trapStatus = "tampered"

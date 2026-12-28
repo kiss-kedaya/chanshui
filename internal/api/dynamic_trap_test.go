@@ -527,3 +527,49 @@ func TestDynamicTrapUncalibratedClaimedLocalRefSymmetricGuard(t *testing.T) {
 		t.Fatalf("calibrated deepseek-v4.1-flash swapped to calibrated gpt-4o on traps MUST still expose")
 	}
 }
+
+func TestSummarizeDynamicTrapsExtremeSpliceConfirmGuard(t *testing.T) {
+	bank, err := fingerprint.LoadBank()
+	if err != nil {
+		t.Fatal(err)
+	}
+	minValid := bank.Numeric.MinimumValidNumbers
+
+	makeRun := func(id, anchor string, pos, expCount int, answer string) dynamicTrapRun {
+		trap := fingerprint.DynamicTrap{
+			Challenge: fingerprint.Challenge{ID: id, ExpectedCount: expCount},
+			Anchor:    anchor,
+			Position:  pos,
+			RuleKind:  "acronym",
+		}
+		return buildDynamicTrapRun(trap, gateway.Metrics{Answer: answer, Ms: 12000, Status: 200, Attempts: 1}, "", bank, minValid)
+	}
+
+	// Tail-forgetting 10-per-line trap-1 + clean trap-2 -> both obeyed, passed.
+	tail1 := makeRun("numeric-trap-1", "WZKE", 16, 306, buildTailForgettingTrapAnswer("WZKE", 16, 290))
+	clean2 := makeRun("numeric-trap-2", "VX59", 21, 312, buildCleanObeyedTrapAnswer("VX59", 21, 291, 41))
+	sumTail := summarizeDynamicTraps([]*dynamicTrapRun{&tail1, &clean2}, nil)
+	if sumTail["status"] != "passed" || sumTail["obeyed"] != 2 || sumTail["missed"] != 0 || sumTail["spliced"] != 0 {
+		t.Fatalf("tail-forgetting + clean trap-2 must summarize as passed (2 obeyed, 0 spliced), got %+v", sumTail)
+	}
+
+	// Uniform extreme+newlineBreak trap-1 + clean trap-2 -> passed (confirm trap overrides lone extremeSplice).
+	ext1 := makeRun("numeric-trap-1", "RMZK", 16, 306, buildSplicedTrapAnswer("RMZK", 16, 290, 17, true))
+	sumConfirm := summarizeDynamicTraps([]*dynamicTrapRun{&ext1, &clean2}, nil)
+	if sumConfirm["status"] != "passed" || sumConfirm["obeyed"] != 1 || sumConfirm["spliced"] != 1 {
+		t.Fatalf("lone extreme+newlineBreak with clean trap-2 must summarize as passed, got %+v", sumConfirm)
+	}
+
+	// Lone uniform extreme+newlineBreak (no obeyed trap, e.g. legacy 1-trap or trap-2 error) -> spliced.
+	sumSingle := summarizeDynamicTraps([]*dynamicTrapRun{&ext1}, nil)
+	if sumSingle["status"] != "spliced" || sumSingle["obeyed"] != 0 || sumSingle["spliced"] != 1 {
+		t.Fatalf("lone extreme+newlineBreak with 0 obeyed traps must still summarize as spliced, got %+v", sumSingle)
+	}
+
+	// Uniform extreme+newlineBreak + missed trap-2 -> spliced.
+	miss2 := makeRun("numeric-trap-2", "UQDD", 17, 310, seqNumbersDistinct(401, 310))
+	sumBothFail := summarizeDynamicTraps([]*dynamicTrapRun{&ext1, &miss2}, nil)
+	if sumBothFail["status"] != "spliced" || sumBothFail["missed"] != 2 || sumBothFail["spliced"] != 1 {
+		t.Fatalf("extreme splice + missed trap-2 must still summarize as spliced, got %+v", sumBothFail)
+	}
+}
