@@ -786,6 +786,112 @@ func TestAntiCheatCyclicWrapMidStreamWordSplitAndBypass(t *testing.T) {
 	}
 }
 
+func TestAntiCheatCyclicWrapRejectsShortHarmonicAndLowEntropyCollapse(t *testing.T) {
+	joinInts := func(xs []int) string {
+		parts := make([]string, len(xs))
+		for i, v := range xs {
+			parts[i] = fmt.Sprintf("%d", v)
+		}
+		return strings.Join(parts, ", ")
+	}
+	mkVerdict := func(ev map[string]any) Verdict {
+		return Verdict{
+			Fingerprint: map[string]any{
+				"basis": "numeric", "family": "claude", "top_model": "claude-opus-4.7", "top_prob": 0.932, "used_outputs": 3,
+				"evidence": []map[string]any{ev},
+			},
+		}
+	}
+
+	// 1. Negative (anti-FP, #100290): live LLM degenerates into a 50-item cycle
+	// over 18 narrow-band numbers (338..355), repeated 6x to 300/340. Previously
+	// detectCyclicWrap skipped P0=50 and aliased onto harmonic 2*50=100.
+	base50Narrow := []int{
+		342, 348, 351, 345, 339, 354, 347, 341, 350, 344,
+		352, 346, 340, 349, 343, 355, 338, 353, 347, 342,
+		351, 345, 339, 348, 354, 341, 350, 344, 346, 352,
+		340, 349, 343, 355, 342, 347, 351, 345, 339, 348,
+		354, 341, 350, 344, 352, 346, 340, 349, 343, 355,
+	}
+	seq300Narrow := make([]int, 300)
+	for i := range seq300Narrow {
+		seq300Narrow[i] = base50Narrow[i%50]
+	}
+	if p, tl, td, ok := detectCyclicWrap(seq300Narrow); ok {
+		t.Fatalf("short-period narrow-band collapse (P0=50, uniq=18) must not trigger detectCyclicWrap, got P=%d tail=%d td=%d", p, tl, td)
+	}
+	narrowCollapse := mkVerdict(map[string]any{
+		"id": "numeric-1", "expected_count": 340, "parsed_count": 300,
+		"answer": joinInts(seq300Narrow), "ms": 4734,
+	})
+	if ac := evaluateAntiCheat(narrowCollapse, "claude-opus-5-5"); ac != nil && hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("short-period narrow-band collapse (#100290) must not trigger fp_cyclic_wrap, got %+v", ac.Signals)
+	}
+
+	// 2. Negative (anti-FP): short fundamental period P0=50 with 50 distinct values
+	// across 1..355 must still be rejected rather than aliasing onto harmonic P=100.
+	seq300Harmonic := make([]int, 300)
+	for i := range seq300Harmonic {
+		seq300Harmonic[i] = 1 + (((i % 50) * 7) % 355)
+	}
+	if p, tl, td, ok := detectCyclicWrap(seq300Harmonic); ok {
+		t.Fatalf("short-period harmonic (P0=50, 50 distinct) must not alias onto P=100, got P=%d tail=%d td=%d", p, tl, td)
+	}
+
+	// 3. Negative (anti-FP): longer fundamental period P=85 (>= 80) that still
+	// cycles only 25 narrow-band numbers (331..355) is low-entropy collapse (< 40 distinct).
+	base85LowEntropy := make([]int, 85)
+	for i := range base85LowEntropy {
+		base85LowEntropy[i] = 331 + ((i * 7) % 25)
+	}
+	base85LowEntropy[84] = 331 // ensure fundamental period is 85, not 25
+	seq300LowEntropy := make([]int, 300)
+	for i := range seq300LowEntropy {
+		seq300LowEntropy[i] = base85LowEntropy[i%85]
+	}
+	if p, tl, td, ok := detectCyclicWrap(seq300LowEntropy); ok {
+		t.Fatalf("low-entropy P=85 collapse (25 distinct < 40) must not trigger detectCyclicWrap, got P=%d tail=%d td=%d", p, tl, td)
+	}
+
+	// 4. Positive (anti-evasion boundary): exact minimal ring buffer P=80 with 40
+	// distinct values and 12-item wrapped tail (92/92) must still trigger.
+	base80Min := make([]int, 80)
+	for i := range base80Min {
+		base80Min[i] = 1 + (((i % 40) * 8) % 355)
+	}
+	base80Min[79] = 355 // break P0=40 symmetry so fundamental period is 80 (40 distinct)
+	base80Min[39] = 1 + ((38 * 8) % 355)
+	// Confirm exactly 40 distinct values across base80Min and fundamental period 80.
+	base80Set := make(map[int]struct{}, 80)
+	for _, v := range base80Min {
+		base80Set[v] = struct{}{}
+	}
+	if len(base80Set) != 40 {
+		t.Fatalf("test setup error: expected 40 distinct values in base80Min, got %d", len(base80Set))
+	}
+	seq92Boundary := make([]int, 92)
+	for i := range seq92Boundary {
+		seq92Boundary[i] = base80Min[i%80]
+	}
+	if p, tl, td, ok := detectCyclicWrap(seq92Boundary); !ok || p != 80 || tl != 12 || td < 10 {
+		t.Fatalf("minimal boundary ring buffer (P=80, 40 distinct, tail=12) must trigger, got ok=%v P=%d tl=%d td=%d", ok, p, tl, td)
+	}
+
+	// 5. Positive (anti-evasion): real static ring-buffer cheater (P=245, 245 distinct,
+	// 311/311) must remain detected with zero regression.
+	seq311Cheater := make([]int, 311)
+	for i := range seq311Cheater {
+		seq311Cheater[i] = 1 + (((i % 245) * 97 + 31) % 355)
+	}
+	realCheater := mkVerdict(map[string]any{
+		"id": "numeric-3", "expected_count": 311, "parsed_count": 311,
+		"answer": joinInts(seq311Cheater), "ms": 420,
+	})
+	if ac := evaluateAntiCheat(realCheater, "claude-sonnet-5"); ac == nil || !hasSignalCode(ac.Signals, "fp_cyclic_wrap") {
+		t.Fatalf("real ring-buffer cheater (P=245, 245 distinct, 311/311) must still trigger fp_cyclic_wrap, got %+v", ac)
+	}
+}
+
 func TestAntiCheatPenalizesMultiLayerClaudeCounterfeit(t *testing.T) {
 	baseVerdict := func(checks []map[string]any) Verdict {
 		return Verdict{

@@ -1474,12 +1474,32 @@ func hasInBudgetCyclicTail(nums []int, period, expectedCount int) bool {
 }
 
 // detectCyclicWrap detects exact modular wraparound a[i] == a[i%P] where a
-// static array of period P >= 80 is concatenated with its own prefix to hit an
-// arbitrary expected_count (tail length >= 12 with >= 10 distinct values).
+// static array of fundamental period P >= 80 (with >= 40 distinct values in
+// the base cycle) is concatenated with its own prefix to hit an arbitrary
+// expected_count (tail length >= 12 with >= 10 distinct values).
+//
+// Rejecting any shorter exact period P0 < 80 first prevents degenerate live-LLM
+// short-period loops (e.g. a 50-item cycle over 18 narrow-band numbers
+// 338..355) from aliasing into a harmonic multiple k*P0 >= 80 (such as
+// 2*50 = 100), and requiring >= 40 distinct values in nums[:P] guards against
+// longer-period low-entropy repetition collapses while keeping all real
+// 1..355 numeric-fingerprint ring buffers cleanly detected.
 func detectCyclicWrap(nums []int) (period, tailLen, tailDistinct int, ok bool) {
 	n := len(nums)
 	if n < 92 {
 		return 0, 0, 0, false
+	}
+	for p0 := 1; p0 < 80; p0++ {
+		match := true
+		for i := p0; i < n; i++ {
+			if nums[i] != nums[i%p0] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return 0, 0, 0, false
+		}
 	}
 	for p := 80; p <= n-12; p++ {
 		match := true
@@ -1491,6 +1511,13 @@ func detectCyclicWrap(nums []int) (period, tailLen, tailDistinct int, ok bool) {
 		}
 		if !match {
 			continue
+		}
+		baseSeen := make(map[int]struct{}, p)
+		for _, v := range nums[:p] {
+			baseSeen[v] = struct{}{}
+		}
+		if len(baseSeen) < 40 {
+			return 0, 0, 0, false
 		}
 		seen := make(map[int]struct{}, n-p)
 		for _, v := range nums[p:] {
