@@ -881,7 +881,7 @@ func TestAntiCheatCyclicWrapRejectsShortHarmonicAndLowEntropyCollapse(t *testing
 	// 311/311) must remain detected with zero regression.
 	seq311Cheater := make([]int, 311)
 	for i := range seq311Cheater {
-		seq311Cheater[i] = 1 + (((i % 245) * 97 + 31) % 355)
+		seq311Cheater[i] = 1 + (((i%245)*97 + 31) % 355)
 	}
 	realCheater := mkVerdict(map[string]any{
 		"id": "numeric-3", "expected_count": 311, "parsed_count": 311,
