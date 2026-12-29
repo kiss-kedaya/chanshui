@@ -574,3 +574,141 @@ func TestClaude56IdentityBehaviorAndOutputCap(t *testing.T) {
 		t.Fatalf("opus-5-6 with 64000 cap must trigger contradiction: %+v", vd)
 	}
 }
+
+func TestClaudeIdentityBetweenToolsStripAndCapClampAntiFP(t *testing.T) {
+	// 1. Negative (anti-FP for #99663/#92083/#94054/#91885): proxy strips
+	// thinking.type="between_tools" (HTTP 200) while returning an unnamed 400 on
+	// forced_tool (and 200 or unnamed 400 on temperature). Must NOT falsely pin
+	// anthropic/claude-sonnet-5.5 or emit contradiction for opus-5-5 / opus-5-6 /
+	// sonnet-5-6 / fable-5-2 / sonnet-5-5.
+	for _, tempStatus := range []int{200, 400} {
+		var tempCalled atomic.Int32
+		stripBetweenTools := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+			if _, ok := body["thinking"]; ok {
+				return RawResponse{Status: 200, Body: []byte(`{"id":"m-bt"}`)}, nil
+			}
+			if _, ok := body["tool_choice"]; ok {
+				return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+					"error": map[string]any{"message": "Thinking may not be enabled when tool_choice forces tool use"},
+				})}, nil
+			}
+			if _, ok := body["temperature"]; ok {
+				tempCalled.Add(1)
+				if tempStatus == 400 {
+					return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+						"error": map[string]any{"message": "`temperature` is deprecated for this model."},
+					})}, nil
+				}
+				return RawResponse{Status: 200, Body: []byte(`{"id":"m-temp"}`)}, nil
+			}
+			return RawResponse{Status: 200, Body: []byte(`{"id":"m-cap"}`)}, nil
+		}}
+		for _, mdl := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-sonnet-5-5"} {
+			v := Run(context.Background(), stripBetweenTools, mdl, Options{
+				Protocol:     "messages",
+				ThinkingSigs: []string{buildSyntheticSig("")},
+			})
+			if v.Status != "consistent" {
+				t.Fatalf("%s (temp=%d): expected consistent, got %+v", mdl, tempStatus, v)
+			}
+			for _, ch := range v.Checks {
+				if ch.Name == "api_behavior" && (!ch.Pass || ch.Skipped) {
+					t.Fatalf("%s (temp=%d): expected api_behavior pass, got %+v", mdl, tempStatus, ch)
+				}
+			}
+		}
+		if tempCalled.Load() != 5 {
+			t.Fatalf("temp=%d: expected Stage 2 temperature probe to run 5 times, got %d", tempStatus, tempCalled.Load())
+		}
+	}
+
+	// 2. Positive: when between_tools is stripped (200) and forced_tool returns an
+	// unnamed 400, Stage 2 temperature probe still catches an explicit named 400 swap!
+	namedTempSwap := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if _, ok := body["thinking"]; ok {
+			return RawResponse{Status: 200, Body: []byte(`{"id":"m-bt"}`)}, nil
+		}
+		if _, ok := body["tool_choice"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "tool_choice rejected"},
+			})}, nil
+		}
+		if _, ok := body["temperature"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "'claude-sonnet-5-5' does not support temperature"},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m-cap"}`)}, nil
+	}}
+	vSwap := Run(context.Background(), namedTempSwap, "claude-opus-5-5", Options{Protocol: "messages"})
+	if vSwap.Status != "named_other" || vSwap.NamedModel != "anthropic/claude-sonnet-5.5" {
+		t.Fatalf("expected named_other anthropic/claude-sonnet-5.5 on Stage 2 named 400, got %+v", vSwap)
+	}
+
+	// 3. Negative (anti-FP for #98303/#84796/#70233): parameter-sanitizing relay
+	// returning HTTP 200 on all probes (including clamped max_tokens) must report
+	// sanitized (never contradiction cap=0) for Claude 4.x models as well as 5.x.
+	sanitizedAll200 := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m-san"}`)}, nil
+	}}
+	for _, mdl := range []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-8", "claude-haiku-4-5"} {
+		vs := Run(context.Background(), sanitizedAll200, mdl, Options{Protocol: "messages"})
+		if vs.Status != "sanitized" || !vs.Sanitized {
+			t.Fatalf("%s on sanitized relay: expected sanitized, got %+v", mdl, vs)
+		}
+		var capCh *Check
+		for i := range vs.Checks {
+			if vs.Checks[i].Name == "output_cap" {
+				capCh = &vs.Checks[i]
+			}
+		}
+		if capCh == nil || !capCh.Skipped {
+			t.Fatalf("%s on sanitized relay: expected output_cap skipped, got %+v", mdl, capCh)
+		}
+	}
+
+	// 4. Negative: non-sanitized Claude 4.8 gateway that clamps oversized max_tokens
+	// (HTTP 200, cap=0) must mark output_cap as soft reference and never emit
+	// false contradiction (cap=0).
+	clamped48 := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if _, ok := body["thinking"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "thinking.type: Input does not match any of the expected tags"},
+			})}, nil
+		}
+		if _, ok := body["temperature"]; ok {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": "`temperature` is deprecated for this model."},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m-48"}`)}, nil
+	}}
+	v48 := Run(context.Background(), clamped48, "claude-opus-4-8", Options{Protocol: "messages"})
+	if v48.Status == "contradiction" {
+		t.Fatalf("claude-opus-4-8 with HTTP 200 clamped max_tokens must not emit contradiction: %+v", v48)
+	}
+	var cap48 *Check
+	for i := range v48.Checks {
+		if v48.Checks[i].Name == "output_cap" {
+			cap48 = &v48.Checks[i]
+		}
+	}
+	if cap48 == nil || !cap48.Soft || cap48.Pass {
+		t.Fatalf("claude-opus-4-8 clamped 200 output_cap expected soft reference, got %+v", cap48)
+	}
+
+	// 5. Positive: explicit 400 output_cap=128000 on claimed claude-haiku-5-5 (64000 tier)
+	// must STILL trigger contradiction.
+	haikuWrongCap := stubClient{msgFn: func(body map[string]any, beta string) (RawResponse, error) {
+		if mt, _ := body["max_tokens"].(int); mt >= 2000000 {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{
+				"error": map[string]any{"message": fmt.Sprintf("max_tokens: %d > 128000, which is the maximum allowed number of output tokens", mt)},
+			})}, nil
+		}
+		return RawResponse{Status: 200, Body: []byte(`{"id":"m-h55"}`)}, nil
+	}}
+	vh := Run(context.Background(), haikuWrongCap, "claude-haiku-5-5", Options{Protocol: "messages"})
+	if vh.Status != "contradiction" || vh.OutputCap != 128000 {
+		t.Fatalf("claude-haiku-5-5 with explicit 128000 cap must trigger contradiction, got %+v", vh)
+	}
+}

@@ -11279,4 +11279,20 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "업스트림 HTTP 400 오류에서 실제 서비스 모델 {model}이 확인되었으며 요청 모델과 일치합니다。",
     "Ошибка HTTP 400 апстрима подтвердила модель {model}, совпадает с заявленной.",
   ],
+  [
+    "大额 max_tokens 返回 HTTP 200 静默截断（代理已清洗探针参数，标不定）",
+    "Oversized max_tokens silently clamped with HTTP 200 (proxy sanitized probe params — marked inconclusive)",
+    "大額 max_tokens 返回 HTTP 200 靜默截斷（代理已清洗探針參數，標不定）",
+    "大きな max_tokens が HTTP 200 で暗黙的に切り詰められました（プロキシがパラメータを洗浄したため判定保留）",
+    "대용량 max_tokens가 HTTP 200으로 자동 절단됨(프록시가 탐침 파라미터를 정리하여 보류)",
+    "Завышенный max_tokens тихо ограничен с HTTP 200 (прокси очистил параметры — без вывода)",
+  ],
+  [
+    "大额 max_tokens 返回 HTTP 200 静默截断（常见于网关自动限幅，不单独判矛盾）",
+    "Oversized max_tokens silently clamped with HTTP 200 (common gateway clamping — not treated as a standalone contradiction)",
+    "大額 max_tokens 返回 HTTP 200 靜默截斷（常見於閘道自動限幅，不單獨判矛盾）",
+    "大きな max_tokens が HTTP 200 で暗黙的に切り詰められました（ゲートウェイの自動上限調整でよく見られ、単独では矛盾としません）",
+    "대용량 max_tokens가 HTTP 200으로 자동 절단됨(게이트웨이 자동 제한에서 흔하며 단독 모순으로 판정하지 않음)",
+    "Завышенный max_tokens тихо ограничен с HTTP 200 (типичное ограничение шлюза — не считается самостоятельным противоречием)",
+  ],
 ];

@@ -288,10 +288,15 @@ func claudeBehaviorCompatible(model, probe string, code behaviorCode) bool {
 	}
 	switch code.kind {
 	case "accepted":
-		// Compatibility proxies and Bedrock adapters frequently strip deprecated
-		// temperature on newer models (returning HTTP 200), whereas older
-		// temperature-accepting models never reject temperature=0.5 with HTTP 400.
-		if probe == "temperature" {
+		// Compatibility proxies and Bedrock/Vertex adapters frequently strip
+		// deprecated temperature or unsupported thinking.type="between_tools"
+		// (returning HTTP 200), so accepting either probe cannot eliminate
+		// models that reject it on 1P. Treating between_tools=accepted as
+		// selective uniquely pinned anthropic/claude-sonnet-5.5 (the sole row
+		// with betweenTools="accepted") whenever a proxy stripped thinking and
+		// returned an unnamed 400 on forced_tool. Only explicit 400 rejections
+		// narrow the matrix.
+		if probe == "temperature" || probe == "between_tools" {
 			return true
 		}
 		return exp == "accepted"
@@ -490,9 +495,18 @@ func runClaude(ctx context.Context, client Client, model string, opts Options) V
 			capCheck.Skipped = true
 			capCheck.Detail = "输出上限探针未获有效响应，标不定"
 		} else if capRes.Status >= 200 && capRes.Status < 300 {
-			capCands = claudeOutputCapModels["accepted"]
-			capCheck.Pass = claim == "" || sliceContains(capCands, claim)
-			capCheck.Detail = "大额 max_tokens 静默截断放行（5.x 代际特征）"
+			if sanitized {
+				capCheck.Skipped = true
+				capCheck.Detail = "大额 max_tokens 返回 HTTP 200 静默截断（代理已清洗探针参数，标不定）"
+			} else if claim == "" || sliceContains(claudeOutputCapModels["accepted"], claim) {
+				capCands = claudeOutputCapModels["accepted"]
+				capCheck.Pass = true
+				capCheck.Detail = "大额 max_tokens 静默截断放行（5.x 代际特征）"
+			} else {
+				capCheck.Soft = true
+				capCheck.Pass = false
+				capCheck.Detail = "大额 max_tokens 返回 HTTP 200 静默截断（常见于网关自动限幅，不单独判矛盾）"
+			}
 		} else if capRes.Status == 400 || capRes.Status == 422 {
 			matched := false
 			for _, txt := range errorTexts(capRes.Body, capRes.Err) {
@@ -652,7 +666,7 @@ func finalizeClaudeVerdict(v *Verdict, claim string, capCands []string, behNamed
 		v.Reason = fmt.Sprintf("Anthropic 参数校验行为矩阵唯一指向 %s，与声称型号 %s 矛盾。", behDecided, claim)
 		return
 	}
-	if len(capCands) > 0 && claim != "" && isKnownClaudeCapClaim(claim) && !sliceContains(capCands, claim) {
+	if capVal > 0 && len(capCands) > 0 && claim != "" && isKnownClaudeCapClaim(claim) && !sliceContains(capCands, claim) {
 		v.Status = "contradiction"
 		v.Strength = "cap"
 		v.Candidates = append([]string(nil), capCands...)
