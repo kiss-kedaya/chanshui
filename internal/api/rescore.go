@@ -886,6 +886,7 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 	if raw, ok := pm["jev_flags"]; ok {
 		flags, _ = decodeInto[[]pelican.JEVFlag](raw)
 	}
+	ms, _ := asInt64(pm["ms"])
 	curBinding, _ := decodeInto[pelican.KLineBinding](pm["kline_binding"])
 	if art != nil && art.HTML != "" {
 		upd.art = art
@@ -912,20 +913,45 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 					kept = append(kept, f)
 				}
 			}
-			bindingFlags := pelican.EvaluateJEV(pelican.SanitizedArtwork{HasSVG: true}, nb, 0, 1, 1, false, false, 0, "")
-			flags = append(bindingFlags, kept...)
+			bindingFlags := pelican.EvaluateJEV(pelican.SanitizedArtwork{
+				HasSVG:    true,
+				Truncated: truncated,
+				HTMLBytes: evInt(pm, "html_bytes"),
+			}, nb, ms, 1, 1, false, false, 0, "")
+			onlyBinding := make([]pelican.JEVFlag, 0, len(bindingFlags))
+			for _, f := range bindingFlags {
+				if pelicanBindingFlagCodes[f.Code] {
+					onlyBinding = append(onlyBinding, f)
+				}
+			}
+			flags = append(onlyBinding, kept...)
 		}
 	}
-	ms, _ := asInt64(pm["ms"])
+	if truncated {
+		instant := evInt(pm, "html_bytes") >= 1500 && ms > 0 && ms < 800
+		filtered := make([]pelican.JEVFlag, 0, len(flags))
+		for _, f := range flags {
+			if f.Code == "zero_token_output" {
+				continue
+			}
+			if !instant && (f.Code == "missing_kline_binding" || f.Code == "missing_dynamic_code") {
+				continue
+			}
+			filtered = append(filtered, f)
+		}
+		flags = filtered
+	}
 	hasZeroToken := false
-	for _, f := range flags {
-		if f.Code == "zero_token_output" {
-			hasZeroToken = true
-			break
+	if !truncated {
+		for _, f := range flags {
+			if f.Code == "zero_token_output" {
+				hasZeroToken = true
+				break
+			}
 		}
-	}
-	if !hasZeroToken && evInt(pm, "input_tokens") == 0 && evInt(pm, "output_tokens") == 0 && (evBool(pm, "usage_present") || evBool(pm, "output_reported")) {
-		hasZeroToken = true
+		if !hasZeroToken && evInt(pm, "input_tokens") == 0 && evInt(pm, "output_tokens") == 0 && (evBool(pm, "usage_present") || evBool(pm, "output_reported")) {
+			hasZeroToken = true
+		}
 	}
 	// Drop legacy template_clone on genuine slow artworks that visibly
 	// integrated the dynamic K-line sum without zero-token signals.

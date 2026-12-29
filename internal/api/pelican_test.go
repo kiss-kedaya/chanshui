@@ -406,6 +406,25 @@ func TestPelicanAntiCheatEscalatesOnlyOnConfirmedStaticReplay(t *testing.T) {
 		t.Fatalf("slow integrated 98.5%% artwork must not trigger anticheat, got %#v", ac)
 	}
 
+	// Case A4: slow mid-stream truncated SVG with 0/0 usage reported on stream abort
+	// must NOT emit zero_token_output or trigger pelican_static_replay.
+	cutHTML := `<!DOCTYPE html><html><head><style>@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><svg viewBox="0 0 800 500"><desc>2046</desc><g id="bg"><rect width="800" height="500"/>` + strings.Repeat(`<circle cx="10" cy="10" r="5"/>`, 50)
+	cutArt := pelican.ExtractAndSanitize(cutHTML)
+	cutBind := pelican.VerifyKLineBinding(cutArt.HTML, "2046", "2046", "")
+	cutFlags := pelican.EvaluateJEV(cutArt, cutBind, 506794, 0, 0, true, true, 40.0, "")
+	cutConfirmed := pelican.IsConfirmedStaticReplay(cutFlags, 506794)
+	if len(cutFlags) != 0 || cutConfirmed {
+		t.Fatalf("slow truncated stream with 0/0 usage must produce no JEV flags and no static replay: flags=%+v confirmed=%v", cutFlags, cutConfirmed)
+	}
+	if ac := evaluateAntiCheatWithReplay(Verdict{
+		Pelican: pelicanSummary{
+			Status: "ok", HasSVG: true, Ms: 506794, HTMLBytes: cutArt.HTMLBytes, Truncated: true,
+			KLineBinding: cutBind, JEVFlags: cutFlags, ConfirmedStaticReplay: cutConfirmed,
+		},
+	}, "gpt-6.2-sol", nil); ac != nil && ac.Detected {
+		t.Fatalf("slow truncated stream must not trigger anticheat, got %#v", ac)
+	}
+
 	// Case B: hard static replay (instant + template clone + missing K-line sum) -> MUST trigger pelican_static_replay.
 	hardVerdict := Verdict{
 		Pelican: pelicanSummary{

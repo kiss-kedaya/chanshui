@@ -15,6 +15,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/fingerprint"
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
 	"github.com/kiss-kedaya/chanshui/internal/history"
+	"github.com/kiss-kedaya/chanshui/internal/pelican"
 )
 
 const rescoreTestModel = "claude-opus-5-5"
@@ -635,6 +636,86 @@ func TestRescoreClearsLegacyPelicanTemplateCloneAndUnflags(t *testing.T) {
 	}
 	if !artFast.Flagged {
 		t.Fatalf("fast static replay artwork must remain flagged after rescore, got %+v", artFast)
+	}
+}
+
+func TestRescoreClearsTruncatedPelicanZeroTokenStaticReplayFP(t *testing.T) {
+	db := openRescoreDB(t)
+	ctx := context.Background()
+
+	cutRawHTML := `<!DOCTYPE html><html><head><style>@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><svg viewBox="0 0 960 640"><desc>2046</desc><g id="bg"><rect width="960" height="640"/>` + strings.Repeat(`<circle cx="10" cy="10" r="5"/>`, 50)
+	cutArt := pelican.ExtractAndSanitize(cutRawHTML)
+	if !cutArt.HasSVG || !cutArt.Repaired {
+		t.Fatalf("expected repaired truncated artwork, got %+v", cutArt)
+	}
+
+	truncID := "f2000000000000000000000000000003"
+	truncRaw, score := rescoreVerdictJSON(t, "gpt-6.2-sol", honestEvidence(711), func(v *Verdict) {
+		v.AntiCheat = &AntiCheatVerdict{
+			Detected:       true,
+			ConfirmedCount: 1,
+			PenalizedParts: []string{"pelican"},
+			Signals: []AntiCheatSignal{{
+				Code:     "pelican_static_replay",
+				Section:  "pelican",
+				Severity: "confirmed",
+				Title:    "鹈鹕画图静态模板本地回放",
+				Detail:   "鹈鹕画图在异常耗时/零 Token 条件下（14153 字节/506794ms）忽略动态 K 线总和或命中克隆模板，确认为本地预置静态回放。",
+			}},
+		}
+		v.Pelican = map[string]any{
+			"status": "ok", "has_svg": true, "has_animation": true,
+			"html_bytes": 14153, "ms": 506794,
+			"stop_reason": "end_turn", "truncated": true,
+			"input_tokens": 0, "output_tokens": 0,
+			"usage_present": true, "output_reported": true,
+			"confirmed_static_replay": true,
+			"kline_binding": map[string]any{
+				"mode": "kline_vision", "expected": "2046", "vision_answer": "2046",
+				"found": false, "placement": "missing", "status": "missing",
+			},
+			"jev_flags": []map[string]any{
+				{"code": "missing_kline_binding", "severity": "warn", "title": "未融入上轮 K 线数字总和", "detail": "missing"},
+				{"code": "zero_token_output", "severity": "warn", "title": "完整动画上报零输出 Token", "detail": "0 tok"},
+			},
+		}
+	})
+	seedRescoreRow(t, db, truncID, "web", "2026-12-29T03:20:00Z", "gpt-6.2-sol", truncRaw, score)
+	if err := db.SavePelicanArtwork(ctx, history.PelicanArtwork{
+		ReportID: truncID, Model: "gpt-6.2-sol", ModelCanon: "gpt-6.2-sol", Family: "gpt",
+		CreatedAt: "2026-12-29T03:20:00Z", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		Source: "web", VerdictScore: &score, HasSVG: true, HasAnimation: true,
+		KLineStatus: "missing", KLineExpected: "2046", ElementCount: cutArt.ElementCount, HTMLBytes: 14153,
+		HTML: cutArt.HTML, Flagged: true, Truncated: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, diffs := runRescoreForTest(t, db, RescoreModeAntiCheat, true)
+	d := diffs[truncID]
+	if d.Decision != "write" || !hasCode(d.Removed, "pelican_static_replay") {
+		t.Fatalf("expected rescore to clear truncated pelican_static_replay FP, got %+v", d)
+	}
+	vAfter, _ := loadVerdict(t, db, truncID)
+	if _, hasAC := vAfter["anticheat"]; hasAC {
+		t.Fatalf("expected anticheat cleared on truncated report, got %+v", vAfter["anticheat"])
+	}
+	pm, _ := vAfter["pelican"].(map[string]any)
+	if _, hasCSR := pm["confirmed_static_replay"]; hasCSR {
+		t.Fatalf("expected confirmed_static_replay cleared, got %+v", pm["confirmed_static_replay"])
+	}
+	if flags, exists := pm["jev_flags"]; exists && flags != nil {
+		t.Fatalf("expected stale zero_token_output & missing_kline_binding cleared, got %+v", flags)
+	}
+	if trunc, _ := pm["truncated"].(bool); !trunc {
+		t.Fatalf("expected truncated=true preserved on pelican summary, got %+v", pm["truncated"])
+	}
+	artAfter, err := db.GetPelicanArtwork(ctx, truncID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artAfter.Flagged || !artAfter.Truncated {
+		t.Fatalf("expected artwork unflagged while staying truncated, got flagged=%v truncated=%v", artAfter.Flagged, artAfter.Truncated)
 	}
 }
 

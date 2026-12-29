@@ -356,6 +356,51 @@ func TestEvaluateJEVAndStaticReplayEscalation(t *testing.T) {
 	}
 }
 
+func TestEvaluateJEVTruncatedStreamZeroTokenNoStaticReplayFP(t *testing.T) {
+	// Reproduces #96460: slow mid-stream truncated SVG (missing closing </svg>
+	// before bike plate <text> was drawn) where the aborted SSE stream reported
+	// input=0, output=0. Must NOT emit zero_token_output, missing_kline_binding,
+	// or escalate to confirmed static replay.
+	cutHTML := `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><svg viewBox="0 0 960 640" xmlns="http://www.w3.org/2000/svg"><desc>车篮铭牌写着2046</desc><g id="bg"><rect width="960" height="640" fill="#10182e"/><circle cx="100" cy="100" r="20"/><circle cx="200" cy="100" r="20"/><circle cx="300" cy="100" r="20"/><circle cx="400" cy="100" r="20"/><circle cx="500" cy="100" r="20"/><path d="M10 10 L90 90"/><path d="M20 20 L80 80"/><path d="M30 30 L70 70"/>` + strings.Repeat(`<rect x="1" y="1" width="2" height="2"/>`, 40)
+	truncArt := ExtractAndSanitize(cutHTML)
+	if !truncArt.HasSVG || !truncArt.Repaired || truncArt.HTMLBytes < 1500 {
+		t.Fatalf("expected repaired truncated SVG >=1500 bytes, got %+v", truncArt)
+	}
+	binding := VerifyKLineBinding(truncArt.HTML, "2046", "2046", "")
+	if binding.Found {
+		t.Fatalf("precondition: expected missing visible K-line binding on cut SVG, got %+v", binding)
+	}
+
+	flagsSlowCut := EvaluateJEV(truncArt, binding, 506794, 0, 0, true, true, 40.0, "")
+	if len(flagsSlowCut) != 0 {
+		t.Fatalf("slow truncated stream with 0/0 usage must not emit JEV replay flags, got %+v", flagsSlowCut)
+	}
+	if IsConfirmedStaticReplay(flagsSlowCut, 506794) {
+		t.Fatalf("slow truncated stream must not escalate to confirmed static replay")
+	}
+
+	// Token-limit truncated (Truncated=true, Repaired=false) with 0/0 usage also 0 FP.
+	completeMissing := ExtractAndSanitize(strings.Replace(samplePelicanHTML, "2247", "9999", 1))
+	completeMissing.Truncated = true
+	bindMissing := VerifyKLineBinding(completeMissing.HTML, "2247", "2247", "")
+	flagsMaxTokCut := EvaluateJEV(completeMissing, bindMissing, 149000, 0, 0, true, true, 40.0, "")
+	if len(flagsMaxTokCut) != 0 || IsConfirmedStaticReplay(flagsMaxTokCut, 149000) {
+		t.Fatalf("max_tokens truncated stream with 0/0 usage must not emit replay flags: %+v", flagsMaxTokCut)
+	}
+
+	// Positive catch 1: ultra-fast (<300ms) truncated garbage with missing binding STILL escalates.
+	flagsUltraFastCut := EvaluateJEV(truncArt, binding, 180, 0, 0, true, true, 40.0, "")
+	if !IsConfirmedStaticReplay(flagsUltraFastCut, 180) {
+		t.Fatalf("sub-300ms truncated missing-binding reply must still escalate to confirmed static replay: %+v", flagsUltraFastCut)
+	}
+
+	// Positive catch 2: fast (<800ms) truncated clone STILL escalates.
+	flagsFastCloneCut := EvaluateJEV(truncArt, binding, 550, 200, 500, true, true, 98.5, "deadbeef")
+	if !IsConfirmedStaticReplay(flagsFastCloneCut, 550) {
+		t.Fatalf("sub-800ms truncated 98.5%% clone must still escalate to confirmed static replay: %+v", flagsFastCloneCut)
+	}
+}
+
 func wrapAnimDoc(style, body, script string) string {
 	return `<!DOCTYPE html><html><head><style>` + style + `</style></head><body>` +
 		`<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">` + body + `</svg>` +
