@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sync/atomic"
 	"testing"
 )
 
@@ -323,8 +324,11 @@ func TestOpenAIIdentityCatchesNamedSwapAndSwallowedEffort(t *testing.T) {
 		t.Fatalf("expected swallowed, got %+v", vs)
 	}
 
-	// 3. Honest gpt-6.2-sol (rejects none, accepts max with pos reasoning, medium/high/primeLow zero) -> consistent!
-	honest := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+	// 3. Honest official 1P API rejecting non-standard effort="max" without dated name
+	// must NOT trigger false contradiction (and must only fire 3 probes: bogus, none, max).
+	var officialCalls atomic.Int32
+	officialAPI := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		officialCalls.Add(1)
 		eff, _ := body["reasoning_effort"].(string)
 		if !isValidOpenAIEffort(eff) {
 			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid option"}}`)}, nil
@@ -333,14 +337,54 @@ func TestOpenAIIdentityCatchesNamedSwapAndSwallowedEffort(t *testing.T) {
 		case "none":
 			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Reasoning is mandatory for this endpoint"}}`)}, nil
 		case "max":
-			return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"completion_tokens": 25, "completion_tokens_details": map[string]any{"reasoning_tokens": 20}}})}, nil
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Unsupported value: 'max' is not supported with this model"}}`)}, nil
+		default:
+			t.Errorf("unexpected extra chat probe effort=%q", eff)
+			return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"completion_tokens": 2}})}, nil
+		}
+	}}
+	vo := Run(context.Background(), officialAPI, "gpt-6.2-sol", Options{})
+	if vo.Status != "no_info" || len(vo.Candidates) != 0 {
+		t.Fatalf("expected no_info with no false candidates on official 1P gpt-6.2-sol rejecting max, got %+v", vo)
+	}
+	if got := officialCalls.Load(); got != 3 {
+		t.Fatalf("expected exactly 3 probes (bogus/none/max), got %d", got)
+	}
+
+	// 4. Honest Codex OAuth gpt-6.2-sol returning reasoning_tokens=0 on max must NOT falsely
+	// flag contradiction or accuse openai/gpt-5.6-luna (regression for #95951/#95939/#94933).
+	codexZeroMax := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		eff, _ := body["reasoning_effort"].(string)
+		if !isValidOpenAIEffort(eff) {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid value"}}`)}, nil
+		}
+		switch eff {
+		case "none":
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Reasoning is mandatory for this endpoint"}}`)}, nil
 		default:
 			return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"completion_tokens": 2, "completion_tokens_details": map[string]any{"reasoning_tokens": 0}}})}, nil
 		}
 	}}
-	vh := Run(context.Background(), honest, "gpt-6.2-sol", Options{})
-	if vh.Status != "consistent" {
-		t.Fatalf("expected consistent gpt-6.2-sol, got %+v", vh)
+	vc := Run(context.Background(), codexZeroMax, "gpt-6.2-sol", Options{})
+	if vc.Status != "no_info" || len(vc.Candidates) != 0 {
+		t.Fatalf("expected no_info (not contradiction) on Codex gpt-6.2-sol with 0 reasoning on max, got %+v", vc)
+	}
+
+	// 5. Upstream 400 explicitly naming the claimed dated snapshot (regression for #39466)
+	// must resolve to consistent with NamedModel populated, never contradiction.
+	namedSame := stubClient{chatFn: func(path string, body map[string]any) (RawResponse, error) {
+		eff, _ := body["reasoning_effort"].(string)
+		if !isValidOpenAIEffort(eff) {
+			return RawResponse{Status: 400, Body: []byte(`{"error":{"message":"Invalid value"}}`)}, nil
+		}
+		if eff == "none" {
+			return RawResponse{Status: 400, Body: mustJSON(t, map[string]any{"error": map[string]any{"message": "Unsupported value: 'none' is not supported with the 'gpt-6.2-astra-2026-04-01' model."}})}, nil
+		}
+		return RawResponse{Status: 200, Body: mustJSON(t, map[string]any{"usage": map[string]any{"completion_tokens": 2}})}, nil
+	}}
+	vsame := Run(context.Background(), namedSame, "gpt-6.2-astra", Options{})
+	if vsame.Status != "consistent" || vsame.NamedModel != "openai/gpt-6.2-astra" || vsame.Strength != "named" {
+		t.Fatalf("expected consistent named openai/gpt-6.2-astra, got %+v", vsame)
 	}
 }
 

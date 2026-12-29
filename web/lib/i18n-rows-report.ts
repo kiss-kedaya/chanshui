@@ -11271,4 +11271,12 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "HTTP 200 빈 스트림 또는 킵얼라이브만 수신 후 중단으로 암호화 추론 블록 검사 건너뜀",
     "Пустой или keepalive-only поток HTTP 200 — проверка encrypted_reasoning пропущена",
   ],
+  [
+    "上游 400 报错确认实际服务型号为 {model}，与声称一致。",
+    "Upstream HTTP 400 error confirmed serving model {model}, matching the claimed model.",
+    "上游 400 報錯確認實際服務型號為 {model}，與聲稱一致。",
+    "上流の HTTP 400 エラーで実モデル {model} が確認され、申告モデルと一致しました。",
+    "업스트림 HTTP 400 오류에서 실제 서비스 모델 {model}이 확인되었으며 요청 모델과 일치합니다。",
+    "Ошибка HTTP 400 апстрима подтвердила модель {model}, совпадает с заявленной.",
+  ],
 ];

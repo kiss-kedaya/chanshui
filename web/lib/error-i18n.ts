@@ -1344,6 +1344,10 @@ export function translateError(text: string, tr: Translator): string {
   if (oaiEffReject) {
     return tr("非法 reasoning_effort=\"{effort}\" 被正常拒绝，参数未遭静默吞掉", { effort: oaiEffReject[1] });
   }
+  const oaiNamedMatch = trimmed.match(/^上游 400 报错确认实际服务型号为 ([^\s，。]+)，与声称一致。$/);
+  if (oaiNamedMatch) {
+    return tr("上游 400 报错确认实际服务型号为 {model}，与声称一致。", { model: oaiNamedMatch[1] });
+  }
   const gemCapOk = trimmed.match(/^max_tokens=(\d+) 正常接受$/);
   if (gemCapOk) {
     return tr("max_tokens={n} 正常接受", { n: gemCapOk[1] });
