@@ -719,6 +719,101 @@ func TestRescoreClearsTruncatedPelicanZeroTokenStaticReplayFP(t *testing.T) {
 	}
 }
 
+func TestRescoreClearsDynamicPathDPelicanFalseTruncation(t *testing.T) {
+	db := openRescoreDB(t)
+	ctx := context.Background()
+
+	smilHTML := "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><svg viewBox=\"0 0 800 500\">" +
+		"<rect width=\"800\" height=\"500\" fill=\"#e0f2fe\"/>" +
+		"<g id=\"pelican\"><path stroke=\"#cf7717\" stroke-width=\"7\" fill=\"none\"><animate attributeName=\"d\" dur=\"1.2s\" repeatCount=\"indefinite\" values=\"\nM348 298L368 362;M348 298L392 362\"/></path>" +
+		"<text x=\"400\" y=\"300\">2465</text></g>\n</svg>\n\n</body></html>"
+	smilArt := pelican.ExtractAndSanitize(smilHTML)
+	if !smilArt.HasSVG || smilArt.Repaired || smilArt.Truncated {
+		t.Fatalf("complete SMIL artwork must not be repaired/truncated: %+v", smilArt)
+	}
+
+	cssHTML := "<!DOCTYPE html><html><head><style>.leg-r{animation:legR 0.9s infinite}@keyframes legR{0%{d:path(\"M 408,405 L 435,465\")}100%{d:path(\"M 408,405 L 440,430\")}}</style></head><body><svg viewBox=\"0 0 800 500\">" +
+		"<rect width=\"800\" height=\"500\" fill=\"#1a1e29\"/>" +
+		"<path class=\"leg-r\" fill=\"none\" stroke=\"#d35400\" stroke-width=\"6\"></path>" +
+		"<text x=\"400\" y=\"300\">2210</text>\n</svg>\n\n</body></html>"
+	cssArt := pelican.ExtractAndSanitize(cssHTML)
+	if !cssArt.HasSVG || cssArt.Repaired || cssArt.Truncated {
+		t.Fatalf("complete CSS d:path artwork must not be repaired/truncated: %+v", cssArt)
+	}
+
+	// Negative control: max_tokens truncation with SMIL animate must stay truncated.
+	maxTokID := "f2000000000000000000000000000013"
+	// Negative control: genuine scriptless bare <path id="leg"/> placeholder must stay truncated.
+	bareHTML := "<!DOCTYPE html><html><head></head><body><svg viewBox=\"0 0 800 500\"><rect width=\"800\" height=\"500\"/><path id=\"farLeg\" stroke=\"#000\"/><text x=\"400\" y=\"300\">2210</text></svg></body></html>"
+	bareArt := pelican.ExtractAndSanitize(bareHTML)
+
+	seed := func(id, model, stop, kline string, art pelican.SanitizedArtwork) {
+		raw, score := rescoreVerdictJSON(t, model, honestEvidence(712), func(v *Verdict) {
+			v.Pelican = map[string]any{
+				"status": "ok", "has_svg": true, "has_animation": true,
+				"html_bytes": len(art.HTML), "ms": 42000,
+				"stop_reason": stop, "truncated": true,
+				"note":          "鹈鹕画图输出不完整（缺少结尾闭合标签或存在未闭合分组），已自动补全，画面可能缺件；按截断样本处理，不进入画廊对比。",
+				"input_tokens":  1200,
+				"output_tokens": 9000,
+				"usage_present": true, "output_reported": true,
+				"kline_binding": map[string]any{
+					"mode": "kline_vision", "expected": kline, "vision_answer": kline,
+					"found": true, "placement": "integrated", "status": "integrated",
+				},
+			}
+		})
+		seedRescoreRow(t, db, id, "web", "2026-12-30T03:57:58Z", model, raw, score)
+		if err := db.SavePelicanArtwork(ctx, history.PelicanArtwork{
+			ReportID: id, Model: model, ModelCanon: model, Family: "claude",
+			CreatedAt: "2026-12-30T03:57:58Z", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+			Source: "web", VerdictScore: &score, HasSVG: true, HasAnimation: true,
+			KLineStatus: "integrated", KLineExpected: kline, ElementCount: art.ElementCount, HTMLBytes: len(art.HTML),
+			HTML: art.HTML, Flagged: false, Truncated: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	smilID := "f2000000000000000000000000000011"
+	cssID := "f2000000000000000000000000000012"
+	bareID := "f2000000000000000000000000000014"
+	seed(smilID, "claude-sonnet-5", "end_turn", "2465", smilArt)
+	seed(cssID, "gemini-3.8-flash", "stop", "2210", cssArt)
+	seed(maxTokID, "claude-sonnet-5", "max_tokens", "2465", smilArt)
+	seed(bareID, "gpt-6.2-sol", "end_turn", "2210", bareArt)
+
+	_, diffs := runRescoreForTest(t, db, RescoreModeAntiCheat, true)
+	for _, id := range []string{smilID, cssID} {
+		if diffs[id].Decision != "write" {
+			t.Fatalf("expected %s reconciled, got %+v", id, diffs[id])
+		}
+		vAfter, _ := loadVerdict(t, db, id)
+		pm, _ := vAfter["pelican"].(map[string]any)
+		if trunc, _ := pm["truncated"].(bool); trunc {
+			t.Fatalf("expected %s pelican.truncated cleared, got %+v", id, pm["truncated"])
+		}
+		if note, _ := pm["note"].(string); strings.Contains(note, "按截断样本处理") {
+			t.Fatalf("expected %s success note restored, got %q", id, note)
+		}
+		artAfter, err := db.GetPelicanArtwork(ctx, id)
+		if err != nil || artAfter.Truncated {
+			t.Fatalf("expected %s pelican_artworks.truncated=false, got art=%+v err=%v", id, artAfter, err)
+		}
+	}
+	for _, id := range []string{maxTokID, bareID} {
+		vAfter, _ := loadVerdict(t, db, id)
+		pm, _ := vAfter["pelican"].(map[string]any)
+		if trunc, _ := pm["truncated"].(bool); !trunc {
+			t.Fatalf("expected negative control %s to remain truncated=true, got %+v", id, pm["truncated"])
+		}
+		artAfter, err := db.GetPelicanArtwork(ctx, id)
+		if err != nil || !artAfter.Truncated {
+			t.Fatalf("expected negative control %s pelican_artworks.truncated=true, got art=%+v err=%v", id, artAfter, err)
+		}
+	}
+}
+
 func gatewayMetricsForTest(answer string, ms int64) gateway.Metrics {
 	return gateway.Metrics{Answer: answer, Ms: ms, Status: 200}
 }

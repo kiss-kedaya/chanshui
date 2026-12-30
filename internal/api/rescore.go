@@ -892,6 +892,11 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 		upd.art = art
 		if pelican.LooksTruncated(art.HTML) {
 			truncated = true
+		} else if truncated && (stop == "end_turn" || stop == "stop") && pelican.HasDynamicPathD(art.HTML) && !strings.HasSuffix(strings.ToLower(strings.TrimSpace(art.HTML)), "</svg></body></html>") {
+			// Reconcile historical rows wrongly flagged by pre-v0.1.199 LooksTruncated
+			// solely because a complete scriptless SVG supplied <path> geometry via
+			// SMIL <animate attributeName="d"> or CSS d: path(...).
+			truncated = false
 		}
 		anim := pelican.DetectAnimation(art.HTML)
 		pm["has_animation"] = anim
@@ -979,6 +984,8 @@ func (r *rescorer) rebuildPelican(ctx context.Context, reportID string, v *Verdi
 			}
 		} else if !evBool(pm, "has_animation") {
 			pm["note"] = "单文件内联 SVG 鹈鹕画图已生成，但未检出有效动画（静态画面），已在隔离沙箱中完成 K 线融合核验与全站相似度匹配。"
+		} else if strings.Contains(evString(pm, "note"), "按截断样本处理") {
+			pm["note"] = "单文件内联 SVG 鹈鹕骑车二维循环动画生成成功，已在隔离沙箱中完成 K 线融合核验与全站相似度匹配。"
 		}
 	}
 	if len(flags) > 0 {

@@ -1027,12 +1027,17 @@ var (
 	cssTagRe       = regexp.MustCompile(`^([A-Za-z][\w-]*)$`)
 	scaleZeroRe    = regexp.MustCompile(`(?i)scale(?:x)?\(\s*-?0*\.?0+\s*(?:[,\s)]|$)`)
 
-	gOpenRe        = regexp.MustCompile(`(?i)<g\b((?:[^>"']|"[^"]*"|'[^']*')*)>`)
-	gCloseRe       = regexp.MustCompile(`(?i)</g\s*>`)
-	emptyIDGroupRe = regexp.MustCompile(`(?is)<g\b[^>]*\bid\s*=[^>]*?(?:/>|>\s*</g\s*>)`)
-	pathTagRe      = regexp.MustCompile(`(?i)<path\b((?:[^>"']|"[^"]*"|'[^']*')*)>`)
-	pathDAttrRe    = regexp.MustCompile(`(?i)(?:^|\s)d\s*=`)
-	scriptCloseRe  = regexp.MustCompile(`(?i)</script\s*>`)
+	gOpenRe           = regexp.MustCompile(`(?i)<g\b((?:[^>"']|"[^"]*"|'[^']*')*)>`)
+	gCloseRe          = regexp.MustCompile(`(?i)</g\s*>`)
+	emptyIDGroupRe    = regexp.MustCompile(`(?is)<g\b[^>]*\bid\s*=[^>]*?(?:/>|>\s*</g\s*>)`)
+	pathTagRe         = regexp.MustCompile(`(?i)<path\b((?:[^>"']|"[^"]*"|'[^']*')*)>`)
+	pathCloseRe       = regexp.MustCompile(`(?i)</path\s*>`)
+	pathOpenNextRe    = regexp.MustCompile(`(?i)<path\b`)
+	pathDAttrRe       = regexp.MustCompile(`(?i)(?:^|\s)d\s*=`)
+	smilPathAnimTagRe = regexp.MustCompile(`(?is)<(?:animate|set)\b((?:[^>"']|"[^"]*"|'[^']*')*)>`)
+	cssPathDDeclRe    = regexp.MustCompile(`(?i)(?:^|[;{\s])d\s*:\s*path\s*\(\s*(?:"[^"]*\S[^"]*"|'[^']*\S[^']*')\s*\)`)
+	cssPathDValRe     = regexp.MustCompile(`(?i)^path\s*\(\s*(?:"[^"]*\S[^"]*"|'[^']*\S[^']*')\s*\)$`)
+	scriptCloseRe     = regexp.MustCompile(`(?i)</script\s*>`)
 )
 
 // DetectAnimation reports whether a sanitized pelican document contains a real,
@@ -1104,16 +1109,29 @@ func DetectAnimation(doc string) bool {
 // LooksTruncated structurally detects a sanitized artwork that was cut by
 // max_tokens and auto-closed (used to backfill legacy rows that predate
 // stop_reason persistence): unbalanced <g> open/close tags, or JS hook
-// placeholders (empty id groups / <path> without d) while the document has no
-// complete </script> to ever populate them.
+// placeholders (empty id groups / <path> without static, SMIL, or CSS d) while
+// the document has no complete </script> to ever populate them.
 func LooksTruncated(doc string) bool {
+	truncated, _ := analyzeTruncation(doc)
+	return truncated
+}
+
+// HasDynamicPathD reports whether a complete, scriptless SVG supplies at least
+// one <path>'s geometry dynamically via SMIL <animate|set attributeName="d"> or
+// CSS d: path(...), without triggering any structural truncation signal.
+func HasDynamicPathD(doc string) bool {
+	truncated, dynamicPathD := analyzeTruncation(doc)
+	return !truncated && dynamicPathD
+}
+
+func analyzeTruncation(doc string) (truncated bool, dynamicPathD bool) {
 	if strings.TrimSpace(doc) == "" {
-		return false
+		return false, false
 	}
 	clean := htmlCommentRe.ReplaceAllString(doc, " ")
 	hasScript := scriptCloseRe.MatchString(clean)
-	markup := scriptBlockRe.ReplaceAllString(clean, " ")
-	markup = styleBlockRe.ReplaceAllString(markup, " ")
+	noScript := scriptBlockRe.ReplaceAllString(clean, " ")
+	markup := styleBlockRe.ReplaceAllString(noScript, " ")
 
 	opens := 0
 	for _, m := range gOpenRe.FindAllStringSubmatch(markup, -1) {
@@ -1122,16 +1140,182 @@ func LooksTruncated(doc string) bool {
 		}
 	}
 	if opens != len(gCloseRe.FindAllStringIndex(markup, -1)) {
-		return true
+		return true, false
 	}
 	if hasScript {
-		return false
+		return false, false
 	}
 	if emptyIDGroupRe.MatchString(markup) {
+		return true, false
+	}
+
+	var cssParsed bool
+	var cssTargets, kfWithPathD map[string]bool
+	for _, m := range pathTagRe.FindAllStringSubmatchIndex(markup, -1) {
+		rawAttrs := markup[m[2]:m[3]]
+		if pathDAttrRe.MatchString(rawAttrs) {
+			continue
+		}
+		isSelfClosing := strings.HasSuffix(strings.TrimSpace(rawAttrs), "/")
+		if !isSelfClosing && hasSMILPathD(markup[m[1]:]) {
+			dynamicPathD = true
+			continue
+		}
+		if !cssParsed {
+			var css strings.Builder
+			for _, sm := range styleBodyRe.FindAllStringSubmatch(noScript, -1) {
+				css.WriteString(sm[1])
+				css.WriteByte('\n')
+			}
+			cssTargets, kfWithPathD = extractCSSPathDTargets(css.String())
+			cssParsed = true
+		}
+		if hasCSSPathD(rawAttrs, cssTargets, kfWithPathD) {
+			dynamicPathD = true
+			continue
+		}
+		return true, false
+	}
+	return false, dynamicPathD
+}
+
+func hasSMILPathD(rest string) bool {
+	closeLoc := pathCloseRe.FindStringIndex(rest)
+	if closeLoc == nil {
+		return false
+	}
+	inner := rest[:closeLoc[0]]
+	if nextOpen := pathOpenNextRe.FindStringIndex(inner); nextOpen != nil {
+		inner = inner[:nextOpen[0]]
+	}
+	for _, m := range smilPathAnimTagRe.FindAllStringSubmatch(inner, -1) {
+		attrs := parseMarkupAttrs(m[1])
+		if !strings.EqualFold(strings.TrimSpace(attrs["attributename"]), "d") {
+			continue
+		}
+		if strings.TrimSpace(attrs["values"]) != "" ||
+			strings.TrimSpace(attrs["to"]) != "" ||
+			strings.TrimSpace(attrs["from"]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func extractCSSPathDTargets(css string) (map[string]bool, map[string]bool) {
+	css = cssBlockCommentRe.ReplaceAllString(css, " ")
+	kfWithPathD := map[string]bool{}
+	var stripped strings.Builder
+	pos := 0
+	for _, m := range keyframesNameRe.FindAllStringSubmatchIndex(css, -1) {
+		if m[0] < pos {
+			continue
+		}
+		openRel := strings.IndexByte(css[m[1]:], '{')
+		if openRel < 0 {
+			continue
+		}
+		openIdx := m[1] + openRel
+		depth := 0
+		endIdx := -1
+		for i := openIdx; i < len(css); i++ {
+			switch css[i] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					endIdx = i
+				}
+			}
+			if endIdx >= 0 {
+				break
+			}
+		}
+		if endIdx < 0 {
+			continue
+		}
+		stripped.WriteString(css[pos:m[0]])
+		stripped.WriteByte(' ')
+		name := strings.Trim(css[m[2]:m[3]], `"'`)
+		if name != "" && cssPathDDeclRe.MatchString(css[openIdx+1:endIdx]) {
+			kfWithPathD[strings.ToLower(name)] = true
+		}
+		pos = endIdx + 1
+	}
+	stripped.WriteString(css[pos:])
+
+	targets := map[string]bool{}
+	for _, m := range cssRuleRe.FindAllStringSubmatch(stripped.String(), -1) {
+		decls := parseCSSDecls(m[2])
+		hasPathD := cssPathDValRe.MatchString(decls["d"])
+		if !hasPathD && len(kfWithPathD) > 0 {
+			hasPathD = animationValueRefs(decls["animation"], kfWithPathD) ||
+				animationValueRefs(decls["animation-name"], kfWithPathD)
+		}
+		if !hasPathD {
+			continue
+		}
+		for _, sel := range strings.Split(m[1], ",") {
+			sel = strings.TrimSpace(sel)
+			if sel == "" || strings.HasPrefix(sel, "@") {
+				continue
+			}
+			lowerSel := strings.ToLower(sel)
+			if strings.Contains(lowerSel, ":hover") || strings.Contains(lowerSel, ":active") || strings.Contains(lowerSel, ":focus") {
+				continue
+			}
+			fields := strings.FieldsFunc(sel, func(r rune) bool {
+				return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '>' || r == '+' || r == '~'
+			})
+			if len(fields) == 0 {
+				continue
+			}
+			compound := fields[len(fields)-1]
+			if colon := strings.IndexByte(compound, ':'); colon >= 0 {
+				compound = compound[:colon]
+			}
+			if compound == "" {
+				continue
+			}
+			matchedSpecific := false
+			for _, cm := range cssClassRe.FindAllStringSubmatch(compound, -1) {
+				targets["."+cm[1]] = true
+				matchedSpecific = true
+			}
+			for _, im := range cssIDRe.FindAllStringSubmatch(compound, -1) {
+				targets["#"+im[1]] = true
+				matchedSpecific = true
+			}
+			if !matchedSpecific {
+				if tm := cssTagRe.FindStringSubmatch(compound); tm != nil && strings.EqualFold(tm[1], "path") {
+					targets["path"] = true
+				}
+			}
+		}
+	}
+	return targets, kfWithPathD
+}
+
+func hasCSSPathD(rawAttrs string, targets, kfWithPathD map[string]bool) bool {
+	attrs := parseMarkupAttrs(rawAttrs)
+	if style := attrs["style"]; style != "" {
+		decls := parseCSSDecls(style)
+		if cssPathDValRe.MatchString(decls["d"]) {
+			return true
+		}
+		if len(kfWithPathD) > 0 && (animationValueRefs(decls["animation"], kfWithPathD) || animationValueRefs(decls["animation-name"], kfWithPathD)) {
+			return true
+		}
+	}
+	if targets["path"] {
 		return true
 	}
-	for _, m := range pathTagRe.FindAllStringSubmatch(markup, -1) {
-		if !pathDAttrRe.MatchString(m[1]) {
+	if id := strings.TrimSpace(attrs["id"]); id != "" && targets["#"+id] {
+		return true
+	}
+	for _, cls := range strings.Fields(attrs["class"]) {
+		if targets["."+cls] {
 			return true
 		}
 	}

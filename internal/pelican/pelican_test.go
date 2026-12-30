@@ -467,11 +467,37 @@ func TestLooksTruncatedStructural(t *testing.T) {
 		{"hooks with complete script", `<svg viewBox="0 0 9 9"><g id="wheels"></g><path id="leg"/></svg><script>document.getElementById('leg').setAttribute('d','M0 0L9 9')</script>`, false},
 		{"self-closing g balanced", `<svg viewBox="0 0 9 9"><g/><g><path d="M0 0L1 1"/></g></svg>`, false},
 		{"commented g ignored", `<svg viewBox="0 0 9 9"><!-- <g> --><g><path d="M0 0L1 1"/></g></svg>`, false},
+		{"smil animate d on path", `<svg viewBox="0 0 9 9"><g><path stroke="#000" fill="none"><animate attributeName="d" dur="1.2s" repeatCount="indefinite" values="M0 0L9 9;M0 0L8 8"/></path></g></svg>`, false},
+		{"smil animate d multiline values", "<svg viewBox=\"0 0 9 9\"><g><path fill=\"#e5b84d\">\n  <animate attributeName=\"d\" dur=\"1.3s\" values=\"\n    M-20,-10 Q8,37 36,68;\n    M-20,-10 Q-1,52 18,99\"/>\n</path></g></svg>", false},
+		{"smil set d on path", `<svg viewBox="0 0 9 9"><g><path stroke="#000"><set attributeName="d" to="M0 0L9 9"/></path></g></svg>`, false},
+		{"css keyframes d path", `<html><head><style>.leg-l{animation:legL 0.9s infinite}@keyframes legL{0%{d:path("M 0,0 L 9,9")}100%{d:path("M 0,0 L 5,8")}}</style></head><body><svg viewBox="0 0 9 9"><path class="leg-l" fill="none" stroke="#000"></path></svg></body></html>`, false},
+		{"css direct rule d path", `<html><head><style>#leg{d:path('M 0 0 L 9 9')}</style></head><body><svg viewBox="0 0 9 9"><path id="leg" stroke="#000"/></svg></body></html>`, false},
+		{"inline style d path", `<svg viewBox="0 0 9 9"><path style="d: path('M 0 0 L 9 9')" stroke="#000"/></svg>`, false},
+		{"smil wrong attributeName still truncated", `<svg viewBox="0 0 9 9"><path stroke="#000"><animate attributeName="opacity" values="0;1"/></path></svg>`, true},
+		{"smil empty values still truncated", `<svg viewBox="0 0 9 9"><path stroke="#000"><animate attributeName="d" values="   "/></path></svg>`, true},
+		{"smil mid-tag cut still truncated", `<svg viewBox="0 0 9 9"><path stroke="#000"><animate attributeName="d" values="M0 0`, true},
+		{"self-closing path before sibling animate still truncated", `<svg viewBox="0 0 9 9"><path id="sp0"/><animate attributeName="d" values="M0 0L9 9"/></svg>`, true},
+		{"nested broken path wrapper still truncated", `<svg viewBox="0 0 9 9"><path stroke="#000"><path d="M0 0"><animate attributeName="d" values="M0 0;M1 1"/></path></path></svg>`, true},
+		{"unrelated css keyframes d does not excuse bare path", `<html><head><style>.leg-l{animation:legL 1s infinite}@keyframes legL{0%{d:path("M 0 0 L 9 9")}}</style></head><body><svg viewBox="0 0 9 9"><path class="leg-l"/><path id="broken"/></svg></body></html>`, true},
+		{"css clip-path does not excuse missing path d", `<html><head><style>.leg-l{clip-path:path("M 0 0 L 9 9")}</style></head><body><svg viewBox="0 0 9 9"><path class="leg-l"/></svg></body></html>`, true},
+		{"unbalanced g with smil animate d still truncated", `<svg viewBox="0 0 9 9"><g><path stroke="#000"><animate attributeName="d" values="M0 0L9 9"/></path></svg>`, true},
 	}
 	for _, tc := range cases {
 		if got := LooksTruncated(tc.doc); got != tc.want {
 			t.Errorf("%s: LooksTruncated=%v want %v", tc.name, got, tc.want)
 		}
+	}
+	if !HasDynamicPathD(`<svg viewBox="0 0 9 9"><path stroke="#000"><animate attributeName="d" values="M0 0L9 9"/></path></svg>`) {
+		t.Fatalf("expected HasDynamicPathD=true for complete SMIL animate d")
+	}
+	if !HasDynamicPathD(`<html><head><style>.leg{animation:k 1s infinite}@keyframes k{0%{d:path("M0 0L9 9")}}</style></head><body><svg viewBox="0 0 9 9"><path class="leg"/></svg></body></html>`) {
+		t.Fatalf("expected HasDynamicPathD=true for complete CSS d: path()")
+	}
+	if HasDynamicPathD(samplePelicanHTML) {
+		t.Fatalf("expected HasDynamicPathD=false for static d sample")
+	}
+	if HasDynamicPathD(`<svg viewBox="0 0 9 9"><g><path stroke="#000"><animate attributeName="d" values="M0 0L9 9"/></path></svg>`) {
+		t.Fatalf("expected HasDynamicPathD=false when document still has unbalanced <g>")
 	}
 	// Forensic shape: output cut inside <g id="head"> and auto-closed by the salvager.
 	cut := `<!DOCTYPE html><html><head><style>.w{animation:spin 1s infinite}@keyframes spin{to{transform:rotate(1turn)}}</style></head><body><svg viewBox="0 0 800 500">` +
