@@ -178,7 +178,8 @@ func (j trapJudge) diverged(tr *dynamicTrapRun) bool {
 	}
 	trClaimedProb := 0.0
 	for _, cand := range tr.attr.Results {
-		if integrity.ModelFamily(cand.ModelID) == j.claimedFamily {
+		if integrity.ModelFamily(cand.ModelID) == j.claimedFamily ||
+			integrity.FingerprintState(j.model, cand.Family, cand.ModelID) == integrity.FingerprintMatch {
 			trClaimedProb += cand.Prob
 		}
 	}

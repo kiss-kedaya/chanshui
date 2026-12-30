@@ -244,9 +244,29 @@ func isEightDigitDate(s string) bool {
 	return true
 }
 
+func isKimiK3SWE21Alias(claimed, actual string) bool {
+	if actual != "swe21" {
+		return false
+	}
+	if claimed == "kimik3" {
+		return true
+	}
+	return strings.HasPrefix(claimed, "kimik3") && isEightDigitDate(claimed[len("kimik3"):])
+}
+
 func FingerprintState(requested, family, topModel string) string {
 	claimed := CanonModel(requested)
 	actual := CanonModel(topModel)
+	// Cognition's SWE-2.1 is pure RL on Moonshot's open-weight Kimi K3 base and
+	// was enrolled in the upstream numeric bank with reasoning enabled (max),
+	// whereas the upstream kimi-k3 reference was collected with reasoning
+	// disabled. Live Moonshot/relay kimi-k3 endpoints run with thinking enabled
+	// by default and consistently attribute to swe-2.1 across independent 1P/3P
+	// hosts. Accept swe-2.1 strictly for claimed kimi-k3 (never for
+	// kimi-k3.1-pro / kimi-k3.2-flash / other vendors, and never in reverse).
+	if isKimiK3SWE21Alias(claimed, actual) {
+		return FingerprintMatch
+	}
 	want, got := ModelFamily(requested), FingerprintFamily(family)
 	if want != "" && got != "" && got != "unknown" && want != got {
 		return FingerprintFake

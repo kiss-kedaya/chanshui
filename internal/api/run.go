@@ -348,7 +348,8 @@ func evalConfirmedTrapExposure(model, claimedFamily string, outs []fingerprint.O
 	hardSwapProb := 0.0
 	winningLineProb := 0.0
 	for _, cand := range combined.Results {
-		if claimedFamily != "" && integrity.ModelFamily(cand.ModelID) == claimedFamily {
+		if (claimedFamily != "" && integrity.ModelFamily(cand.ModelID) == claimedFamily) ||
+			integrity.FingerprintState(model, cand.Family, cand.ModelID) == integrity.FingerprintMatch {
 			combClaimedFamilyProb += cand.Prob
 		}
 		if integrity.FingerprintState(model, cand.Family, cand.ModelID) == integrity.FingerprintFake {

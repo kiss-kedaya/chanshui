@@ -323,6 +323,20 @@ export function resolveFingerprintState(
 }
 
 function claimDiffers(requested: string, family: string, topModel: string): boolean {
+  const claimed = canonModel(requested);
+  const actual = canonModel(topModel);
+  // Mirrors integrity.isKimiK3SWE21Alias on the Go side: SWE-2.1 is pure RL on
+  // Moonshot's Kimi K3 base sampled with reasoning enabled, whereas upstream
+  // kimi-k3 was sampled with reasoning disabled. Live thinking-on kimi-k3
+  // endpoints consistently attribute to swe-2.1; accept strictly for claimed
+  // kimi-k3 (never for kimi-k3.1-pro / kimi-k3.2-flash / other vendors or reverse).
+  if (
+    actual === "swe21" &&
+    (claimed === "kimik3" ||
+      (claimed.startsWith("kimik3") && /^20\d{6}$/.test(claimed.slice("kimik3".length))))
+  ) {
+    return false;
+  }
   const want = modelFamily(requested);
   const got = fingerprintFamily(family);
   if (want && got && got !== "unknown" && want !== got) return true;
@@ -330,8 +344,6 @@ function claimDiffers(requested: string, family: string, topModel: string): bool
   const wantLine = line(requested);
   const gotLine = line(topModel);
   if (wantLine && gotLine && wantLine !== gotLine) return true;
-  const claimed = canonModel(requested);
-  const actual = canonModel(topModel);
   if (claimed && actual && claimed !== actual) {
     // A non-dated version claim is compatible with any dated baseline of the
     // same version; the report still shows which date matched.

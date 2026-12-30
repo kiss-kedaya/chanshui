@@ -60,6 +60,16 @@ test("fingerprint state separates confirmed swaps from suspicion",()=>{
   assert.equal(fingerprintState("gpt-6-astra","gpt","gpt-5.6-luna"), "suspicious");
   assert.equal(fingerprintState("gemini-3.1-pro","unknown",""), "match");
   assert.equal(fingerprintState("gpt-5.4","openai","gpt-5.4"), "match");
+  // Kimi K3 (thinking ON) <-> SWE-2.1 (pure RL on Kimi K3 base, sampled reasoning max):
+  assert.equal(fingerprintState("kimi-k3","swe","swe-2.1",{prob:1}), "match");
+  assert.equal(fingerprintState("moonshotai/kimi-k3","swe","swe-2.1",{prob:0.9998}), "match");
+  assert.equal(fingerprintState("[vip]kimi-k3-thinking","swe","swe-2.1",{prob:1}), "match");
+  assert.equal(fingerprintState("kimi-k3-20260715","swe","swe-2.1",{prob:1}), "match");
+  assert.equal(fingerprintState("kimi-k3.1-pro","swe","swe-2.1",{prob:1}), "fake");
+  assert.equal(fingerprintState("kimi-k3.2-flash","swe","swe-2.1",{prob:1}), "fake");
+  assert.equal(fingerprintState("claude-opus-5-5","swe","swe-2.1",{prob:1}), "fake");
+  assert.equal(fingerprintState("swe-2.1","kimi","kimi-k3",{prob:1}), "fake");
+  assert.equal(fingerprintState("kimi-k3","glm","glm-5.3-flashx",{prob:1}), "fake");
   const parts = [
     {key:"fingerprint", contribution:32, coefficient:32},
     {key:"iq", contribution:27},

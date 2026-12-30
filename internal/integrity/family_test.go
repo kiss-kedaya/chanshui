@@ -205,6 +205,21 @@ func TestFingerprintState(t *testing.T) {
 		{"[ent-0.1]gemini-4-argon", "gemini", "gemini-4-argon", FingerprintMatch},
 		{"deepseek-v4-1-flash-1017", "deepseek", "deepseek-v4.1-flash-1017", FingerprintMatch},
 		{"claude-opus-5.5", "claude", "claude-opus-5-5", FingerprintMatch},
+		// Kimi K3 (thinking ON) <-> SWE-2.1 (pure RL on Kimi K3 base, sampled reasoning max):
+		{"kimi-k3", "swe", "swe-2.1", FingerprintMatch},
+		{"moonshotai/kimi-k3", "swe", "swe-2.1", FingerprintMatch},
+		{"[vip]kimi-k3-thinking", "swe", "swe-2.1", FingerprintMatch},
+		{"kimi-k3-20260715", "swe", "swe-2.1", FingerprintMatch},
+		{"kimi-k3", "kimi", "kimi-k3", FingerprintMatch},
+		// Negative controls: other Kimi versions, other vendors, reverse direction, and real swaps stay Fake.
+		{"kimi-k3.1-pro", "swe", "swe-2.1", FingerprintFake},
+		{"kimi-k3.2-flash", "swe", "swe-2.1", FingerprintFake},
+		{"kimi-k2.8-preview", "swe", "swe-2.1", FingerprintFake},
+		{"claude-opus-5-5", "swe", "swe-2.1", FingerprintFake},
+		{"gpt-6.3-astra", "swe", "swe-2.1", FingerprintFake},
+		{"swe-2.1", "kimi", "kimi-k3", FingerprintFake},
+		{"kimi-k3", "glm", "glm-5.3-flashx", FingerprintFake},
+		{"kimi-k3", "deepseek", "deepseek-v4.1-flash-1214", FingerprintFake},
 	} {
 		if got := FingerprintState(tc.requested, tc.family, tc.top); got != tc.want {
 			t.Errorf("%s -> %s (%s) = %s, want %s", tc.requested, tc.family, tc.top, got, tc.want)

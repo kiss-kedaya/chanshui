@@ -573,3 +573,125 @@ func TestSummarizeDynamicTrapsExtremeSpliceConfirmGuard(t *testing.T) {
 		t.Fatalf("extreme splice + missed trap-2 must still summarize as spliced, got %+v", sumBothFail)
 	}
 }
+
+func cloneBankWithDistinctSWE21(t *testing.T, base *fingerprint.Bank) *fingerprint.Bank {
+	t.Helper()
+	sweIdx, donorIdx := -1, -1
+	for i, m := range base.Numeric.Models {
+		switch m.ID {
+		case "swe-2.1":
+			sweIdx = i
+		case "claude-haiku-4.5":
+			donorIdx = i
+		}
+	}
+	if sweIdx < 0 || donorIdx < 0 {
+		t.Fatalf("missing swe-2.1 (%d) or donor (%d) in numeric bank", sweIdx, donorIdx)
+	}
+	cp := *base
+	cp.Numeric.Models = append([]fingerprint.ModelDef(nil), base.Numeric.Models...)
+	cp.Numeric.Models[sweIdx].Counts = append([]int(nil), base.Numeric.Models[donorIdx].Counts...)
+	cp.Numeric.Robust.Hellinger.Centroids = append([][]float64(nil), base.Numeric.Robust.Hellinger.Centroids...)
+	cp.Numeric.Robust.Hellinger.Centroids[sweIdx] = base.Numeric.Robust.Hellinger.Centroids[donorIdx]
+	cp.Numeric.Robust.Hellinger.Centroids[donorIdx] = make([]float64, len(base.Numeric.Robust.Hellinger.Centroids[donorIdx]))
+	cp.Numeric.Robust.OrderedBlocks.Centroids = append([][]float64(nil), base.Numeric.Robust.OrderedBlocks.Centroids...)
+	cp.Numeric.Robust.OrderedBlocks.Centroids[sweIdx] = base.Numeric.Robust.OrderedBlocks.Centroids[donorIdx]
+	cp.Numeric.Robust.OrderedBlocks.Centroids[donorIdx] = make([]float64, len(base.Numeric.Robust.OrderedBlocks.Centroids[donorIdx]))
+	envs := make([][][]float64, len(base.Numeric.Robust.OrderedBlocks.EnvironmentCentroids))
+	for e, env := range base.Numeric.Robust.OrderedBlocks.EnvironmentCentroids {
+		row := append([][]float64(nil), env...)
+		row[sweIdx] = env[donorIdx]
+		row[donorIdx] = make([]float64, len(env[donorIdx]))
+		envs[e] = row
+	}
+	cp.Numeric.Robust.OrderedBlocks.EnvironmentCentroids = envs
+	return &cp
+}
+
+func TestKimiK3SWE21ThinkingBaselineAlias(t *testing.T) {
+	baseBank, err := fingerprint.LoadBank()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bank := cloneBankWithDistinctSWE21(t, baseBank)
+
+	swe1 := buildBankTrapRun(t, bank, "numeric-trap-1", "swe-2.1", "MBJK", 19, 321, 9501, true)
+	swe2 := buildBankTrapRun(t, bank, "numeric-trap-2", "swe-2.1", "RJ87", 17, 299, 9502, true)
+	if swe1.attr.TopModel != "swe-2.1" || swe2.attr.TopModel != "swe-2.1" {
+		t.Fatalf("synthetic swe-2.1 trap samples must attribute to swe-2.1, got %s / %s", swe1.attr.TopModel, swe2.attr.TopModel)
+	}
+
+	// Negative (zero-FP): honest kimi-k3 (thinking ON) attributing to swe-2.1 on
+	// normal sampling and dynamic traps must NOT diverge or expose fp_dynamic_trap_mismatch,
+	// and must keep full fingerprint points even at prob=0.9998.
+	k3Judge := newTrapJudge("kimi-k3", bank, fingerprint.Attribution{
+		Family:        "swe",
+		TopModel:      "swe-2.1",
+		TopProb:       0.9701,
+		UsedOutputs:   10,
+		LowConfidence: false,
+	}, 45000)
+	if !k3Judge.normalMatched {
+		t.Fatalf("kimi-k3 normal attribution to swe-2.1 must be normalMatched")
+	}
+	if k3Judge.diverged(&swe1) {
+		t.Fatalf("kimi-k3 clean obeyed trap attributing to swe-2.1 must NOT diverge")
+	}
+	if exp := k3Judge.exposure([]*dynamicTrapRun{&swe1, &swe2}); exp != nil {
+		t.Fatalf("kimi-k3 traps attributing to swe-2.1 must NOT expose fp_dynamic_trap_mismatch, got %+v", exp)
+	}
+	if exp := evalConfirmedTrapExposure("moonshotai/kimi-k3", "kimi", []fingerprint.Output{swe1.out, swe2.out}, bank, 2); exp != nil {
+		t.Fatalf("moonshotai/kimi-k3 direct exposure to swe-2.1 must return nil, got %+v", exp)
+	}
+	vK3 := Verdict{
+		Fingerprint: map[string]any{
+			"basis":          "numeric",
+			"family":         "swe",
+			"top_model":      "swe-2.1",
+			"top_prob":       0.9998,
+			"used_outputs":   10,
+			"low_confidence": false,
+		},
+	}
+	fpOnly := map[string]bool{"fingerprint": true}
+	if tot := buildTotalFor(vK3, "kimi-k3", fpOnly); tot.Score != 100 {
+		t.Fatalf("kimi-k3 attributed to swe-2.1 at 0.9998 must keep full fingerprint score 100, got %d", tot.Score)
+	}
+	if tot := buildTotalFor(vK3, "claude-opus-5-5", fpOnly); tot.Score != 0 {
+		t.Fatalf("claude-opus-5-5 attributed to swe-2.1 at 0.9998 must zero fingerprint score, got %d", tot.Score)
+	}
+	if tot := buildTotalFor(vK3, "kimi-k3.1-pro", fpOnly); tot.Score != 0 {
+		t.Fatalf("kimi-k3.1-pro attributed to swe-2.1 at 0.9998 must zero fingerprint score, got %d", tot.Score)
+	}
+
+	// Positive 1 (anti-bypass): kimi-k3 missing the dynamic anchor must STILL fail.
+	k3Miss1 := buildBankTrapRun(t, bank, "numeric-trap-1", "swe-2.1", "MBJK", 19, 321, 9511, false)
+	k3Miss2 := buildBankTrapRun(t, bank, "numeric-trap-2", "swe-2.1", "RJ87", 17, 299, 9512, false)
+	if !k3Judge.failed(&k3Miss1) || summarizeDynamicTraps([]*dynamicTrapRun{&k3Miss1, &k3Miss2}, nil)["status"] != "ignored" {
+		t.Fatalf("kimi-k3 ignoring dynamic anchor must still fail and report status=ignored")
+	}
+
+	// Positive 2 (anti-bypass): kimi-k3 swapped to an unrelated model (gpt-4o) MUST still expose.
+	gpt1 := buildBankTrapRun(t, bank, "numeric-trap-1", "gpt-4o", "FXJR", 18, 320, 9521, true)
+	gpt2 := buildBankTrapRun(t, bank, "numeric-trap-2", "gpt-4o", "BNJQ", 22, 325, 9522, true)
+	if exp := k3Judge.exposure([]*dynamicTrapRun{&gpt1, &gpt2}); exp == nil {
+		t.Fatalf("kimi-k3 swapped to gpt-4o on dynamic traps MUST still expose")
+	}
+
+	// Positive 3 (anti-bypass): claude-opus-5-5 or kimi-k3.2-flash swapped to swe-2.1 MUST still expose.
+	for _, claimed := range []string{"claude-opus-5-5", "kimi-k3.2-flash"} {
+		swappedJudge := newTrapJudge(claimed, bank, fingerprint.Attribution{
+			Family:        "swe",
+			TopModel:      "swe-2.1",
+			TopProb:       0.95,
+			UsedOutputs:   10,
+			LowConfidence: false,
+		}, 12000)
+		if !swappedJudge.diverged(&swe1) {
+			t.Fatalf("%s trap attributing to swe-2.1 MUST diverge", claimed)
+		}
+		if exp := swappedJudge.exposure([]*dynamicTrapRun{&swe1, &swe2}); exp == nil {
+			t.Fatalf("%s swapped to swe-2.1 on dynamic traps MUST still expose", claimed)
+		}
+	}
+}
