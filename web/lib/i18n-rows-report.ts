@@ -1848,6 +1848,14 @@ export const reportRows: [string, string, string, string, string, string][] = [
     "Введите корректное имя модели (1–256 байт, без переносов и табуляции)",
   ],
   [
+    "模型名称疑似误填了 API Key，已拦截以防泄露，请填写真实模型名",
+    "Model name looks like an API key and was blocked to prevent exposure; enter an actual model ID",
+    "模型名稱疑似誤填了 API Key，已攔截以防洩露，請填寫真實模型名",
+    "モデル名に API Key が誤入力された可能性があるため漏洩防止でブロックしました。正しいモデル名を入力してください",
+    "모델 이름에 API Key가 잘못 입력된 것으로 보여 유출 방지를 위해 차단했습니다. 실제 모델 이름을 입력하세요",
+    "Имя модели похоже на API-ключ и заблокировано во избежание утечки; укажите реальный идентификатор модели",
+  ],
+  [
     "单请求超时应在 10～600 秒",
     "Per-request timeout must be between 10 and 600 seconds",
     "單請求超時應在 10～600 秒",

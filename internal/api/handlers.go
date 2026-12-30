@@ -391,6 +391,64 @@ func normalizeAPIKey(raw string) string {
 	return s
 }
 
+func isOpaqueKeyBody(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// looksLikeAPIKey detects API keys or auth headers accidentally pasted into the
+// model field so they are rejected before reaching the public history list and
+// redacted defensively if already present in legacy rows.
+func looksLikeAPIKey(model string) bool {
+	raw := strings.TrimSpace(model)
+	if raw == "" {
+		return false
+	}
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, "bearer ") || strings.HasPrefix(lower, "authorization:") || strings.HasPrefix(lower, "x-api-key:") {
+		return true
+	}
+	if strings.ContainsAny(raw, " \t\r\n/") {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(lower, "sk-") && len(raw) >= 24 && isOpaqueKeyBody(raw[3:]):
+		return true
+	case strings.HasPrefix(raw, "AIza") && len(raw) >= 30 && isOpaqueKeyBody(raw[4:]):
+		return true
+	case strings.HasPrefix(raw, "gsk_") && len(raw) >= 24 && isOpaqueKeyBody(raw[4:]):
+		return true
+	case strings.HasPrefix(lower, "xai-") && len(raw) >= 24 && isOpaqueKeyBody(raw[4:]):
+		return true
+	case strings.HasPrefix(raw, "cr_") && len(raw) >= 24 && isOpaqueKeyBody(raw[3:]):
+		return true
+	case strings.HasPrefix(raw, "csk-") && len(raw) >= 24 && isOpaqueKeyBody(raw[4:]):
+		return true
+	case strings.HasPrefix(lower, "nvapi-") && len(raw) >= 24 && isOpaqueKeyBody(raw[6:]):
+		return true
+	case strings.HasPrefix(raw, "hf_") && len(raw) >= 24 && isOpaqueKeyBody(raw[3:]):
+		return true
+	case (strings.HasPrefix(raw, "ghp_") || strings.HasPrefix(raw, "github_pat_")) && len(raw) >= 24 && isOpaqueKeyBody(raw):
+		return true
+	}
+	return false
+}
+
+func sanitizePublicModel(model string) string {
+	if looksLikeAPIKey(model) {
+		return "[redacted-api-key]"
+	}
+	return model
+}
+
 func (s *Server) validate(q *Request, model bool) error {
 	q.BaseURL = strings.TrimRight(strings.TrimSpace(q.BaseURL), "/")
 	q.Key = normalizeAPIKey(q.Key)
@@ -413,6 +471,9 @@ func (s *Server) validate(q *Request, model bool) error {
 	}
 	if model && (q.Model == "" || len(q.Model) > 256 || strings.ContainsAny(q.Model, "\r\n\t")) {
 		return fmt.Errorf("请填写有效的模型名称（1～256 字节，不含换行或制表符）")
+	}
+	if model && (looksLikeAPIKey(q.Model) || (len(q.Key) >= 16 && q.Model == q.Key)) {
+		return fmt.Errorf("模型名称疑似误填了 API Key，已拦截以防泄露，请填写真实模型名")
 	}
 	if q.Timeout == 0 {
 		q.Timeout = 360
@@ -708,13 +769,14 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 	}
 	rawVerdict, _ := json.Marshal(t.Verdict)
 	trimmedVerdict := trimVisionImage(scrubReferenceSource(rawVerdict), t.ID)
+	safeModel := sanitizePublicModel(t.Model)
 	payload := map[string]any{
 		"id": t.ID, "task_id": t.ID, "job_id": t.ID, "report_id": t.ID,
-		"status": t.Status, "model": t.Model,
+		"status": t.Status, "model": safeModel,
 		"created_at": t.CreatedAt, "expires_at": t.ExpiresAt,
 		"probes": t.Probes, "verdict": trimmedVerdict,
 	}
-	if cert := s.buildCertMeta(t.ID, t.CreatedAt, t.Model, t.Status, t.ExpiresAt, rawVerdict); cert != nil {
+	if cert := s.buildCertMeta(t.ID, t.CreatedAt, safeModel, t.Status, t.ExpiresAt, rawVerdict); cert != nil {
 		payload["cert"] = cert
 	}
 	if t.Warning != "" {
@@ -864,6 +926,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	bank := s.currentBank()
 	for i := range items {
+		items[i].Model = sanitizePublicModel(items[i].Model)
 		if items[i].TotalScore == nil {
 			continue
 		}
@@ -911,6 +974,7 @@ func (s *Server) visitorMatches(r *http.Request, reportID string) bool {
 }
 
 func (s *Server) reportPayload(id int64, reportID, model, createdAt, status string, expiresAt int64, probes, verdict json.RawMessage) map[string]any {
+	model = sanitizePublicModel(model)
 	if reconciled, _, changed := reconcileGPTVerdictJSON(model, verdict); changed {
 		verdict = reconciled
 	}

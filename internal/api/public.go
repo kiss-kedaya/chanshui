@@ -429,13 +429,14 @@ func (s *Server) publicGet(w http.ResponseWriter, r *http.Request) {
 	}
 	rawVerdict, _ := json.Marshal(t.Verdict)
 	trimmedVerdict := trimVisionImage(scrubReferenceSource(rawVerdict), t.ID)
+	safeModel := sanitizePublicModel(t.Model)
 	payload := map[string]any{
 		"id": t.ID, "report_id": t.ID, "report_url": "/history?id=" + t.ID,
-		"status": t.Status, "model": t.Model,
+		"status": t.Status, "model": safeModel,
 		"created_at": t.CreatedAt, "expires_at": t.ExpiresAt,
 		"probes": t.Probes, "verdict": trimmedVerdict,
 	}
-	if cert := s.buildCertMeta(t.ID, t.CreatedAt, t.Model, t.Status, t.ExpiresAt, rawVerdict); cert != nil {
+	if cert := s.buildCertMeta(t.ID, t.CreatedAt, safeModel, t.Status, t.ExpiresAt, rawVerdict); cert != nil {
 		payload["cert"] = cert
 	}
 	reply(w, 200, payload)

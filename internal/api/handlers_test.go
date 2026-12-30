@@ -202,6 +202,92 @@ func TestValidationAndModels(t *testing.T) {
 	}
 }
 
+func TestRejectAndRedactAPIKeyInModel(t *testing.T) {
+	s, up, _, calls := testSetup(t)
+	badModels := []struct {
+		name  string
+		model string
+		key   string
+	}{
+		{"sk_generic", "sk-" + strings.Repeat("aB3", 16), "secret-key"},
+		{"sk_ant", "sk-ant-api03-" + strings.Repeat("xY9", 14), "secret-key"},
+		{"gemini_aiza", "AIzaSy" + strings.Repeat("kM2", 11), "secret-key"},
+		{"groq_gsk", "gsk_" + strings.Repeat("qW4", 12), "secret-key"},
+		{"xai_key", "xai-" + strings.Repeat("zP7", 12), "secret-key"},
+		{"relay_cr", "cr_" + strings.Repeat("9aF", 12), "secret-key"},
+		{"bearer_header", "Bearer " + strings.Repeat("tK5", 10), "secret-key"},
+		{"same_as_key", "custom-opaque-secret-9876", "custom-opaque-secret-9876"},
+	}
+	for _, tc := range badModels {
+		w := post(t, s, "/api/detect", Request{BaseURL: up.URL, Key: tc.key, Model: tc.model, Timeout: 10})
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "API Key") {
+			t.Fatalf("%s: POST /api/detect got %d %s, want 400 API Key rejection", tc.name, w.Code, w.Body.String())
+		}
+		// Public API /api/v1/audits must enforce the same validation.
+		pubBody, _ := json.Marshal(map[string]any{"base_url": up.URL, "api_key": tc.key, "model": tc.model, "timeout": 10})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/audits", bytes.NewReader(pubBody))
+		req.Header.Set("Content-Type", "application/json")
+		pw := httptest.NewRecorder()
+		s.Handler().ServeHTTP(pw, req)
+		if pw.Code != 400 || !strings.Contains(pw.Body.String(), "API Key") {
+			t.Fatalf("%s: POST /api/v1/audits got %d %s, want 400 API Key rejection", tc.name, pw.Code, pw.Body.String())
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("rejected key-in-model requests must not contact upstream, calls=%d", calls.Load())
+	}
+
+	// Legitimate model names (including provider prefixes, routing tags, and short sk- names) must remain allowed.
+	for _, okModel := range []string{
+		"claude-opus-5-5",
+		"gpt-6.3-astra",
+		"deepseek-v4.1-flash-1214",
+		"fun/deepseek-v4.1-flash-1214-discount",
+		"[codex] gpt-6.3-astra [不补]",
+		"grok-4.7",
+		"kimi-k3.2-flash",
+		"xai/grok-4-preview-20261201",
+		"sk-short",
+	} {
+		if looksLikeAPIKey(okModel) {
+			t.Errorf("legitimate model %q must not be classified as API key", okModel)
+		}
+	}
+
+	// Defense-in-depth: legacy persisted row with a leaked key in model is redacted on every read endpoint.
+	leaked := "sk-" + strings.Repeat("Z9m", 16)
+	rid := "deadbeef000000000000000000001034"
+	histID, err := s.store.CreateJob(context.Background(), history.Record{
+		ReportID:  rid,
+		Source:    "web",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		BaseURL:   up.URL,
+		Model:     leaked,
+		Verdict:   json.RawMessage(`{}`),
+		Questions: json.RawMessage(`[]`),
+	}, []byte(`[]`), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"/api/history?limit=10",
+		fmt.Sprintf("/api/history/%d", histID),
+		"/api/reports/" + rid,
+		"/api/detect/" + rid,
+	} {
+		rec := getJSON(t, s.Handler(), path)
+		if rec.Code != 200 {
+			t.Fatalf("GET %s -> %d %s", path, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), leaked) {
+			t.Fatalf("GET %s leaked raw key from model column", path)
+		}
+		if !strings.Contains(rec.Body.String(), "[redacted-api-key]") {
+			t.Fatalf("GET %s missing redacted placeholder: %s", path, rec.Body.String())
+		}
+	}
+}
+
 func TestNormalizeAPIKeyAndForwarding(t *testing.T) {
 	cases := []struct {
 		raw  string
