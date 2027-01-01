@@ -473,7 +473,7 @@ type Collection struct {
 	Units   []int
 }
 
-var gemini3PointReleaseRe = regexp.MustCompile(`(?i)(?:^|/)gemini-3\.\d+(?:-|$)`)
+var gemini3PointReleaseRe = regexp.MustCompile(`(?i)(?:^|[/\]])gemini-3\.\d+(?:-|$)`)
 
 func prefixSentences(model string) int {
 	// Opus 4.6 / Opus 4.5 / Haiku 4.5 require 4,096 tokens to activate prompt

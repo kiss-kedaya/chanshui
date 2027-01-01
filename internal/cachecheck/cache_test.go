@@ -914,7 +914,7 @@ func TestPromptCacheMissBlockAlignedChain(t *testing.T) {
 }
 
 func TestPrefixSentencesClearsGemini3PointReleaseMinimum(t *testing.T) {
-	for _, m := range []string{"gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "google/gemini-3.5-flash"} {
+	for _, m := range []string{"gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "google/gemini-3.5-flash", "[ent-0.1]gemini-3.1-pro-preview"} {
 		n := prefixSentences(m)
 		if n < 520 || n > 540 {
 			t.Errorf("prefixSentences(%q) = %d, want 520..540", m, n)
