@@ -493,3 +493,41 @@ func TestToolsChatReturnsExtraContentWithToolResult(t *testing.T) {
 		t.Fatalf("expected tools pass when extra_content returns with the result, got res=%+v err=%v", res, err)
 	}
 }
+
+func TestToolsResponsesReturnsReasoningWithToolResult(t *testing.T) {
+	const reasoning = `{"encrypted_content":"gAAAAABrN9A5","id":"rs_test","summary":[],"type":"reasoning"}`
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		var body map[string]any
+		var wire struct {
+			Input []json.RawMessage `json:"input"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Error(err)
+		}
+		if err := json.Unmarshal(raw, &wire); err != nil {
+			t.Error(err)
+		}
+		if n := len(wire.Input); n >= 3 {
+			if string(wire.Input[n-3]) != reasoning {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"Item 'fc_test' of type 'function_call' was provided without its required 'reasoning' item: 'rs_test'.","type":"invalid_request_error","param":"input","code":null}}`))
+				return
+			}
+			respondToolRoundtrip(t, w, body, "openai")
+			return
+		}
+		toolName, nonce, sum := extractToolNameAndArgs(t, body, "openai", true)
+		args, _ := json.Marshal(map[string]any{"nonce": nonce, "sum": sum})
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "output": []any{json.RawMessage(reasoning), map[string]any{"type": "function_call", "id": "fc_test", "call_id": "call_test", "name": toolName, "arguments": string(args), "status": "completed"}}})
+	}))
+	defer s.Close()
+
+	res, err := Tools(context.Background(), gateway.Client{BaseURL: s.URL, Mode: "openai", NoRetry: true}, "gpt-5.6-terra", 10)
+	if err != nil || res.Pass == nil || !*res.Pass || res.Status != "pass" {
+		t.Fatalf("expected tools pass when the reasoning item returns with the result, got res=%+v err=%v", res, err)
+	}
+}

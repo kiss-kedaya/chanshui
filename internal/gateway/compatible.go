@@ -93,6 +93,9 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 			if r.Call.ResponseState != "" {
 				call["status"] = r.Call.ResponseState
 			}
+			for _, item := range r.Call.Reasoning {
+				items = append(items, item)
+			}
 			items = append(items, call, map[string]any{"type": "function_call_output", "call_id": r.Call.ID, "output": r.Output})
 			body["input"] = items
 		} else {
