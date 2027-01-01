@@ -100,7 +100,11 @@ func (c *Client) callCompatibleOnce(ctx context.Context, q CallRequest) (Metrics
 			for _, msg := range messages {
 				items = append(items, msg)
 			}
-			items = append(items, map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"type": "function", "id": r.Call.ID, "function": map[string]string{"name": r.Call.Name, "arguments": string(r.Call.Arguments)}}}}, map[string]string{"role": "tool", "tool_call_id": r.Call.ID, "content": r.Output})
+			call := map[string]any{"type": "function", "id": r.Call.ID, "function": map[string]string{"name": r.Call.Name, "arguments": string(r.Call.Arguments)}}
+			if len(r.Call.ExtraContent) > 0 {
+				call["extra_content"] = r.Call.ExtraContent
+			}
+			items = append(items, map[string]any{"role": "assistant", "content": "", "tool_calls": []any{call}}, map[string]string{"role": "tool", "tool_call_id": r.Call.ID, "content": r.Output})
 			body["messages"] = items
 		}
 	}

@@ -16,6 +16,7 @@ type ToolCall struct {
 	Arguments     json.RawMessage `json:"arguments"`
 	ResponseID    string          `json:"response_id,omitempty"`
 	ResponseState string          `json:"response_status,omitempty"`
+	ExtraContent  json.RawMessage `json:"-"`
 }
 
 // ProtocolFor respects explicit protocol selection; auto alone may fall back.
@@ -210,7 +211,11 @@ func extractToolEvidence(raw []byte, protocol string, m *Metrics) {
 			args := rawArguments(f["arguments"])
 			id, _ := call["id"].(string)
 			if json.Valid(args) {
-				m.ToolCalls = append(m.ToolCalls, ToolCall{ID: id, Name: name, Arguments: args})
+				made := ToolCall{ID: id, Name: name, Arguments: args}
+				if extra := call["extra_content"]; extra != nil {
+					made.ExtraContent, _ = json.Marshal(extra)
+				}
+				m.ToolCalls = append(m.ToolCalls, made)
 			}
 		}
 	}
