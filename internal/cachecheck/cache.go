@@ -9,6 +9,7 @@ import (
 	"github.com/kiss-kedaya/chanshui/internal/gateway"
 	"github.com/kiss-kedaya/chanshui/internal/polygen"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -472,12 +473,17 @@ type Collection struct {
 	Units   []int
 }
 
+var gemini3PointReleaseRe = regexp.MustCompile(`(?i)(?:^|[/\]])gemini-3\.\d+(?:-|$)`)
+
 func prefixSentences(model string) int {
 	// Opus 4.6 / Opus 4.5 / Haiku 4.5 require 4,096 tokens to activate prompt
 	// caching; 360 sentences (~4,600+ tokens on older tokenizers) clears 4,096.
 	// Models with <=2,048 minimum clear their threshold with 170 sentences.
 	if gateway.IsClaude(model) && gateway.ClaudeMinCacheTokens(model) >= 4096 {
 		return 360
+	}
+	if gemini3PointReleaseRe.MatchString(model) {
+		return 530
 	}
 	return 170
 }

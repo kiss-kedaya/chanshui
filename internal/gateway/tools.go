@@ -16,6 +16,9 @@ type ToolCall struct {
 	Arguments     json.RawMessage `json:"arguments"`
 	ResponseID    string          `json:"response_id,omitempty"`
 	ResponseState string          `json:"response_status,omitempty"`
+	ExtraContent  json.RawMessage `json:"-"`
+
+	Reasoning []json.RawMessage `json:"-"`
 }
 
 // ProtocolFor respects explicit protocol selection; auto alone may fall back.
@@ -173,10 +176,15 @@ func extractToolEvidence(raw []byte, protocol string, m *Metrics) {
 	}
 	if protocol == "responses" {
 		output, _ := root["output"].([]any)
+		var reasoning []json.RawMessage
 		for _, entry := range output {
 			b, ok := entry.(map[string]any)
 			if !ok {
 				continue
+			}
+			if b["type"] == "reasoning" {
+				item, _ := json.Marshal(b)
+				reasoning = append(reasoning, item)
 			}
 			if b["type"] == "function_call" {
 				id, _ := b["call_id"].(string)
@@ -185,7 +193,7 @@ func extractToolEvidence(raw []byte, protocol string, m *Metrics) {
 				responseStatus, _ := b["status"].(string)
 				args := rawArguments(b["arguments"])
 				if json.Valid(args) {
-					m.ToolCalls = append(m.ToolCalls, ToolCall{ID: id, Name: name, Arguments: args, ResponseID: responseID, ResponseState: responseStatus})
+					m.ToolCalls = append(m.ToolCalls, ToolCall{ID: id, Name: name, Arguments: args, ResponseID: responseID, ResponseState: responseStatus, Reasoning: reasoning})
 				}
 			}
 			extractResponsesSearchItem(b, m)
@@ -210,7 +218,11 @@ func extractToolEvidence(raw []byte, protocol string, m *Metrics) {
 			args := rawArguments(f["arguments"])
 			id, _ := call["id"].(string)
 			if json.Valid(args) {
-				m.ToolCalls = append(m.ToolCalls, ToolCall{ID: id, Name: name, Arguments: args})
+				made := ToolCall{ID: id, Name: name, Arguments: args}
+				if extra := call["extra_content"]; extra != nil {
+					made.ExtraContent, _ = json.Marshal(extra)
+				}
+				m.ToolCalls = append(m.ToolCalls, made)
 			}
 		}
 	}

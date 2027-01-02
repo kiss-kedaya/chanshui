@@ -183,10 +183,17 @@ func parseJSONMap(body []byte) map[string]any {
 		return nil
 	}
 	var m map[string]any
-	if json.Unmarshal(body, &m) != nil {
+	if json.Unmarshal(body, &m) == nil {
+		return m
+	}
+	var list []map[string]any
+	if json.Unmarshal(body, &list) != nil || len(list) != 1 {
 		return nil
 	}
-	return m
+	if _, ok := list[0]["error"].(map[string]any); !ok {
+		return nil
+	}
+	return list[0]
 }
 
 func errorTexts(body []byte, errFallback string) []string {
